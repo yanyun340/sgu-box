@@ -1,0 +1,578 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/tactile_card.dart';
+import '../data/chaoxing_repository.dart';
+import '../domain/chaoxing_models.dart';
+
+/// 首页学习通只读 DDL 与课程通知看板卡片（亮/暗双模式自适应）
+class ChaoxingDashboardCard extends ConsumerWidget {
+  const ChaoxingDashboardCard({
+    super.key,
+    this.onOpenChaoxing,
+    this.maxVisibleTasks = 3,
+  });
+
+  /// 自定义跳转回调；默认导航至 `/chaoxing`
+  final VoidCallback? onOpenChaoxing;
+  final int maxVisibleTasks;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
+    final isDark = context.isDark;
+    final dashboard = ref.watch(chaoxingDashboardProvider);
+    final pending = dashboard.pendingTasks;
+    final visibleTasks = pending.take(maxVisibleTasks).toList();
+    final latestNotice = dashboard.latestNotice;
+
+    void handleOpen() {
+      if (onOpenChaoxing != null) {
+        onOpenChaoxing!();
+      } else {
+        context.push('/chaoxing');
+      }
+    }
+
+    return TactileCard(
+      onTap: handleOpen,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // 标题栏：学习通 DDL 与操作入口
+          Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: p.primarySoft,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  Icons.school_outlined,
+                  size: 18,
+                  color: p.primary,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          '学习通 DDL',
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        if (dashboard.hasDemoItems)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: p.surfaceMuted,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '示例',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: p.textTertiary,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      pending.isEmpty
+                          ? '近期作业与考试均已完成'
+                          : '${pending.length} 项待提交 · 只读聚合',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: p.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              // 快速添加 / 导入 DDL 按钮
+              IconButton(
+                tooltip: '添加或导入 DDL',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => _showQuickAddSheet(context, ref),
+                icon: Icon(
+                  Icons.add_circle_outline_rounded,
+                  size: 20,
+                  color: p.primary,
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 20,
+                color: p.textTertiary,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // 待办 DDL 列表
+          if (visibleTasks.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+              decoration: BoxDecoration(
+                color: p.surfaceMuted,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.check_circle_outline_rounded,
+                    size: 18,
+                    color: isDark ? const Color(0xFF5EEAD4) : AppColors.accent,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '暂无紧迫作业或考试，点击进入学习通查看详情',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: p.textSecondary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            Column(
+              children: [
+                for (var i = 0; i < visibleTasks.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 8),
+                  _TaskRow(
+                    task: visibleTasks[i],
+                    onToggle: () {
+                      HapticFeedback.selectionClick();
+                      ref
+                          .read(chaoxingDashboardProvider.notifier)
+                          .toggleTaskCompleted(visibleTasks[i].id);
+                    },
+                  ),
+                ],
+                if (pending.length > visibleTasks.length)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        '还有 ${pending.length - visibleTasks.length} 项待办，点击进入学习通',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: p.textTertiary,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+
+          // 最新课程通知预览条
+          if (latestNotice != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              decoration: BoxDecoration(
+                color: p.surfaceMuted,
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.campaign_outlined,
+                    size: 16,
+                    color: p.primary,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      '[${latestNotice.courseName}] ${latestNotice.title}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        color: p.textPrimary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    DateFormat('M/d HH:mm').format(latestNotice.publishedAt),
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: p.textTertiary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showQuickAddSheet(BuildContext context, WidgetRef ref) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: context.palette.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => _QuickAddChaoxingSheet(ref: ref),
+    );
+  }
+}
+
+class _TaskRow extends StatelessWidget {
+  const _TaskRow({
+    required this.task,
+    required this.onToggle,
+  });
+
+  final ChaoxingTask task;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isDark = context.isDark;
+    final urgency = task.urgency();
+
+    final (Color badgeBg, Color badgeFg) = switch (urgency) {
+      ChaoxingUrgency.overdue || ChaoxingUrgency.critical => (
+          isDark ? const Color(0xFF3F1D24) : const Color(0xFFFEE2E2),
+          isDark ? const Color(0xFFFCA5A5) : AppColors.danger,
+        ),
+      ChaoxingUrgency.today => (
+          isDark ? const Color(0xFF3C2B16) : const Color(0xFFFEF3C7),
+          isDark ? const Color(0xFFFCD34D) : AppColors.warning,
+        ),
+      ChaoxingUrgency.upcoming => (
+          p.primarySoft,
+          p.primary,
+        ),
+      ChaoxingUrgency.completed => (
+          p.surfaceMuted,
+          p.textTertiary,
+        ),
+    };
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: BoxDecoration(
+        color: p.surfaceMuted,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          GestureDetector(
+            onTap: onToggle,
+            behavior: HitTestBehavior.opaque,
+            child: Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Icon(
+                task.isCompleted
+                    ? Icons.check_circle_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                size: 20,
+                color: task.isCompleted ? AppColors.accent : p.textTertiary,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    if (task.isExam) ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1,
+                        ),
+                        margin: const EdgeInsets.only(right: 5),
+                        decoration: BoxDecoration(
+                          color: isDark
+                              ? const Color(0xFF2B204A)
+                              : AppColors.purpleSoft,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          '考试',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: isDark
+                                ? const Color(0xFFC4B5FD)
+                                : AppColors.purple,
+                          ),
+                        ),
+                      ),
+                    ],
+                    Expanded(
+                      child: Text(
+                        task.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${task.courseName} · 截止 ${DateFormat('M/d HH:mm').format(task.deadline)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: p.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: badgeBg,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              task.remainingLabel(),
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: badgeFg,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _QuickAddChaoxingSheet extends StatefulWidget {
+  const _QuickAddChaoxingSheet({required this.ref});
+
+  final WidgetRef ref;
+
+  @override
+  State<_QuickAddChaoxingSheet> createState() => _QuickAddChaoxingSheetState();
+}
+
+class _QuickAddChaoxingSheetState extends State<_QuickAddChaoxingSheet> {
+  final _titleCtrl = TextEditingController();
+  final _courseCtrl = TextEditingController();
+  final _jsonCtrl = TextEditingController();
+  bool _isExam = false;
+  bool _jsonMode = false;
+  late DateTime _deadline;
+
+  @override
+  void initState() {
+    super.initState();
+    final now = DateTime.now();
+    _deadline = DateTime(now.year, now.month, now.day, 23, 59)
+        .add(const Duration(days: 1));
+  }
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _courseCtrl.dispose();
+    _jsonCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(18, 16, 18, 20 + bottomInset),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                _jsonMode ? '粘贴学习通任务 JSON' : '快速添加学习通 DDL',
+                style: TextStyle(
+                  fontSize: 16.5,
+                  fontWeight: FontWeight.w700,
+                  color: p.textPrimary,
+                ),
+              ),
+              const Spacer(),
+              TextButton(
+                onPressed: () => setState(() => _jsonMode = !_jsonMode),
+                child: Text(_jsonMode ? '切换手动录入' : '粘贴 JSON 导入'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (_jsonMode) ...[
+            TextField(
+              controller: _jsonCtrl,
+              maxLines: 5,
+              style: TextStyle(fontSize: 13, color: p.textPrimary),
+              decoration: const InputDecoration(
+                hintText:
+                    '粘贴从学习通 WebView 导出的 JSON（支持 {"tasks":[...],"notices":[...]} 或任务数组）',
+              ),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _submitJson,
+                child: const Text('解析并导入'),
+              ),
+            ),
+          ] else ...[
+            TextField(
+              controller: _titleCtrl,
+              style: TextStyle(color: p.textPrimary),
+              decoration: const InputDecoration(
+                labelText: '作业 / 考试名称',
+                hintText: '例如：第 4 章课后作业',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _courseCtrl,
+              style: TextStyle(color: p.textPrimary),
+              decoration: const InputDecoration(
+                labelText: '课程名称',
+                hintText: '例如：高等数学',
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _pickDeadline,
+                    icon: const Icon(Icons.schedule_rounded, size: 17),
+                    label: Text(
+                      '截止 ${DateFormat('M月d日 HH:mm').format(_deadline)}',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                FilterChip(
+                  label: const Text('考试'),
+                  selected: _isExam,
+                  onSelected: (v) => setState(() => _isExam = v),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _submitManual,
+                child: const Text('保存 DDL'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _pickDeadline() async {
+    final now = DateTime.now();
+    final date = await showDatePicker(
+      context: context,
+      initialDate: _deadline,
+      firstDate: now.subtract(const Duration(days: 1)),
+      lastDate: now.add(const Duration(days: 365)),
+    );
+    if (date == null || !mounted) return;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(_deadline),
+    );
+    if (!mounted) return;
+    setState(() {
+      _deadline = DateTime(
+        date.year,
+        date.month,
+        date.day,
+        time?.hour ?? 23,
+        time?.minute ?? 59,
+      );
+    });
+  }
+
+  Future<void> _submitManual() async {
+    final title = _titleCtrl.text.trim();
+    if (title.isEmpty) return;
+    final course = _courseCtrl.text.trim().isEmpty
+        ? '学习通课程'
+        : _courseCtrl.text.trim();
+    final task = ChaoxingTask(
+      id: 'cx_${DateTime.now().microsecondsSinceEpoch}',
+      title: title,
+      courseName: course,
+      deadline: _deadline,
+      isExam: _isExam,
+    );
+    await widget.ref.read(chaoxingDashboardProvider.notifier).addTask(task);
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _submitJson() async {
+    final res = await widget.ref
+        .read(chaoxingDashboardProvider.notifier)
+        .importFromWebViewJson(_jsonCtrl.text);
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    Navigator.of(context).pop();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          res.error ??
+              '已导入 ${res.addedTasks} 条 DDL、${res.addedNotices} 条通知',
+        ),
+      ),
+    );
+  }
+}
