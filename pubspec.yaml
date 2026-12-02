@@ -1,7 +1,7 @@
 name: sgu_box
 description: 韶关学院校园一站式工具聚合 App（课表、学习通、快递身份码、微信扫一扫生活入口）
 publish_to: 'none'
-version: 1.1.0+2
+version: 1.1.2+4
 
 environment:
   sdk: '>=3.4.0 <4.0.0'

@@ -1,15 +1,37 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 /// 外部 App / 微信扫一扫 / 校园 H5 统一唤起服务
 class LaunchService {
   LaunchService._();
 
+  static const MethodChannel _channel = MethodChannel('sgu_box/app_launcher');
+
+  static bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
   /// 一键调起微信扫一扫（用于塔内生活洗澡、C+服务端洗衣机等扫码直达）
   static Future<void> openWeChatScan(
     BuildContext context, {
     String? sceneHint,
   }) async {
+    if (_isAndroid) {
+      try {
+        final status = await _channel.invokeMethod<String>('openWeChatScan');
+        if (status == 'scan') return;
+        if (status == 'app') {
+          if (context.mounted && sceneHint != null) {
+            _showHint(context, '已打开微信，请使用扫一扫进入「$sceneHint」');
+          }
+          return;
+        }
+      } catch (_) {
+        // 通道异常时回退到 URL Scheme
+      }
+    }
+
     final scanUri = Uri.parse('weixin://scanqrcode');
     final fallbackWeChat = Uri.parse('weixin://');
 
@@ -27,24 +49,45 @@ class LaunchService {
     }
   }
 
-  /// 一键唤起淘宝（菜鸟驿站）
+  /// 一键唤起菜鸟 / 淘宝（驿站取件码）
   static Future<void> openTaobao(BuildContext context) async {
+    if (_isAndroid) {
+      final opened = await _openAndroidPackages(const [
+        'com.cainiao.wireless',
+        'com.taobao.taobao',
+      ]);
+      if (opened) return;
+    }
+
     final uris = [
-      Uri.parse('taobao://m.taobao.com'),
       Uri.parse('cainiao://'),
+      Uri.parse('taobao://'),
+      Uri.parse('taobao://m.taobao.com'),
     ];
     for (final uri in uris) {
       if (await _tryLaunch(uri)) return;
     }
     if (context.mounted) {
-      _showHint(context, '未检测到淘宝或菜鸟客户端');
+      _showHint(context, '未检测到菜鸟或淘宝客户端');
     }
   }
 
   /// 一键唤起拼多多
   static Future<void> openPinduoduo(BuildContext context) async {
-    final uri = Uri.parse('pinduoduo://com.xunmeng.pinduoduo/');
-    if (await _tryLaunch(uri)) return;
+    if (_isAndroid) {
+      final opened = await _openAndroidPackages(const [
+        'com.xunmeng.pinduoduo',
+      ]);
+      if (opened) return;
+    }
+
+    final uris = [
+      Uri.parse('pinduoduo://'),
+      Uri.parse('pinduoduo://com.xunmeng.pinduoduo/'),
+    ];
+    for (final uri in uris) {
+      if (await _tryLaunch(uri)) return;
+    }
     if (context.mounted) {
       _showHint(context, '未检测到拼多多客户端');
     }
@@ -52,6 +95,12 @@ class LaunchService {
 
   /// 一键唤起学习通 App（如未安装则提示使用内置 WebView）
   static Future<bool> openChaoxingApp() async {
+    if (_isAndroid) {
+      final opened = await _openAndroidPackages(const [
+        'com.chaoxing.mobile',
+      ]);
+      if (opened) return true;
+    }
     return _tryLaunch(Uri.parse('chaoxing://'));
   }
 
@@ -65,6 +114,18 @@ class LaunchService {
     if (await _tryLaunch(uri)) return;
     if (context.mounted) {
       _showHint(context, '无法打开链接：$rawUrl');
+    }
+  }
+
+  static Future<bool> _openAndroidPackages(List<String> packages) async {
+    try {
+      final openedPkg = await _channel.invokeMethod<String>(
+        'openPackages',
+        {'packages': packages},
+      );
+      return openedPkg != null && openedPkg.isNotEmpty;
+    } catch (_) {
+      return false;
     }
   }
 
