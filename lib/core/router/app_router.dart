@@ -1,0 +1,110 @@
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import '../../features/chaoxing/presentation/chaoxing_webview_page.dart';
+import '../../features/home/presentation/home_page.dart';
+import '../../features/identity_code/presentation/identity_code_page.dart';
+import '../../features/timetable/presentation/jw_import_webview_page.dart';
+import '../../features/timetable/presentation/timetable_page.dart';
+import '../../features/toolbox/presentation/toolbox_page.dart';
+import '../widgets/telegram_floating_nav_bar.dart';
+
+final rootNavigatorKey = GlobalKey<NavigatorState>();
+
+final appRouter = GoRouter(
+  navigatorKey: rootNavigatorKey,
+  initialLocation: '/home',
+  routes: [
+    StatefulShellRoute.indexedStack(
+      builder: (context, state, navigationShell) {
+        return _MainShell(navigationShell: navigationShell);
+      },
+      branches: [
+        StatefulShellBranch(
+          routes: [
+            GoRoute(
+              path: '/home',
+              builder: (context, state) => const HomePage(),
+            ),
+          ],
+        ),
+        StatefulShellBranch(
+          routes: [
+            GoRoute(
+              path: '/timetable',
+              builder: (context, state) => const TimetablePage(),
+            ),
+          ],
+        ),
+        StatefulShellBranch(
+          routes: [
+            GoRoute(
+              path: '/code',
+              builder: (context, state) => const IdentityCodePage(),
+            ),
+          ],
+        ),
+        StatefulShellBranch(
+          routes: [
+            GoRoute(
+              path: '/toolbox',
+              builder: (context, state) => const ToolboxPage(),
+            ),
+          ],
+        ),
+      ],
+    ),
+    GoRoute(
+      path: '/jw-import',
+      builder: (context, state) => const JwImportWebViewPage(),
+    ),
+    GoRoute(
+      path: '/chaoxing',
+      builder: (context, state) => const ChaoxingWebViewPage(),
+    ),
+  ],
+);
+
+class _MainShell extends StatelessWidget {
+  const _MainShell({required this.navigationShell});
+
+  final StatefulNavigationShell navigationShell;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      extendBody: true,
+      body: navigationShell,
+      bottomNavigationBar: TelegramFloatingNavBar(
+        currentIndex: navigationShell.currentIndex,
+        onSelected: (idx) {
+          navigationShell.goBranch(
+            idx,
+            initialLocation: idx == navigationShell.currentIndex,
+          );
+        },
+        items: const [
+          TelegramNavItem(
+            icon: Icons.today_outlined,
+            selectedIcon: Icons.today_rounded,
+            label: '今日',
+          ),
+          TelegramNavItem(
+            icon: Icons.calendar_view_week_outlined,
+            selectedIcon: Icons.calendar_view_week_rounded,
+            label: '课表',
+          ),
+          TelegramNavItem(
+            icon: Icons.qr_code_2_outlined,
+            selectedIcon: Icons.qr_code_2_rounded,
+            label: '身份码',
+          ),
+          TelegramNavItem(
+            icon: Icons.apps_outlined,
+            selectedIcon: Icons.apps_rounded,
+            label: '工具箱',
+          ),
+        ],
+      ),
+    );
+  }
+}

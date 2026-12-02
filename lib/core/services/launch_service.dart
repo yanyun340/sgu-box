@@ -1,0 +1,90 @@
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+/// 外部 App / 微信扫一扫 / 校园 H5 统一唤起服务
+class LaunchService {
+  LaunchService._();
+
+  /// 一键调起微信扫一扫（用于塔内生活洗澡、C+服务端洗衣机等扫码直达）
+  static Future<void> openWeChatScan(
+    BuildContext context, {
+    String? sceneHint,
+  }) async {
+    final scanUri = Uri.parse('weixin://scanqrcode');
+    final fallbackWeChat = Uri.parse('weixin://');
+
+    if (await _tryLaunch(scanUri)) {
+      return;
+    }
+    if (await _tryLaunch(fallbackWeChat)) {
+      if (context.mounted && sceneHint != null) {
+        _showHint(context, '已打开微信，请使用扫一扫进入「$sceneHint」');
+      }
+      return;
+    }
+    if (context.mounted) {
+      _showHint(context, '未检测到微信客户端，请先安装微信');
+    }
+  }
+
+  /// 一键唤起淘宝（菜鸟驿站）
+  static Future<void> openTaobao(BuildContext context) async {
+    final uris = [
+      Uri.parse('taobao://m.taobao.com'),
+      Uri.parse('cainiao://'),
+    ];
+    for (final uri in uris) {
+      if (await _tryLaunch(uri)) return;
+    }
+    if (context.mounted) {
+      _showHint(context, '未检测到淘宝或菜鸟客户端');
+    }
+  }
+
+  /// 一键唤起拼多多
+  static Future<void> openPinduoduo(BuildContext context) async {
+    final uri = Uri.parse('pinduoduo://com.xunmeng.pinduoduo/');
+    if (await _tryLaunch(uri)) return;
+    if (context.mounted) {
+      _showHint(context, '未检测到拼多多客户端');
+    }
+  }
+
+  /// 一键唤起学习通 App（如未安装则提示使用内置 WebView）
+  static Future<bool> openChaoxingApp() async {
+    return _tryLaunch(Uri.parse('chaoxing://'));
+  }
+
+  /// 通用外部链接唤起
+  static Future<void> openExternalUrl(BuildContext context, String rawUrl) async {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null) {
+      if (context.mounted) _showHint(context, '链接格式不正确');
+      return;
+    }
+    if (await _tryLaunch(uri)) return;
+    if (context.mounted) {
+      _showHint(context, '无法打开链接：$rawUrl');
+    }
+  }
+
+  static Future<bool> _tryLaunch(Uri uri) async {
+    try {
+      return await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static void _showHint(BuildContext context, String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+}

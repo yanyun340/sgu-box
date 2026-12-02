@@ -1,0 +1,93 @@
+name: Build & Release Android & iOS
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
+
+      - name: Restore Android release keystore from GitHub Secrets
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 --decode > android/sgu_box.jks
+          cat <<EOF > android/key.properties
+          storePassword=$STORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=sgu_box.jks
+          EOF
+
+      - name: Build slim arm64 release APK
+        run: flutter build apk --release --split-per-abi
+
+      - name: Prepare release APK filename
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "sgu-box-${TAG}-arm64.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sgu-box-android-arm64-apk
+          path: sgu-box-*-arm64.apk
+
+  build-ios-unsigned:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build ios --release --no-codesign
+      - name: Package unsigned IPA for sideloading
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          mkdir -p Payload
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          zip -r "sgu-box-${TAG}-ios-unsigned.ipa" Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sgu-box-ios-unsigned-ipa
+          path: sgu-box-*-ios-unsigned.ipa
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build-android, build-ios-unsigned ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/sgu-box-android-arm64-apk/*.apk
+            artifacts/sgu-box-ios-unsigned-ipa/*.ipa

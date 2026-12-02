@@ -1,0 +1,248 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+import '../../../core/theme/app_theme.dart';
+import '../domain/course_model.dart';
+import 'timetable_controller.dart';
+
+/// 教务系统内置 WebView 导入页
+/// 用户登录后点击底部按钮，注入通用课表解析脚本（适配正方/强智常见表格结构）
+class JwImportWebViewPage extends ConsumerStatefulWidget {
+  const JwImportWebViewPage({super.key});
+
+  @override
+  ConsumerState<JwImportWebViewPage> createState() => _JwImportWebViewPageState();
+}
+
+class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
+  late final WebViewController _webController;
+  late final TextEditingController _urlController;
+  double _progress = 0;
+  bool _importing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final initialUrl = ref.read(timetableProvider).jwUrl;
+    _urlController = TextEditingController(text: initialUrl);
+    _webController = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onProgress: (p) {
+            if (mounted) setState(() => _progress = p / 100);
+          },
+        ),
+      )
+      ..loadRequest(Uri.parse(initialUrl));
+  }
+
+  @override
+  void dispose() {
+    _urlController.dispose();
+    super.dispose();
+  }
+
+  void _loadUrl() {
+    var raw = _urlController.text.trim();
+    if (raw.isEmpty) return;
+    if (!raw.startsWith('http://') && !raw.startsWith('https://')) {
+      raw = 'https://$raw';
+      _urlController.text = raw;
+    }
+    ref.read(timetableProvider.notifier).updateJwUrl(raw);
+    _webController.loadRequest(Uri.parse(raw));
+  }
+
+  Future<void> _extractCourses() async {
+    if (_importing) return;
+    setState(() => _importing = true);
+
+    const extractJs = r'''
+      (function() {
+        var results = [];
+        function scanDoc(doc) {
+          var tables = doc.querySelectorAll('table');
+          tables.forEach(function(table) {
+            var rows = table.querySelectorAll('tr');
+            if (rows.length < 4) return;
+            rows.forEach(function(row, rIdx) {
+              if (rIdx === 0) return;
+              var cells = row.querySelectorAll('td');
+              cells.forEach(function(cell, cIdx) {
+                var text = (cell.innerText || '').trim();
+                if (text.length < 4 || cIdx === 0) return;
+                var lines = text.split(/\n+/).map(function(s){ return s.trim(); }).filter(Boolean);
+                if (lines.length >= 2 && cIdx <= 7) {
+                  var section = Math.min(11, Math.max(1, (rIdx - 1) * 2 + 1));
+                  results.push({
+                    name: lines[0].slice(0, 24),
+                    teacher: lines.length >= 3 ? lines[2].slice(0, 14) : '',
+                    location: lines[1].slice(0, 18),
+                    weekday: Math.min(7, Math.max(1, cIdx)),
+                    startSection: section,
+                    endSection: Math.min(12, section + 1),
+                    startWeek: 1,
+                    endWeek: 16
+                  });
+                }
+              });
+            });
+          });
+          var frames = doc.querySelectorAll('iframe');
+          frames.forEach(function(f) {
+            try { if (f.contentDocument) scanDoc(f.contentDocument); } catch(e) {}
+          });
+        }
+        scanDoc(document);
+        return JSON.stringify(results);
+      })();
+    ''';
+
+    try {
+      final res = await _webController.runJavaScriptReturningResult(extractJs);
+      var rawJson = res.toString();
+      // Android WebView 返回字符串时可能多包一层引号，需要解包
+      if (rawJson.startsWith('"') && rawJson.endsWith('"')) {
+        rawJson = jsonDecode(rawJson) as String;
+      }
+      final decoded = jsonDecode(rawJson) as List<dynamic>;
+      if (decoded.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('未在当前页面检测到课表表格，请先登录并进入「个人课表查询」页面后再试'),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+      } else {
+        final imported = <Course>[];
+        for (var i = 0; i < decoded.length; i++) {
+          final item = decoded[i] as Map<String, dynamic>;
+          imported.add(
+            Course.fromMap({
+              ...item,
+              'id': 'jw_${DateTime.now().millisecondsSinceEpoch}_$i',
+              'colorIndex': i % AppColors.courseBgPalette.length,
+            }),
+          );
+        }
+        await ref.read(timetableProvider.notifier).replaceAllCourses(imported);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('成功导入 ${imported.length} 节课程！'),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+          Navigator.of(context).pop();
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('解析失败：$e'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('教务课表导入'),
+        actions: [
+          IconButton(
+            tooltip: '刷新页面',
+            icon: const Icon(Icons.refresh_rounded),
+            onPressed: () => _webController.reload(),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _urlController,
+                    keyboardType: TextInputType.url,
+                    textInputAction: TextInputAction.go,
+                    onSubmitted: (_) => _loadUrl(),
+                    decoration: const InputDecoration(
+                      hintText: '输入学校教务系统网址',
+                      prefixIcon: Icon(Icons.language_rounded, size: 18),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: _loadUrl,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  ),
+                  child: const Text('前往'),
+                ),
+              ],
+            ),
+          ),
+          if (_progress < 1.0)
+            LinearProgressIndicator(
+              value: _progress,
+              minHeight: 2,
+              backgroundColor: Colors.transparent,
+              color: AppColors.primary,
+            ),
+          Expanded(
+            child: WebViewWidget(controller: _webController),
+          ),
+          SafeArea(
+            top: false,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+              decoration: const BoxDecoration(
+                color: AppColors.surface,
+                border: Border(top: BorderSide(color: AppColors.border)),
+              ),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      '登录并打开课表页后点击导入（账号密码仅留本地）',
+                      style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  FilledButton.icon(
+                    onPressed: _importing ? null : _extractCourses,
+                    icon: _importing
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(Icons.download_done_rounded, size: 18),
+                    label: const Text('解析导入'),
+                    style: FilledButton.styleFrom(backgroundColor: AppColors.primary),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

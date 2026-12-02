@@ -1,0 +1,89 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sgu_box/core/services/update_service.dart';
+import 'package:sgu_box/features/identity_code/domain/code_entry.dart';
+import 'package:sgu_box/features/timetable/domain/course_model.dart';
+
+void main() {
+  group('SemesterCalendar', () {
+    test('computes current week accurately from semester Monday', () {
+      final start = DateTime(2026, 9, 7); // Monday
+      expect(SemesterCalendar.computeWeekNumber(start, DateTime(2026, 9, 7)), 1);
+      expect(SemesterCalendar.computeWeekNumber(start, DateTime(2026, 9, 13)), 1);
+      expect(SemesterCalendar.computeWeekNumber(start, DateTime(2026, 9, 14)), 2);
+      expect(SemesterCalendar.computeWeekNumber(start, DateTime(2026, 9, 1)), 1);
+    });
+  });
+
+  group('Course model', () {
+    test('respects week range and odd/even parity', () {
+      const oddCourse = Course(
+        id: '1',
+        name: '形势与政策',
+        teacher: '张老师',
+        location: '大礼堂',
+        weekday: 4,
+        startSection: 7,
+        endSection: 8,
+        startWeek: 1,
+        endWeek: 8,
+        parity: WeekParity.odd,
+      );
+
+      expect(oddCourse.isActiveInWeek(1), isTrue);
+      expect(oddCourse.isActiveInWeek(2), isFalse);
+      expect(oddCourse.isActiveInWeek(7), isTrue);
+      expect(oddCourse.isActiveInWeek(9), isFalse);
+      expect(oddCourse.span, 2);
+    });
+
+    test('round-trips JSON encoding and decoding', () {
+      const list = [
+        Course(
+          id: 'c1',
+          name: '数据结构',
+          teacher: '林老师',
+          location: '教一 302',
+          weekday: 1,
+          startSection: 1,
+          endSection: 2,
+          startWeek: 1,
+          endWeek: 16,
+          parity: WeekParity.even,
+          colorIndex: 2,
+        ),
+      ];
+      final raw = Course.encodeList(list);
+      final decoded = Course.decodeList(raw);
+      expect(decoded.length, 1);
+      expect(decoded.first.name, '数据结构');
+      expect(decoded.first.parity, WeekParity.even);
+      expect(decoded.first.colorIndex, 2);
+    });
+  });
+
+  group('IdentityCodeEntry', () {
+    test('round-trips JSON serialization', () {
+      final defaults = IdentityCodeEntry.defaults();
+      final updated = [
+        defaults.first.copyWith(codeValue: 'PDD12345678', pickupNote: '12-3-4056'),
+        ...defaults.skip(1),
+      ];
+      final decoded = IdentityCodeEntry.decodeList(
+        IdentityCodeEntry.encodeList(updated),
+      );
+      expect(decoded.first.codeValue, 'PDD12345678');
+      expect(decoded.first.pickupNote, '12-3-4056');
+      expect(decoded.first.hasValue, isTrue);
+    });
+  });
+
+  group('UpdateService', () {
+    test('compares semantic versions accurately', () {
+      expect(UpdateService.compareVersions('v1.1.0', '1.0.0'), greaterThan(0));
+      expect(UpdateService.compareVersions('v1.0.1', '1.0.0'), greaterThan(0));
+      expect(UpdateService.compareVersions('v1.0.0', '1.0.0'), 0);
+      expect(UpdateService.compareVersions('1.0.0', '1.2.0'), lessThan(0));
+      expect(UpdateService.compareVersions('v2.0.0', '1.9.9'), greaterThan(0));
+    });
+  });
+}
