@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../data/pdd_dynamic_code_provider.dart';
 import 'code_entry.dart';
 
 /// 动态身份码令牌（预留给未来淘宝菜鸟 / 拼多多等动态刷新条码协议）
@@ -256,7 +257,14 @@ class DynamicCodeRegistry {
       List.unmodifiable(_providers.values);
 }
 
-/// 全局动态身份码注册表 Provider
+/// 拼多多动态身份码 Provider 单例
+final pddDynamicCodeProvider = Provider<PddDynamicCodeProvider>(
+  (ref) => PddDynamicCodeProvider(),
+);
+
+/// 全局动态身份码注册表 Provider（默认已注册拼多多动态码）
 final dynamicCodeRegistryProvider = Provider<DynamicCodeRegistry>(
-  (ref) => DynamicCodeRegistry(),
+  (ref) => DynamicCodeRegistry([
+    ref.watch(pddDynamicCodeProvider),
+  ]),
 );

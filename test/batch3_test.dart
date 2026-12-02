@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sgu_box/features/chaoxing/domain/chaoxing_models.dart';
+import 'package:sgu_box/features/identity_code/data/pdd_dynamic_code_provider.dart';
 import 'package:sgu_box/features/identity_code/data/pickup_code_extractor.dart';
 import 'package:sgu_box/features/identity_code/domain/code_entry.dart';
 import 'package:sgu_box/features/identity_code/domain/dynamic_code_provider.dart';
@@ -247,6 +248,69 @@ void main() {
       registry.unregister('cainiao_dynamic_v1');
       expect(registry.hasProviderFor(CodePlatform.cainiao), isFalse);
       expect(registry.all, hasLength(1));
+    });
+  });
+
+  group('PddDynamicCodeProvider & PddCredentials', () {
+    test('parses accesstoken, anti-content, and user-agent from Windows cURL',
+        () {
+      const sampleCurl = '''
+curl -X POST 'https://mobile.yangkeduo.com/proxy/api/api/express_trackbox/generate_identification_code' ^
+-H 'anti-content: demo_anti_12345' ^
+-H 'user-agent: Mozilla/5.0 MicroMessenger/7.0' ^
+-H 'accesstoken: MOCK_TOKEN_ABCDEF123456' ^
+-d '{"entry_source":"WX"}'
+''';
+      final creds = PddCredentials.parseFromRawInput(sampleCurl);
+      expect(creds.isValid, isTrue);
+      expect(creds.accessToken, 'MOCK_TOKEN_ABCDEF123456');
+      expect(creds.antiContent, 'demo_anti_12345');
+      expect(creds.userAgent, 'Mozilla/5.0 MicroMessenger/7.0');
+      expect(creds.maskedToken, 'MOCK****3456');
+    });
+
+    test('parses plain accesstoken string directly', () {
+      final creds = PddCredentials.parseFromRawInput('  PLAIN_TOKEN_9988  ');
+      expect(creds.isValid, isTrue);
+      expect(creds.accessToken, 'PLAIN_TOKEN_9988');
+      expect(creds.antiContent, isEmpty);
+    });
+
+    test('parses valid PDD generate_identification_code response JSON', () {
+      final fixedNow = DateTime(2026, 12, 2, 16, 0, 0);
+      final json = {
+        'success': true,
+        'error_code': '0',
+        'error_msg': '成功',
+        'result': {
+          'identification_code': 'wx202612020000111122223333',
+          'expire_mills': 603000,
+          'mobile_info': {
+            'mobile_info_desc': '已绑定常用手机号：133****0000',
+          },
+        },
+      };
+
+      final parsed =
+          PddDynamicCodeProvider.parseResponse(json, localNow: fixedNow);
+      expect(parsed.token.codeValue, 'wx202612020000111122223333');
+      expect(parsed.token.refreshIntervalSeconds, 603);
+      expect(parsed.token.remainingSeconds(localNow: fixedNow), 603);
+      expect(parsed.mobileInfoDesc, '已绑定常用手机号：133****0000');
+    });
+
+    test('throws PddCodeException on auth failure response', () {
+      final json = {
+        'success': false,
+        'error_code': '40001',
+        'error_msg': '登录已失效',
+      };
+      expect(
+        () => PddDynamicCodeProvider.parseResponse(json),
+        throwsA(
+          isA<PddCodeException>().having((e) => e.isAuthExpired, 'expired', true),
+        ),
+      );
     });
   });
 }
