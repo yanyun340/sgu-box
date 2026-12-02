@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sgu_box/features/chaoxing/domain/chaoxing_models.dart';
 import 'package:sgu_box/features/identity_code/data/pdd_dynamic_code_provider.dart';
 import 'package:sgu_box/features/identity_code/data/pickup_code_extractor.dart';
+import 'package:sgu_box/features/identity_code/data/tuxi_dynamic_code_provider.dart';
 import 'package:sgu_box/features/identity_code/domain/code_entry.dart';
 import 'package:sgu_box/features/identity_code/domain/dynamic_code_provider.dart';
 
@@ -241,7 +242,7 @@ void main() {
 
       expect(registry.all, hasLength(2));
       expect(registry.hasProviderFor(CodePlatform.cainiao), isTrue);
-      expect(registry.hasProviderFor(CodePlatform.campus), isFalse);
+      expect(registry.hasProviderFor(CodePlatform.tuxi), isFalse);
       expect(registry.byId('pdd_dynamic_v1'), same(pdd));
       expect(registry.byPlatform(CodePlatform.cainiao), same(cainiao));
 
@@ -311,6 +312,43 @@ curl -X POST 'https://mobile.yangkeduo.com/proxy/api/api/express_trackbox/genera
           isA<PddCodeException>().having((e) => e.isAuthExpired, 'expired', true),
         ),
       );
+    });
+  });
+
+  group('TuxiDynamicCodeProvider & TuxiCredentials', () {
+    test('parses unionId and x-small-unionid from Windows getSignCode cURL',
+        () {
+      const sampleCurl = '''
+curl -X POST 'https://ztwjgateway.zto.com/gateway.do' ^
+-H 'x-small-unionid: mock_small_union_123456' ^
+-H 'X-Zop-Name: getSignCode' ^
+-H 'User-Agent: Mozilla/5.0 MicroMessenger/7.0' ^
+-d '{"data":{"unionId":"MOCK_UNION_ID_99887766","forceRefresh":false}}'
+''';
+      final creds = TuxiCredentials.parseFromRawInput(sampleCurl);
+      expect(creds.isValid, isTrue);
+      expect(creds.unionId, 'MOCK_UNION_ID_99887766');
+      expect(creds.smallUnionId, 'mock_small_union_123456');
+      expect(creds.maskedUnionId, 'MOCK****7766');
+    });
+
+    test('parses valid Tuxi getSignCode response JSON', () {
+      final fixedNow = DateTime(2026, 12, 2, 23, 30, 0);
+      final json = {
+        'status': true,
+        'statusCode': '200',
+        'message': '成功',
+        'result': {
+          'expireSecond': 1197,
+          'signCode': 'TXM4ECB1RE9',
+        },
+      };
+
+      final token =
+          TuxiDynamicCodeProvider.parseResponse(json, localNow: fixedNow);
+      expect(token.codeValue, 'TXM4ECB1RE9');
+      expect(token.refreshIntervalSeconds, 1197);
+      expect(token.remainingSeconds(localNow: fixedNow), 1197);
     });
   });
 }

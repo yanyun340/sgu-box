@@ -21,6 +21,9 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
   double _progress = 0;
   bool _importing = false;
 
+  static const _sguScheduleUrl =
+      'http://jwc.sgu.edu.cn/jsxsd/xskb/xskb_list.do';
+
   @override
   void initState() {
     super.initState();
@@ -32,6 +35,11 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
         NavigationDelegate(
           onProgress: (p) {
             if (mounted) setState(() => _progress = p / 100);
+          },
+          onPageFinished: (url) {
+            if (mounted && url.startsWith('http')) {
+              _urlController.text = url;
+            }
           },
         ),
       )
@@ -62,31 +70,54 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
     const extractJs = r'''
       (function() {
         var results = [];
+        function parseWeeks(str) {
+          var s = 1, e = 16, parity = 'all';
+          var m = str.match(/(\d+)\s*[-~]\s*(\d+)/);
+          if (m) { s = parseInt(m[1], 10); e = parseInt(m[2], 10); }
+          if (str.indexOf('单') >= 0) parity = 'odd';
+          else if (str.indexOf('双') >= 0) parity = 'even';
+          return { startWeek: s, endWeek: e, parity: parity };
+        }
         function scanDoc(doc) {
-          var tables = doc.querySelectorAll('table');
-          tables.forEach(function(table) {
+          // 1. 优先适配韶关学院强智教务 (.kbcontent)
+          var kbTables = doc.querySelectorAll('#kbtable, table');
+          kbTables.forEach(function(table) {
             var rows = table.querySelectorAll('tr');
             if (rows.length < 4) return;
             rows.forEach(function(row, rIdx) {
               if (rIdx === 0) return;
               var cells = row.querySelectorAll('td');
               cells.forEach(function(cell, cIdx) {
-                var text = (cell.innerText || '').trim();
-                if (text.length < 4 || cIdx === 0) return;
-                var lines = text.split(/\n+/).map(function(s){ return s.trim(); }).filter(Boolean);
-                if (lines.length >= 2 && cIdx <= 7) {
+                if (cIdx === 0 || cIdx > 7) return;
+                var kbDiv = cell.querySelector('.kbcontent');
+                var text = ((kbDiv ? kbDiv.innerText : cell.innerText) || '').trim();
+                if (text.length < 4) return;
+                var blocks = text.split(/-----+|={3,}/).map(function(b){ return b.trim(); }).filter(Boolean);
+                blocks.forEach(function(block) {
+                  var lines = block.split(/\n+/).map(function(s){ return s.trim(); }).filter(Boolean);
+                  if (lines.length < 2) return;
+                  var wk = parseWeeks(block);
                   var section = Math.min(11, Math.max(1, (rIdx - 1) * 2 + 1));
+                  var location = '';
+                  var teacher = '';
+                  for (var i = 1; i < lines.length; i++) {
+                    var ln = lines[i];
+                    if (/周|节|\d+-\d+/.test(ln)) continue;
+                    if (!teacher && ln.length <= 8 && !/\d/.test(ln)) teacher = ln;
+                    else if (!location) location = ln.slice(0, 18);
+                  }
                   results.push({
                     name: lines[0].slice(0, 24),
-                    teacher: lines.length >= 3 ? lines[2].slice(0, 14) : '',
-                    location: lines[1].slice(0, 18),
+                    teacher: teacher,
+                    location: location || (lines[1] ? lines[1].slice(0, 18) : ''),
                     weekday: Math.min(7, Math.max(1, cIdx)),
                     startSection: section,
                     endSection: Math.min(12, section + 1),
-                    startWeek: 1,
-                    endWeek: 16
+                    startWeek: wk.startWeek,
+                    endWeek: wk.endWeek,
+                    parity: wk.parity
                   });
-                }
+                });
               });
             });
           });
@@ -160,6 +191,13 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
       appBar: AppBar(
         title: const Text('教务课表导入'),
         actions: [
+          TextButton(
+            onPressed: () {
+              _urlController.text = _sguScheduleUrl;
+              _webController.loadRequest(Uri.parse(_sguScheduleUrl));
+            },
+            child: const Text('直达课表页'),
+          ),
           IconButton(
             tooltip: '刷新页面',
             icon: const Icon(Icons.refresh_rounded),

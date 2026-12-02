@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../data/pdd_dynamic_code_provider.dart';
+import '../data/tuxi_dynamic_code_provider.dart';
 import '../domain/code_entry.dart';
 import '../domain/dynamic_code_provider.dart';
 
@@ -15,6 +16,8 @@ class IdentityCodeState {
     this.pddConfigured = false,
     this.pddMaskedToken = '',
     this.pddMobileDesc = '',
+    this.tuxiConfigured = false,
+    this.tuxiMaskedUnionId = '',
   });
 
   final List<IdentityCodeEntry> entries;
@@ -26,6 +29,8 @@ class IdentityCodeState {
   final bool pddConfigured;
   final String pddMaskedToken;
   final String pddMobileDesc;
+  final bool tuxiConfigured;
+  final String tuxiMaskedUnionId;
 
   IdentityCodeEntry get current =>
       entries[selectedIndex.clamp(0, entries.length - 1)];
@@ -39,13 +44,24 @@ class IdentityCodeState {
     return (err == null || err.isEmpty) ? null : err;
   }
 
-  /// 返回实际用于渲染的条目：若该平台已有动态令牌，则优先使用动态码值
+  bool isConfiguredFor(CodePlatform platform) {
+    switch (platform) {
+      case CodePlatform.pinduoduo:
+        return pddConfigured;
+      case CodePlatform.tuxi:
+        return tuxiConfigured;
+      case CodePlatform.cainiao:
+        return true;
+    }
+  }
+
+  /// 返回实际用于渲染的条目：仅使用实时动态令牌码值
   IdentityCodeEntry effectiveEntry(IdentityCodeEntry entry) {
     final token = dynamicTokens[entry.platform];
     if (token != null && token.codeValue.isNotEmpty) {
       return entry.copyWith(codeValue: token.codeValue);
     }
-    return entry;
+    return entry.copyWith(codeValue: '');
   }
 
   IdentityCodeState copyWith({
@@ -58,6 +74,8 @@ class IdentityCodeState {
     bool? pddConfigured,
     String? pddMaskedToken,
     String? pddMobileDesc,
+    bool? tuxiConfigured,
+    String? tuxiMaskedUnionId,
   }) {
     return IdentityCodeState(
       entries: entries ?? this.entries,
@@ -69,12 +87,14 @@ class IdentityCodeState {
       pddConfigured: pddConfigured ?? this.pddConfigured,
       pddMaskedToken: pddMaskedToken ?? this.pddMaskedToken,
       pddMobileDesc: pddMobileDesc ?? this.pddMobileDesc,
+      tuxiConfigured: tuxiConfigured ?? this.tuxiConfigured,
+      tuxiMaskedUnionId: tuxiMaskedUnionId ?? this.tuxiMaskedUnionId,
     );
   }
 }
 
 class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
-  static const _storageKey = 'sgu_box_identity_codes_v1';
+  static const _formatPrefsKey = 'sgu_box_identity_formats_v2';
 
   @override
   IdentityCodeState build() {
@@ -87,52 +107,89 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
   }
 
   Future<void> _init() async {
-    await _loadStaticEntries();
+    await _loadFormatPrefs();
     await _loadDynamicStatus();
   }
 
-  Future<void> _loadStaticEntries() async {
+  Future<void> _loadFormatPrefs() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_storageKey);
+    final raw = prefs.getString(_formatPrefsKey);
     if (raw == null || raw.isEmpty) return;
     try {
       final decoded = IdentityCodeEntry.decodeList(raw);
-      if (decoded.isNotEmpty) {
-        state = state.copyWith(entries: decoded);
-      }
-    } catch (_) {
-      // 忽略损坏缓存，保持默认值
-    }
+      final formatMap = {
+        for (final item in decoded) item.platform: item.format,
+      };
+      final merged = IdentityCodeEntry.defaults()
+          .map(
+            (e) => e.copyWith(
+              format: formatMap[e.platform] ?? e.format,
+            ),
+          )
+          .toList();
+      state = state.copyWith(entries: merged);
+    } catch (_) {}
   }
 
   Future<void> _loadDynamicStatus() async {
     final pddProvider = ref.read(pddDynamicCodeProvider);
-    final creds = await pddProvider.readCredentials();
+    final tuxiProvider = ref.read(tuxiDynamicCodeProvider);
+
+    final pddCreds = await pddProvider.readCredentials();
+    final tuxiCreds = await tuxiProvider.readCredentials();
+
     state = state.copyWith(
-      pddConfigured: creds.isValid,
-      pddMaskedToken: creds.isValid ? creds.maskedToken : '',
+      pddConfigured: pddCreds.isValid,
+      pddMaskedToken: pddCreds.isValid ? pddCreds.maskedToken : '',
+      tuxiConfigured: tuxiCreds.isValid,
+      tuxiMaskedUnionId: tuxiCreds.isValid ? tuxiCreds.maskedUnionId : '',
     );
-    if (creds.isValid) {
+
+    if (pddCreds.isValid) {
       await refreshDynamicCode(CodePlatform.pinduoduo);
+    }
+    if (tuxiCreds.isValid) {
+      await refreshDynamicCode(CodePlatform.tuxi);
     }
   }
 
   void selectIndex(int index) {
     final clamped = index.clamp(0, state.entries.length - 1);
     state = state.copyWith(selectedIndex: clamped);
-    final selected = state.entries[clamped];
-    if (selected.platform == CodePlatform.pinduoduo && state.pddConfigured) {
-      final existing = state.tokenFor(CodePlatform.pinduoduo);
+    final platform = state.entries[clamped].platform;
+    if ((platform == CodePlatform.pinduoduo && state.pddConfigured) ||
+        (platform == CodePlatform.tuxi && state.tuxiConfigured)) {
+      final existing = state.tokenFor(platform);
       if (existing == null || existing.shouldRefresh(leadSeconds: 15)) {
-        refreshDynamicCode(CodePlatform.pinduoduo);
+        refreshDynamicCode(platform);
       }
     }
+  }
+
+  Future<void> toggleFormat(CodePlatform platform) async {
+    final updated = state.entries.map((e) {
+      if (e.platform != platform) return e;
+      final nextFormat = e.format == CodeFormat.barcode128
+          ? CodeFormat.qrCode
+          : CodeFormat.barcode128;
+      return e.copyWith(format: nextFormat);
+    }).toList();
+    state = state.copyWith(entries: updated);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _formatPrefsKey,
+      IdentityCodeEntry.encodeList(updated),
+    );
   }
 
   Future<void> markRefreshed() async {
     final platform = state.current.platform;
     if (platform == CodePlatform.pinduoduo && state.pddConfigured) {
       await refreshDynamicCode(CodePlatform.pinduoduo, force: true);
+      return;
+    }
+    if (platform == CodePlatform.tuxi && state.tuxiConfigured) {
+      await refreshDynamicCode(CodePlatform.tuxi, force: true);
       return;
     }
     state = state.copyWith(lastRefreshedAt: DateTime.now());
@@ -142,9 +199,9 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
     CodePlatform platform, {
     bool force = false,
   }) async {
-    if (platform != CodePlatform.pinduoduo) return;
+    if (platform == CodePlatform.cainiao) return;
     if (state.isLoadingFor(platform)) return;
-    if (!force && !state.pddConfigured) return;
+    if (!force && !state.isConfiguredFor(platform)) return;
 
     final nextLoading = Map<CodePlatform, bool>.from(state.dynamicLoading)
       ..[platform] = true;
@@ -156,20 +213,36 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
     );
 
     try {
-      final pddProvider = ref.read(pddDynamicCodeProvider);
-      final res = await pddProvider.fetchCodeWithMeta();
-      final nextTokens =
-          Map<CodePlatform, DynamicCodeToken>.from(state.dynamicTokens)
-            ..[platform] = res.token;
-      final doneLoading = Map<CodePlatform, bool>.from(state.dynamicLoading)
-        ..[platform] = false;
-      state = state.copyWith(
-        dynamicTokens: nextTokens,
-        dynamicLoading: doneLoading,
-        pddMobileDesc:
-            res.mobileInfoDesc.isNotEmpty ? res.mobileInfoDesc : state.pddMobileDesc,
-        lastRefreshedAt: DateTime.now(),
-      );
+      if (platform == CodePlatform.pinduoduo) {
+        final pddProvider = ref.read(pddDynamicCodeProvider);
+        final res = await pddProvider.fetchCodeWithMeta();
+        final nextTokens =
+            Map<CodePlatform, DynamicCodeToken>.from(state.dynamicTokens)
+              ..[platform] = res.token;
+        final doneLoading = Map<CodePlatform, bool>.from(state.dynamicLoading)
+          ..[platform] = false;
+        state = state.copyWith(
+          dynamicTokens: nextTokens,
+          dynamicLoading: doneLoading,
+          pddMobileDesc: res.mobileInfoDesc.isNotEmpty
+              ? res.mobileInfoDesc
+              : state.pddMobileDesc,
+          lastRefreshedAt: DateTime.now(),
+        );
+      } else if (platform == CodePlatform.tuxi) {
+        final tuxiProvider = ref.read(tuxiDynamicCodeProvider);
+        final token = await tuxiProvider.fetchToken(forceRefresh: force);
+        final nextTokens =
+            Map<CodePlatform, DynamicCodeToken>.from(state.dynamicTokens)
+              ..[platform] = token;
+        final doneLoading = Map<CodePlatform, bool>.from(state.dynamicLoading)
+          ..[platform] = false;
+        state = state.copyWith(
+          dynamicTokens: nextTokens,
+          dynamicLoading: doneLoading,
+          lastRefreshedAt: DateTime.now(),
+        );
+      }
     } catch (e) {
       final doneLoading = Map<CodePlatform, bool>.from(state.dynamicLoading)
         ..[platform] = false;
@@ -206,10 +279,7 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
     if (err != null) {
       return (ok: false, message: '凭证已保存，但拉取失败：$err');
     }
-    return (
-      ok: true,
-      message: '已成功获取拼多多实时动态身份码',
-    );
+    return (ok: true, message: '已成功获取拼多多实时动态身份码');
   }
 
   Future<void> clearPddCredentials() async {
@@ -229,13 +299,47 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
     );
   }
 
-  Future<void> updateEntry(IdentityCodeEntry updatedEntry) async {
-    final updated = state.entries
-        .map((e) => e.platform == updatedEntry.platform ? updatedEntry : e)
-        .toList();
-    state = state.copyWith(entries: updated, lastRefreshedAt: DateTime.now());
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_storageKey, IdentityCodeEntry.encodeList(updated));
+  /// 保存兔喜动态码凭证（支持粘贴 getSignCode cURL 或纯 unionId）
+  Future<({bool ok, String message})> saveTuxiRawCredentials(
+    String rawInput,
+  ) async {
+    final parsed = TuxiCredentials.parseFromRawInput(rawInput);
+    if (!parsed.isValid) {
+      return (
+        ok: false,
+        message: '未能识别到 unionId，请粘贴 Reqable 复制的 getSignCode 完整 cURL',
+      );
+    }
+
+    final tuxiProvider = ref.read(tuxiDynamicCodeProvider);
+    await tuxiProvider.saveCredentials(parsed);
+    state = state.copyWith(
+      tuxiConfigured: true,
+      tuxiMaskedUnionId: parsed.maskedUnionId,
+    );
+
+    await refreshDynamicCode(CodePlatform.tuxi, force: true);
+    final err = state.errorFor(CodePlatform.tuxi);
+    if (err != null) {
+      return (ok: false, message: '凭证已保存，但拉取失败：$err');
+    }
+    return (ok: true, message: '已成功获取兔喜实时动态身份码');
+  }
+
+  Future<void> clearTuxiCredentials() async {
+    final tuxiProvider = ref.read(tuxiDynamicCodeProvider);
+    await tuxiProvider.clearCredentials();
+    final nextTokens =
+        Map<CodePlatform, DynamicCodeToken>.from(state.dynamicTokens)
+          ..remove(CodePlatform.tuxi);
+    final nextErrors = Map<CodePlatform, String>.from(state.dynamicErrors)
+      ..remove(CodePlatform.tuxi);
+    state = state.copyWith(
+      dynamicTokens: nextTokens,
+      dynamicErrors: nextErrors,
+      tuxiConfigured: false,
+      tuxiMaskedUnionId: '',
+    );
   }
 }
 

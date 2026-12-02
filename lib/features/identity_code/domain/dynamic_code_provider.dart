@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/pdd_dynamic_code_provider.dart';
+import '../data/tuxi_dynamic_code_provider.dart';
 import 'code_entry.dart';
 
 /// 动态身份码令牌（预留给未来淘宝菜鸟 / 拼多多等动态刷新条码协议）
@@ -262,9 +263,15 @@ final pddDynamicCodeProvider = Provider<PddDynamicCodeProvider>(
   (ref) => PddDynamicCodeProvider(),
 );
 
-/// 全局动态身份码注册表 Provider（默认已注册拼多多动态码）
+/// 兔喜生活动态身份码 Provider 单例
+final tuxiDynamicCodeProvider = Provider<TuxiDynamicCodeProvider>(
+  (ref) => TuxiDynamicCodeProvider(),
+);
+
+/// 全局动态身份码注册表 Provider（默认已注册拼多多与兔喜动态码）
 final dynamicCodeRegistryProvider = Provider<DynamicCodeRegistry>(
   (ref) => DynamicCodeRegistry([
     ref.watch(pddDynamicCodeProvider),
+    ref.watch(tuxiDynamicCodeProvider),
   ]),
 );

@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 enum CodePlatform {
   pinduoduo,
   cainiao,
-  campus,
+  tuxi,
 }
 
 enum CodeFormat {
@@ -94,11 +94,11 @@ class IdentityCodeEntry {
           dotColorValue: 0xFFF97316,
         ),
         IdentityCodeEntry(
-          platform: CodePlatform.campus,
-          title: '校园身份码',
+          platform: CodePlatform.tuxi,
+          title: '兔喜快递',
           codeValue: '',
-          format: CodeFormat.qrCode,
-          dotColorValue: 0xFF2563EB,
+          format: CodeFormat.barcode128,
+          dotColorValue: 0xFF0EA5E9,
         ),
       ];
 
