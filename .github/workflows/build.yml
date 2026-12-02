@@ -57,12 +57,12 @@ jobs:
           STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > android/sgu_box.jks
+            echo "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "${GITHUB_WORKSPACE}/android/sgu_box.jks"
             cat <<EOF > android/key.properties
           storePassword=$STORE_PASSWORD
           keyPassword=$KEY_PASSWORD
           keyAlias=$KEY_ALIAS
-          storeFile=sgu_box.jks
+          storeFile=${GITHUB_WORKSPACE}/android/sgu_box.jks
           EOF
           fi
 
