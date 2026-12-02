@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sgu_box/core/services/changelog_service.dart';
 import 'package:sgu_box/core/services/update_service.dart';
 import 'package:sgu_box/features/identity_code/domain/code_entry.dart';
 import 'package:sgu_box/features/timetable/domain/course_model.dart';
@@ -84,6 +85,37 @@ void main() {
       expect(UpdateService.compareVersions('v1.0.0', '1.0.0'), 0);
       expect(UpdateService.compareVersions('1.0.0', '1.2.0'), lessThan(0));
       expect(UpdateService.compareVersions('v2.0.0', '1.9.9'), greaterThan(0));
+    });
+  });
+
+  group('ChangelogService', () {
+    test('parses multi-version CHANGELOG.md sections and items accurately', () {
+      const sample = '''
+# 更新日志
+
+## [v1.1.4] - 2026-12-02
+### ✨ 新增
+- 更新完成后首次打开自动弹窗
+- 工具箱新增更新日志入口
+
+### 🐛 修复
+- 修复某处小问题
+
+## [v1.1.3] - 2026-12-01
+### ✨ 新增
+- 拼多多动态码支持
+''';
+      final releases = ChangelogService.parseMarkdown(sample);
+      expect(releases, hasLength(2));
+      expect(releases.first.version, '1.1.4');
+      expect(releases.first.tag, 'v1.1.4');
+      expect(releases.first.date, '2026-12-02');
+      expect(releases.first.sections, hasLength(2));
+      expect(releases.first.sections[0].heading, '✨ 新增');
+      expect(releases.first.sections[0].items, hasLength(2));
+      expect(releases.first.sections[1].heading, '🐛 修复');
+      expect(releases.first.totalItems, 3);
+      expect(releases[1].version, '1.1.3');
     });
   });
 }

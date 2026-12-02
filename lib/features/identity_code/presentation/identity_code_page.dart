@@ -148,8 +148,22 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    '直接粘贴 Reqable 复制的整段 cURL（或纯 accesstoken），程序会自动提取并加密存在本机，绝不上传云端。',
+                    '推荐直接点击下方按钮在软件内用手机号验证码登录，登录成功后自动抓取凭证；也支持手动粘贴 Reqable 复制的 cURL 或纯 accesstoken（仅加密存在本机）。',
                     style: TextStyle(fontSize: 12.5, color: p.textSecondary),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.tonalIcon(
+                      onPressed: saving
+                          ? null
+                          : () {
+                              Navigator.pop(ctx);
+                              context.push('/pdd-login');
+                            },
+                      icon: const Icon(Icons.login_rounded, size: 18),
+                      label: const Text('软件内手机号登录（自动获取凭证）'),
+                    ),
                   ),
                   if (state.pddConfigured) ...[
                     const SizedBox(height: 10),
@@ -637,6 +651,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
                   _EmptyCodeArea(
                     entry: rawCurrent,
                     pddConfigured: state.pddConfigured,
+                    onLoginPddInApp: () => context.push('/pdd-login'),
                     onConfigurePdd: _showPddCredentialSheet,
                     onOpenCainiaoWeb: () => context.push('/cainiao-code'),
                     onEditStatic: () => _showEditDialog(rawCurrent),
@@ -919,6 +934,7 @@ class _EmptyCodeArea extends StatelessWidget {
   const _EmptyCodeArea({
     required this.entry,
     required this.pddConfigured,
+    required this.onLoginPddInApp,
     required this.onConfigurePdd,
     required this.onOpenCainiaoWeb,
     required this.onEditStatic,
@@ -927,6 +943,7 @@ class _EmptyCodeArea extends StatelessWidget {
 
   final IdentityCodeEntry entry;
   final bool pddConfigured;
+  final VoidCallback onLoginPddInApp;
   final VoidCallback onConfigurePdd;
   final VoidCallback onOpenCainiaoWeb;
   final VoidCallback onEditStatic;
@@ -940,7 +957,7 @@ class _EmptyCodeArea extends StatelessWidget {
     String subtitle = '可直接一键跳转原 App 亮码，或录入静态码串';
     if (entry.platform == CodePlatform.pinduoduo) {
       title = pddConfigured ? '点击卡片刷新拼多多动态码' : '支持软件内直接出拼多多动态码';
-      subtitle = '粘贴一次 AccessToken / cURL（仅存本机）即可每 10 分钟自动刷新';
+      subtitle = '软件内手机号登录一次自动提取凭证（仅存本机），每 10 分钟自动刷新';
     } else if (entry.platform == CodePlatform.cainiao) {
       title = '支持内置官方网页版动态身份码';
       subtitle = '首次登录淘宝后免重登直接亮码，也可一键跳菜鸟 / 淘宝 App';
@@ -986,13 +1003,18 @@ class _EmptyCodeArea extends StatelessWidget {
             runSpacing: 8,
             alignment: WrapAlignment.center,
             children: [
-              if (entry.platform == CodePlatform.pinduoduo)
+              if (entry.platform == CodePlatform.pinduoduo) ...[
                 FilledButton.icon(
+                  onPressed: onLoginPddInApp,
+                  icon: const Icon(Icons.login_rounded, size: 17),
+                  label: const Text('软件内登录获取'),
+                ),
+                FilledButton.tonalIcon(
                   onPressed: onConfigurePdd,
-                  icon: const Icon(Icons.key_rounded, size: 17),
-                  label: Text(pddConfigured ? '更新凭证' : '配置动态码凭证'),
-                )
-              else if (entry.platform == CodePlatform.cainiao)
+                  icon: const Icon(Icons.key_rounded, size: 16),
+                  label: Text(pddConfigured ? '更新凭证' : '粘贴 cURL'),
+                ),
+              ] else if (entry.platform == CodePlatform.cainiao)
                 FilledButton.icon(
                   onPressed: onOpenCainiaoWeb,
                   icon: const Icon(Icons.bolt_rounded, size: 18),

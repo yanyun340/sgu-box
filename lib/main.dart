@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/router/app_router.dart';
+import 'core/services/changelog_service.dart';
 import 'core/services/quick_actions_service.dart';
 import 'core/services/update_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_controller.dart';
 import 'core/widgets/update_dialog.dart';
+import 'core/widgets/whats_new_dialog.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -25,16 +27,24 @@ class _SguBoxAppState extends ConsumerState<SguBoxApp> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       QuickActionsService.init(rootNavigatorKey);
-      _silentCheckUpdate();
+      _runStartupDialogs();
     });
   }
 
-  Future<void> _silentCheckUpdate() async {
+  Future<void> _runStartupDialogs() async {
+    // 1. 若为更新后首次进入当前版本，先展示本次更新内容弹窗
+    final whatsNew = await ChangelogService.checkWhatsNew();
+    final ctx1 = rootNavigatorKey.currentContext;
+    if (whatsNew != null && ctx1 != null && ctx1.mounted) {
+      await WhatsNewDialog.showForRelease(ctx1, whatsNew);
+    }
+
+    // 2. 再静默检查远端是否有更新版本，避免两个弹窗重叠
     final result = await UpdateService.checkForUpdate();
-    final ctx = rootNavigatorKey.currentContext;
-    if (result.hasUpdate && ctx != null && ctx.mounted) {
+    final ctx2 = rootNavigatorKey.currentContext;
+    if (result.hasUpdate && ctx2 != null && ctx2.mounted) {
       UpdateDialog.show(
-        ctx,
+        ctx2,
         currentVersion: result.currentVersion,
         release: result.release!,
       );

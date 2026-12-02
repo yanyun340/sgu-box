@@ -4,6 +4,7 @@ import '../../features/chaoxing/presentation/chaoxing_webview_page.dart';
 import '../../features/home/presentation/home_page.dart';
 import '../../features/identity_code/presentation/cainiao_code_webview_page.dart';
 import '../../features/identity_code/presentation/identity_code_page.dart';
+import '../../features/identity_code/presentation/pdd_login_webview_page.dart';
 import '../../features/timetable/presentation/import_hub_page.dart';
 import '../../features/timetable/presentation/jw_import_webview_page.dart';
 import '../../features/timetable/presentation/timetable_page.dart';
@@ -70,6 +71,10 @@ final appRouter = GoRouter(
     GoRoute(
       path: '/cainiao-code',
       builder: (context, state) => const CainiaoCodeWebViewPage(),
+    ),
+    GoRoute(
+      path: '/pdd-login',
+      builder: (context, state) => const PddLoginWebViewPage(),
     ),
   ],
 );

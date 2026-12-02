@@ -8,6 +8,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/theme_controller.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../../../core/widgets/update_dialog.dart';
+import '../../../core/widgets/whats_new_dialog.dart';
 import '../../timetable/presentation/timetable_controller.dart';
 
 class ToolboxPage extends ConsumerWidget {
@@ -209,6 +210,15 @@ class ToolboxPage extends ConsumerWidget {
                         );
                     }
                   },
+                ),
+                const Divider(height: 1, indent: 64),
+                _ToolListRow(
+                  icon: Icons.history_edu_rounded,
+                  iconBg: p.surfaceMuted,
+                  iconFg: p.textPrimary,
+                  title: '更新日志',
+                  subtitle: '查看当前版本与历次更新的新增和修复内容',
+                  onTap: () => WhatsNewDialog.showHistorySheet(context),
                 ),
                 const Divider(height: 1, indent: 64),
                 _ToolListRow(

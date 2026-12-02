@@ -1,6 +1,7 @@
 package edu.sgu.sgu_box
 
 import android.content.Intent
+import android.webkit.CookieManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -22,6 +23,15 @@ class MainActivity : FlutterActivity() {
                         @Suppress("UNCHECKED_CAST")
                         val packages = call.argument<List<String>>("packages") ?: emptyList()
                         result.success(openPackages(packages))
+                    }
+                    "getWebViewCookies" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        val cookies = try {
+                            CookieManager.getInstance().getCookie(url)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        result.success(cookies)
                     }
                     else -> result.notImplemented()
                 }
