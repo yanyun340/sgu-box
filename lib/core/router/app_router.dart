@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import '../../features/chaoxing/presentation/chaoxing_webview_page.dart';
 import '../../features/home/presentation/home_page.dart';
 import '../../features/identity_code/presentation/identity_code_page.dart';
+import '../../features/timetable/presentation/import_hub_page.dart';
 import '../../features/timetable/presentation/jw_import_webview_page.dart';
 import '../../features/timetable/presentation/timetable_page.dart';
 import '../../features/toolbox/presentation/toolbox_page.dart';
@@ -52,6 +53,10 @@ final appRouter = GoRouter(
           ],
         ),
       ],
+    ),
+    GoRoute(
+      path: '/import-hub',
+      builder: (context, state) => const ImportHubPage(),
     ),
     GoRoute(
       path: '/jw-import',

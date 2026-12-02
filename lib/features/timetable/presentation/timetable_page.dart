@@ -78,9 +78,9 @@ class TimetablePage extends ConsumerWidget {
             onPressed: () => _showAppearanceSheet(context, ref),
           ),
           IconButton(
-            tooltip: '从教务系统导入',
+            tooltip: '多渠道课表导入中心',
             icon: const Icon(Icons.cloud_download_outlined),
-            onPressed: () => context.push('/jw-import'),
+            onPressed: () => context.push('/import-hub'),
           ),
           IconButton(
             tooltip: '手动添加课程',

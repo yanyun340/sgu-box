@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tactile_card.dart';
+import '../../chaoxing/presentation/chaoxing_dashboard_card.dart';
 import '../../timetable/domain/course_model.dart';
 import '../../timetable/presentation/timetable_controller.dart';
 
@@ -125,58 +126,8 @@ class HomePage extends ConsumerWidget {
             ),
             const SizedBox(height: 14),
 
-            // 学习通快捷卡片
-            TactileCard(
-              onTap: () => context.push('/chaoxing'),
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? const Color(0xFF3C2B16)
-                          : const Color(0xFFFFF4E5),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(
-                      Icons.menu_book_rounded,
-                      color: isDark ? const Color(0xFFFCD34D) : AppColors.warning,
-                      size: 22,
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '学习通课程与待办',
-                          style: TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w700,
-                            color: p.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '本地保持登录态 · 一键查看作业与通知',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: p.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    color: p.textTertiary,
-                  ),
-                ],
-              ),
-            ),
+            // 学习通原生只读聚合看板（DDL 倒计时 + 课程公告）
+            const ChaoxingDashboardCard(),
             const SizedBox(height: 22),
 
             // 今日课程区块标题

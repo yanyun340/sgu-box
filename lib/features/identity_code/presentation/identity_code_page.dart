@@ -8,6 +8,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../domain/code_entry.dart';
 import 'identity_code_controller.dart';
+import 'pickup_codes_section.dart';
 
 class IdentityCodePage extends ConsumerStatefulWidget {
   const IdentityCodePage({super.key});
@@ -537,6 +538,9 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
               ],
             ),
           ),
+          const SizedBox(height: 18),
+          // 剪贴板智能识别快递取件码 & 待取列表
+          const PickupCodesSection(),
         ],
       ),
     );

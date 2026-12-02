@@ -84,9 +84,9 @@ class ToolboxPage extends ConsumerWidget {
                   icon: Icons.cloud_download_outlined,
                   iconBg: p.primarySoft,
                   iconFg: p.primary,
-                  title: '教务系统课表导入',
-                  subtitle: '登录后一键解析写入本地课表',
-                  onTap: () => context.push('/jw-import'),
+                  title: '多渠道课表导入中心',
+                  subtitle: '教务 / ICS / WakeUp 口令 / OCR 截图 / 学习通',
+                  onTap: () => context.push('/import-hub'),
                 ),
                 const Divider(height: 1, indent: 64),
                 _ToolListRow(
