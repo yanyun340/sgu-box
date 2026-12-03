@@ -93,6 +93,25 @@ class LaunchService {
     }
   }
 
+  /// 一键直达支付宝「兔喜生活+」小程序签收码 / 身份码页（面向大众，零抓包）
+  static Future<void> openTuxiAlipay(BuildContext context) async {
+    final tuxiPickerCodeUri = Uri.parse(
+      'alipays://platformapi/startapp'
+      '?appId=2021002175698278'
+      '&page=alipay%2Fpages%2Fmy%2Fpicker-code%2Fpicker-code',
+    );
+    final tuxiHomeUri = Uri.parse(
+      'alipays://platformapi/startapp?appId=2021002175698278',
+    );
+
+    if (await _tryLaunch(tuxiPickerCodeUri)) return;
+    if (await _tryLaunch(tuxiHomeUri)) return;
+
+    if (context.mounted) {
+      _showHint(context, '未检测到支付宝客户端，请安装支付宝或改用微信打开兔喜');
+    }
+  }
+
   /// 一键唤起学习通 App（如未安装则提示使用内置 WebView）
   static Future<bool> openChaoxingApp() async {
     if (_isAndroid) {

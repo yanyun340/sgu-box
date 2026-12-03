@@ -25,6 +25,7 @@ class ChaoxingDashboardState {
     required this.notices,
     this.lastSyncedAt,
     this.isLoaded = false,
+    this.isConnected = false,
   });
 
   final List<ChaoxingTask> tasks;
@@ -32,34 +33,42 @@ class ChaoxingDashboardState {
   final DateTime? lastSyncedAt;
   final bool isLoaded;
 
+  /// 是否已登录/连接学习通或已存在真实用户数据（与未登录引导态完全隔离）
+  final bool isConnected;
+
   /// 未完成的任务，按截止时间升序排列
   List<ChaoxingTask> get pendingTasks {
-    final list = tasks.where((t) => !t.isCompleted).toList()
+    final list = tasks.where((t) => !t.isCompleted && !t.isDemo).toList()
       ..sort((a, b) => a.deadline.compareTo(b.deadline));
     return list;
   }
 
   /// 已完成的任务，按截止时间降序排列
   List<ChaoxingTask> get completedTasks {
-    final list = tasks.where((t) => t.isCompleted).toList()
+    final list = tasks.where((t) => t.isCompleted && !t.isDemo).toList()
       ..sort((a, b) => b.deadline.compareTo(a.deadline));
     return list;
   }
 
   int get pendingCount => pendingTasks.length;
 
-  int get overdueCount =>
-      pendingTasks.where((t) => t.isOverdue()).length;
+  int get overdueCount => pendingTasks.where((t) => t.isOverdue()).length;
 
   bool get hasDemoItems =>
       tasks.any((t) => t.isDemo) || notices.any((n) => n.isDemo);
 
-  /// 最新一条课程通知
+  /// 是否有任何真实数据或已连接学习通
+  bool get hasActiveSession =>
+      isConnected ||
+      tasks.any((t) => !t.isDemo) ||
+      notices.any((n) => !n.isDemo);
+
+  /// 最新一条真实课程通知
   ChaoxingNotice? get latestNotice {
-    if (notices.isEmpty) return null;
-    final sorted = [...notices]
-      ..sort((a, b) => b.publishedAt.compareTo(a.publishedAt));
-    return sorted.first;
+    final realNotices = notices.where((n) => !n.isDemo).toList();
+    if (realNotices.isEmpty) return null;
+    realNotices.sort((a, b) => b.publishedAt.compareTo(a.publishedAt));
+    return realNotices.first;
   }
 
   ChaoxingDashboardState copyWith({
@@ -67,12 +76,14 @@ class ChaoxingDashboardState {
     List<ChaoxingNotice>? notices,
     DateTime? lastSyncedAt,
     bool? isLoaded,
+    bool? isConnected,
   }) {
     return ChaoxingDashboardState(
       tasks: tasks ?? this.tasks,
       notices: notices ?? this.notices,
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
       isLoaded: isLoaded ?? this.isLoaded,
+      isConnected: isConnected ?? this.isConnected,
     );
   }
 }
@@ -82,50 +93,17 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
   static const _tasksKey = 'sgu_box_chaoxing_tasks_v1';
   static const _noticesKey = 'sgu_box_chaoxing_notices_v1';
   static const _syncedAtKey = 'sgu_box_chaoxing_synced_at_v1';
+  static const _connectedKey = 'sgu_box_chaoxing_connected_v1';
 
   @override
   ChaoxingDashboardState build() {
     _load();
-    return ChaoxingDashboardState(
-      tasks: _defaultDemoTasks(),
-      notices: _defaultDemoNotices(),
+    return const ChaoxingDashboardState(
+      tasks: [],
+      notices: [],
       isLoaded: false,
+      isConnected: false,
     );
-  }
-
-  static List<ChaoxingTask> _defaultDemoTasks() {
-    final now = DateTime.now();
-    return [
-      ChaoxingTask(
-        id: 'demo_task_1',
-        title: '实验三：线性表与链表实现',
-        courseName: '数据结构',
-        deadline: now.add(const Duration(hours: 5)),
-        isDemo: true,
-      ),
-      ChaoxingTask(
-        id: 'demo_task_2',
-        title: '第 6 章在线测验',
-        courseName: '计算机网络',
-        deadline: now.add(const Duration(days: 2, hours: 3)),
-        isExam: true,
-        isDemo: true,
-      ),
-    ];
-  }
-
-  static List<ChaoxingNotice> _defaultDemoNotices() {
-    final now = DateTime.now();
-    return [
-      ChaoxingNotice(
-        id: 'demo_notice_1',
-        title: '本周实验课调整至实训楼 B304，请提前预习讲义',
-        courseName: '数据结构',
-        content: '示例通知：在学习通页面复制或导入任务 JSON 后将自动替换为真实课程数据。',
-        publishedAt: now.subtract(const Duration(hours: 2)),
-        isDemo: true,
-      ),
-    ];
   }
 
   Future<void> _load() async {
@@ -133,36 +111,42 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     final rawTasks = prefs.getString(_tasksKey);
     final rawNotices = prefs.getString(_noticesKey);
     final rawSynced = prefs.getString(_syncedAtKey);
+    final savedConnected = prefs.getBool(_connectedKey) ?? false;
 
-    List<ChaoxingTask> tasks = state.tasks;
-    List<ChaoxingNotice> notices = state.notices;
+    List<ChaoxingTask> tasks = const [];
+    List<ChaoxingNotice> notices = const [];
     DateTime? syncedAt;
 
     if (rawTasks != null) {
       try {
-        tasks = ChaoxingTask.decodeList(rawTasks);
-      } catch (_) {
-        // 忽略损坏缓存，保持默认值
-      }
+        // 自动过滤旧版本遗留的 demo 示例项，防止与登录态混入
+        tasks = ChaoxingTask.decodeList(rawTasks)
+            .where((t) => !t.isDemo)
+            .toList();
+      } catch (_) {}
     }
 
     if (rawNotices != null) {
       try {
-        notices = ChaoxingNotice.decodeList(rawNotices);
-      } catch (_) {
-        // 忽略损坏缓存
-      }
+        notices = ChaoxingNotice.decodeList(rawNotices)
+            .where((n) => !n.isDemo)
+            .toList();
+      } catch (_) {}
     }
 
     if (rawSynced != null) {
       syncedAt = DateTime.tryParse(rawSynced);
     }
 
+    final isConnected =
+        savedConnected || syncedAt != null || tasks.isNotEmpty || notices.isNotEmpty;
+
     state = state.copyWith(
       tasks: tasks,
       notices: notices,
       lastSyncedAt: syncedAt,
       isLoaded: true,
+      isConnected: isConnected,
     );
   }
 
@@ -173,6 +157,7 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
       _noticesKey,
       ChaoxingNotice.encodeList(state.notices),
     );
+    await prefs.setBool(_connectedKey, state.isConnected);
     if (state.lastSyncedAt != null) {
       await prefs.setString(
         _syncedAtKey,
@@ -181,13 +166,35 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     }
   }
 
-  /// 手动新增一条作业 / 考试 DDL
+  /// 学习通 WebView 登录成功后调用：标记已连接并彻底清除所有遗留示例数据
+  Future<void> markConnectedAndClearDemo() async {
+    final nextTasks = state.tasks.where((t) => !t.isDemo).toList();
+    final nextNotices = state.notices.where((n) => !n.isDemo).toList();
+    final changed = !state.isConnected ||
+        nextTasks.length != state.tasks.length ||
+        nextNotices.length != state.notices.length;
+    if (!changed) return;
+
+    state = state.copyWith(
+      tasks: nextTasks,
+      notices: nextNotices,
+      isConnected: true,
+    );
+    await _persist();
+  }
+
+  /// 手动新增一条作业 / 考试 DDL（同时彻底清除任何遗留示例任务与示例通知）
   Future<void> addTask(ChaoxingTask task) async {
     final nextTasks = [
       ...state.tasks.where((t) => !t.isDemo),
       task.copyWith(isDemo: false),
     ];
-    state = state.copyWith(tasks: nextTasks);
+    final nextNotices = state.notices.where((n) => !n.isDemo).toList();
+    state = state.copyWith(
+      tasks: nextTasks,
+      notices: nextNotices,
+      isConnected: true,
+    );
     await _persist();
   }
 
@@ -213,7 +220,12 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
       notice.copyWith(isDemo: false),
       ...state.notices.where((n) => !n.isDemo),
     ];
-    state = state.copyWith(notices: nextNotices);
+    final nextTasks = state.tasks.where((t) => !t.isDemo).toList();
+    state = state.copyWith(
+      tasks: nextTasks,
+      notices: nextNotices,
+      isConnected: true,
+    );
     await _persist();
   }
 
@@ -234,9 +246,6 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
   }
 
   /// 解析从学习通 WebView 复制或桥接的只读 JSON 数据
-  /// 支持格式：
-  /// 1) `{ "tasks": [...], "notices": [...] }`
-  /// 2) `[ { "title": "...", "courseName": "...", "deadline": "..." }, ... ]`
   Future<ChaoxingImportResult> importFromWebViewJson(String rawJson) async {
     final trimmed = rawJson.trim();
     if (trimmed.isEmpty) {
@@ -307,6 +316,7 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
         tasks: existingTasks,
         notices: existingNotices,
         lastSyncedAt: DateTime.now(),
+        isConnected: true,
       );
       await _persist();
 

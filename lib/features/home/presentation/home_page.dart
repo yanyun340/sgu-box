@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tactile_card.dart';
+import '../../../core/widgets/telegram_floating_nav_bar.dart';
 import '../../chaoxing/presentation/chaoxing_dashboard_card.dart';
 import '../../timetable/domain/course_model.dart';
 import '../../timetable/presentation/timetable_controller.dart';
@@ -32,7 +33,12 @@ class HomePage extends ConsumerWidget {
     return Scaffold(
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 108),
+          padding: EdgeInsets.fromLTRB(
+            16,
+            16,
+            16,
+            TelegramFloatingNavBar.totalBottomInset(context),
+          ),
           children: [
             // 顶部日期与教学周问候
             Row(
@@ -42,10 +48,10 @@ class HomePage extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '$dateStr · $weekdayStr',
+                      '$dateStr $weekdayStr',
                       style: TextStyle(
                         fontSize: 13,
-                        fontWeight: FontWeight.w500,
+                        fontWeight: FontWeight.w600,
                         color: p.textSecondary,
                       ),
                     ),
@@ -53,9 +59,9 @@ class HomePage extends ConsumerWidget {
                     Text(
                       '韶院盒子',
                       style: TextStyle(
-                        fontSize: 26,
+                        fontSize: 28,
                         fontWeight: FontWeight.w800,
-                        letterSpacing: -0.6,
+                        letterSpacing: -0.7,
                         color: p.textPrimary,
                       ),
                     ),
@@ -152,7 +158,10 @@ class HomePage extends ConsumerWidget {
                 const Spacer(),
                 TextButton(
                   onPressed: () => context.go('/timetable'),
-                  child: const Text('完整课表'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  child: const Text('完整课表', style: TextStyle(fontSize: 14)),
                 ),
               ],
             ),
@@ -178,8 +187,8 @@ class HomePage extends ConsumerWidget {
                     ),
                     const SizedBox(height: 12),
                     OutlinedButton(
-                      onPressed: () => context.push('/jw-import'),
-                      child: const Text('从教务导入课表'),
+                      onPressed: () => context.push('/import-hub'),
+                      child: const Text('导入我的课表'),
                     ),
                   ],
                 ),
@@ -251,7 +260,7 @@ class HomePage extends ConsumerWidget {
                                   course.endSection,
                                 ),
                                 style: TextStyle(
-                                  fontSize: 10.5,
+                                  fontSize: 11,
                                   color: fg.withValues(alpha: 0.85),
                                 ),
                               ),

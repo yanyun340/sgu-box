@@ -1,78 +1,80 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
-/// 韶院盒子设计系统静态基础色与课程色板
+/// 韶院盒子设计系统静态基础色与课程色板（对齐 Apple iOS HIG 语义色系）
 class AppColors {
   AppColors._();
 
-  static const Color canvas = Color(0xFFF6F7F9);
+  static const Color canvas = Color(0xFFF2F2F7);
   static const Color surface = Color(0xFFFFFFFF);
-  static const Color surfaceMuted = Color(0xFFF0F2F6);
-  static const Color border = Color(0xFFE6E9F0);
+  static const Color surfaceMuted = Color(0xFFE5E5EA);
+  static const Color border = Color(0x1F3C3C43);
 
-  static const Color textPrimary = Color(0xFF141824);
-  static const Color textSecondary = Color(0xFF5C6475);
-  static const Color textTertiary = Color(0xFF8C94A6);
+  static const Color textPrimary = Color(0xFF1C1C1E);
+  static const Color textSecondary = Color(0xFF636366);
+  static const Color textTertiary = Color(0xFF8E8E93);
 
-  static const Color primary = Color(0xFF2563EB);
-  static const Color primaryDark = Color(0xFF60A5FA);
-  static const Color primarySoft = Color(0xFFEBF2FF);
+  static const Color primary = Color(0xFF007AFF);
+  static const Color primaryDark = Color(0xFF0A84FF);
+  static const Color primarySoft = Color(0x1A007AFF);
   static const Color accent = Color(0xFF0D9488);
   static const Color accentSoft = Color(0xFFE6F7F5);
   static const Color purple = Color(0xFF7C3AED);
   static const Color purpleSoft = Color(0xFFF3EEFF);
-  static const Color warning = Color(0xFFD97706);
-  static const Color danger = Color(0xFFDC2626);
+  static const Color warning = Color(0xFFFF9500);
+  static const Color danger = Color(0xFFFF3B30);
 
-  /// 浅色模式课程色板
+  /// 浅色模式课程色板（柔和清透，文字高对比）
   static const List<Color> courseBgPalette = [
-    Color(0xFFEBF2FF),
-    Color(0xFFE6F7F5),
+    Color(0xFFEAF3FF),
+    Color(0xFFE6F7F4),
     Color(0xFFF3EEFF),
-    Color(0xFFFFF4E5),
-    Color(0xFFFCEEF3),
-    Color(0xFFEEF7E8),
-    Color(0xFFEAF4FB),
+    Color(0xFFFFF3E0),
+    Color(0xFFFDECF2),
+    Color(0xFFEDF7E8),
+    Color(0xFFE8F5FC),
   ];
 
   static const List<Color> courseFgPalette = [
-    Color(0xFF1D4ED8),
+    Color(0xFF0055CC),
     Color(0xFF0F766E),
     Color(0xFF6D28D9),
     Color(0xFFB45309),
     Color(0xFFBE185D),
-    Color(0xFF3F7D20),
+    Color(0xFF2E7D32),
     Color(0xFF0369A1),
   ];
 
-  /// 深色模式课程色板（柔和低刺眼高可读）
+  /// 深色模式课程色板（OLED 深底柔和色块 + 清晰亮色正文）
   static const List<Color> courseDarkBgPalette = [
-    Color(0xFF1B2B4B),
-    Color(0xFF123434),
-    Color(0xFF2B204A),
-    Color(0xFF3C2B16),
-    Color(0xFF3D1D2E),
-    Color(0xFF1E3520),
-    Color(0xFF163145),
+    Color(0xFF162C4E),
+    Color(0xFF123635),
+    Color(0xFF2B204B),
+    Color(0xFF3E2C14),
+    Color(0xFF421C30),
+    Color(0xFF1B3820),
+    Color(0xFF143348),
   ];
 
   static const List<Color> courseDarkFgPalette = [
     Color(0xFF93C5FD),
     Color(0xFF5EEAD4),
-    Color(0xFFC4B5FD),
+    Color(0xFFD8B4FE),
     Color(0xFFFCD34D),
     Color(0xFFF9A8D4),
-    Color(0xFFA7F3D0),
+    Color(0xFF86EFAC),
     Color(0xFF7DD3FC),
   ];
 }
 
-/// 亮/暗双模式自适应语义色板
+/// 亮/暗双模式自适应语义色板（遵循 Apple HIG 分组背景与 Liquid Glass 层次）
 @immutable
 class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
   const AppSurfacePalette({
     required this.canvas,
     required this.surface,
     required this.surfaceMuted,
+    required this.surfaceElevated,
     required this.border,
     required this.textPrimary,
     required this.textSecondary,
@@ -81,12 +83,14 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
     required this.primarySoft,
     required this.glassFill,
     required this.glassBorder,
+    required this.glassHighlight,
     required this.glassShadow,
   });
 
   final Color canvas;
   final Color surface;
   final Color surfaceMuted;
+  final Color surfaceElevated;
   final Color border;
   final Color textPrimary;
   final Color textSecondary;
@@ -95,36 +99,41 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
   final Color primarySoft;
   final Color glassFill;
   final Color glassBorder;
+  final Color glassHighlight;
   final Color glassShadow;
 
   static const light = AppSurfacePalette(
-    canvas: Color(0xFFF6F7F9),
+    canvas: Color(0xFFF2F2F7),
     surface: Color(0xFFFFFFFF),
-    surfaceMuted: Color(0xFFF0F2F6),
-    border: Color(0xFFE6E9F0),
-    textPrimary: Color(0xFF141824),
-    textSecondary: Color(0xFF5C6475),
-    textTertiary: Color(0xFF8C94A6),
-    primary: Color(0xFF2563EB),
-    primarySoft: Color(0xFFEBF2FF),
-    glassFill: Color(0xD9FFFFFF),
-    glassBorder: Color(0xE6FFFFFF),
-    glassShadow: Color(0x1A0F172A),
+    surfaceMuted: Color(0xFFE5E5EA),
+    surfaceElevated: Color(0xFFFFFFFF),
+    border: Color(0x1F3C3C43),
+    textPrimary: Color(0xFF1C1C1E),
+    textSecondary: Color(0xFF636366),
+    textTertiary: Color(0xFF8E8E93),
+    primary: Color(0xFF007AFF),
+    primarySoft: Color(0x18007AFF),
+    glassFill: Color(0xB3FFFFFF),
+    glassBorder: Color(0xD9FFFFFF),
+    glassHighlight: Color(0xF2FFFFFF),
+    glassShadow: Color(0x1A000000),
   );
 
   static const dark = AppSurfacePalette(
-    canvas: Color(0xFF0B0F17),
-    surface: Color(0xFF141A26),
-    surfaceMuted: Color(0xFF1E2636),
-    border: Color(0xFF252F42),
-    textPrimary: Color(0xFFF1F5F9),
-    textSecondary: Color(0xFF94A3B8),
-    textTertiary: Color(0xFF64748B),
-    primary: Color(0xFF60A5FA),
-    primarySoft: Color(0xFF1B2B4B),
-    glassFill: Color(0xCC161E2E),
-    glassBorder: Color(0x2EFFFFFF),
-    glassShadow: Color(0x55000000),
+    canvas: Color(0xFF000000),
+    surface: Color(0xFF1C1C1E),
+    surfaceMuted: Color(0xFF2C2C2E),
+    surfaceElevated: Color(0xFF3A3A3C),
+    border: Color(0x3D545458),
+    textPrimary: Color(0xFFFFFFFF),
+    textSecondary: Color(0xFFAEAEB2),
+    textTertiary: Color(0xFF8E8E93),
+    primary: Color(0xFF0A84FF),
+    primarySoft: Color(0x260A84FF),
+    glassFill: Color(0xA61C1C1E),
+    glassBorder: Color(0x38FFFFFF),
+    glassHighlight: Color(0x24FFFFFF),
+    glassShadow: Color(0x99000000),
   );
 
   @override
@@ -132,6 +141,7 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
     Color? canvas,
     Color? surface,
     Color? surfaceMuted,
+    Color? surfaceElevated,
     Color? border,
     Color? textPrimary,
     Color? textSecondary,
@@ -140,12 +150,14 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
     Color? primarySoft,
     Color? glassFill,
     Color? glassBorder,
+    Color? glassHighlight,
     Color? glassShadow,
   }) {
     return AppSurfacePalette(
       canvas: canvas ?? this.canvas,
       surface: surface ?? this.surface,
       surfaceMuted: surfaceMuted ?? this.surfaceMuted,
+      surfaceElevated: surfaceElevated ?? this.surfaceElevated,
       border: border ?? this.border,
       textPrimary: textPrimary ?? this.textPrimary,
       textSecondary: textSecondary ?? this.textSecondary,
@@ -154,6 +166,7 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
       primarySoft: primarySoft ?? this.primarySoft,
       glassFill: glassFill ?? this.glassFill,
       glassBorder: glassBorder ?? this.glassBorder,
+      glassHighlight: glassHighlight ?? this.glassHighlight,
       glassShadow: glassShadow ?? this.glassShadow,
     );
   }
@@ -165,6 +178,7 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
       canvas: Color.lerp(canvas, other.canvas, t)!,
       surface: Color.lerp(surface, other.surface, t)!,
       surfaceMuted: Color.lerp(surfaceMuted, other.surfaceMuted, t)!,
+      surfaceElevated: Color.lerp(surfaceElevated, other.surfaceElevated, t)!,
       border: Color.lerp(border, other.border, t)!,
       textPrimary: Color.lerp(textPrimary, other.textPrimary, t)!,
       textSecondary: Color.lerp(textSecondary, other.textSecondary, t)!,
@@ -173,6 +187,7 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
       primarySoft: Color.lerp(primarySoft, other.primarySoft, t)!,
       glassFill: Color.lerp(glassFill, other.glassFill, t)!,
       glassBorder: Color.lerp(glassBorder, other.glassBorder, t)!,
+      glassHighlight: Color.lerp(glassHighlight, other.glassHighlight, t)!,
       glassShadow: Color.lerp(glassShadow, other.glassShadow, t)!,
     );
   }
@@ -193,16 +208,45 @@ class AppTheme {
   static ThemeData dark() => _build(Brightness.dark, AppSurfacePalette.dark);
 
   static ThemeData _build(Brightness brightness, AppSurfacePalette p) {
+    final isDark = brightness == Brightness.dark;
+    final colorScheme = ColorScheme.fromSeed(
+      seedColor: p.primary,
+      brightness: brightness,
+      primary: p.primary,
+      onPrimary: Colors.white,
+      secondary: AppColors.accent,
+      surface: p.surface,
+    ).copyWith(
+      primary: p.primary,
+      onPrimary: Colors.white,
+      secondaryContainer: p.surfaceMuted,
+      onSecondaryContainer: p.textPrimary,
+      surface: p.surface,
+      onSurface: p.textPrimary,
+      outline: p.border,
+    );
+
     final base = ThemeData(
       useMaterial3: true,
       brightness: brightness,
       scaffoldBackgroundColor: p.canvas,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: AppColors.primary,
+      colorScheme: colorScheme,
+      splashFactory: NoSplash.splashFactory,
+      highlightColor: Colors.transparent,
+      cupertinoOverrideTheme: CupertinoThemeData(
         brightness: brightness,
-        primary: p.primary,
-        secondary: AppColors.accent,
-        surface: p.surface,
+        primaryColor: p.primary,
+        scaffoldBackgroundColor: p.canvas,
+        barBackgroundColor: p.glassFill,
+      ),
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.windows: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.linux: CupertinoPageTransitionsBuilder(),
+        },
       ),
       extensions: [p],
     );
@@ -211,19 +255,22 @@ class AppTheme {
       appBarTheme: AppBarTheme(
         backgroundColor: p.canvas,
         foregroundColor: p.textPrimary,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
         titleTextStyle: TextStyle(
           color: p.textPrimary,
-          fontSize: 20,
+          fontSize: 22,
           fontWeight: FontWeight.w700,
-          letterSpacing: -0.3,
+          letterSpacing: -0.4,
         ),
+        iconTheme: IconThemeData(color: p.primary, size: 22),
       ),
       dividerTheme: DividerThemeData(
         color: p.border,
-        thickness: 0.8,
+        thickness: 0.5,
+        space: 0.5,
       ),
       cardTheme: CardThemeData(
         color: p.surface,
@@ -231,13 +278,70 @@ class AppTheme {
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
+          side: isDark
+              ? BorderSide(color: p.border, width: 0.5)
+              : BorderSide.none,
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: p.primary,
+          foregroundColor: Colors.white,
+          disabledBackgroundColor: p.surfaceMuted,
+          disabledForegroundColor: p.textTertiary,
+          minimumSize: const Size(44, 46),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          textStyle: const TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+            letterSpacing: -0.2,
+          ),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: p.primary,
+          minimumSize: const Size(44, 46),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           side: BorderSide(color: p.border, width: 1),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          textStyle: const TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+            letterSpacing: -0.2,
+          ),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: p.primary,
+          minimumSize: const Size(44, 44),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          textStyle: const TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+      iconButtonTheme: IconButtonThemeData(
+        style: IconButton.styleFrom(
+          minimumSize: const Size(44, 44),
+          tapTargetSize: MaterialTapTargetSize.padded,
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: p.surfaceMuted,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        fillColor: isDark ? p.surfaceMuted : const Color(0xFFF2F2F7),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide.none,
@@ -245,6 +349,18 @@ class AppTheme {
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide(color: p.primary, width: 1.5),
+        ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: isDark ? const Color(0xFF2C2C2E) : const Color(0xFF1C1C1E),
+        contentTextStyle: const TextStyle(
+          color: Colors.white,
+          fontSize: 14,
+          fontWeight: FontWeight.w500,
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
         ),
       ),
     );

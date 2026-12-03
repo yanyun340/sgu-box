@@ -16,6 +16,8 @@ class CainiaoCodeWebViewPage extends StatefulWidget {
 class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
   static const _identityCodeUrl =
       'https://page.cainiao.com/cn-app-web/identity-code/index.html#/?source=&bizEntry=TAOBAO_GUOGUO';
+  static const _taobaoLoginUrl =
+      'https://login.m.taobao.com/login.htm?redirectURL=https%3A%2F%2Fpage.cainiao.com%2Fcn-app-web%2Fidentity-code%2Findex.html%23%2F%3Fsource%3D%26bizEntry%3DTAOBAO_GUOGUO';
 
   static const _mobileUa =
       'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
@@ -74,6 +76,11 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
       appBar: AppBar(
         title: const Text('菜鸟动态身份码'),
         actions: [
+          TextButton(
+            onPressed: () =>
+                _controller.loadRequest(Uri.parse(_taobaoLoginUrl)),
+            child: const Text('登录淘宝'),
+          ),
           IconButton(
             tooltip: '回到身份码页',
             icon: const Icon(Icons.qr_code_2_rounded),

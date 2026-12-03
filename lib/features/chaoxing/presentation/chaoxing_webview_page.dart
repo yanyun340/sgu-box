@@ -16,15 +16,26 @@ class ChaoxingWebViewPage extends ConsumerStatefulWidget {
       _ChaoxingWebViewPageState();
 }
 
+enum _ChaoxingMenuAction {
+  workList,
+  courses,
+  home,
+  openApp,
+}
+
 class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
   static const _homeUrl = 'https://i.chaoxing.com/';
-  static const _todoWorkUrl =
-      'https://mooc2-ans.chaoxing.com/mooc2-ans/work/stu-work';
+  static const _todoWorkUrl = 'https://mooc1-api.chaoxing.com/work/stu-work';
+  static const _courseListUrl =
+      'https://mooc2-ans.chaoxing.com/mooc2-ans/visit/interaction';
 
   late final WebViewController _controller;
   double _progress = 0;
   bool _syncing = false;
   bool _autoSyncedOnce = false;
+  String? _pageErrorTitle;
+  String? _pageErrorSubtitle;
+  String _statusBanner = '登录后点击下方「作业列表」，再点「同步待办」即可更新首页看板';
 
   @override
   void initState() {
@@ -33,15 +44,73 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setNavigationDelegate(
         NavigationDelegate(
-          onProgress: (p) {
-            if (mounted) setState(() => _progress = p / 100);
+          onPageStarted: (_) {
+            if (!mounted) return;
+            setState(() {
+              _progress = 0.08;
+              _pageErrorTitle = null;
+              _pageErrorSubtitle = null;
+            });
           },
-          onPageFinished: (url) {
+          onProgress: (p) {
+            if (mounted) setState(() => _progress = (p / 100).clamp(0.0, 1.0));
+          },
+          onHttpError: (error) {
+            final status = error.response?.statusCode ?? 0;
+            if (status == 404 || status >= 500) {
+              if (!mounted) return;
+              setState(() {
+                _pageErrorTitle = status == 404
+                    ? '作业页地址已失效，请返回主页或更新版本'
+                    : '学习通页面暂时不可用（HTTP $status）';
+                _pageErrorSubtitle = '可先返回学习通主页重新进入对应课程查看作业，或稍后重试。';
+              });
+            }
+          },
+          onWebResourceError: (error) {
+            if (!(error.isForMainFrame ?? true)) return;
+            if (!mounted) return;
+            setState(() {
+              _pageErrorTitle = '无法打开学习通页面';
+              _pageErrorSubtitle = error.description.isNotEmpty
+                  ? '网络异常：${error.description}'
+                  : '请检查网络连接后重试。';
+            });
+          },
+          onPageFinished: (url) async {
+            if (!mounted) return;
+            setState(() => _progress = 1.0);
+
+            // 检测超星 404 页面正文（部分情况下返回 200 但页面内容为 404 提示）
+            final isNotFoundPage = await _detectNotFoundContent();
+            if (isNotFoundPage) {
+              if (!mounted) return;
+              setState(() {
+                _pageErrorTitle = '作业页地址已失效，请更新版本';
+                _pageErrorSubtitle = '检测到页面不存在（404），可先返回学习通主页进入具体课程查看作业。';
+              });
+              return;
+            }
+
+            final isWorkListPage = url.contains('mooc1-api.chaoxing.com/work') ||
+                url.contains('mooc2-ans.chaoxing.com/mooc2-ans/work');
             final isLoggedInArea = url.contains('i.chaoxing.com/base') ||
+                isWorkListPage ||
                 url.contains('mooc2-ans.chaoxing.com');
-            if (isLoggedInArea && !_autoSyncedOnce) {
-              _autoSyncedOnce = true;
-              _syncTasksFromWebView(silent: true);
+            if (isLoggedInArea) {
+              await ref
+                  .read(chaoxingDashboardProvider.notifier)
+                  .markConnectedAndClearDemo();
+              if (isWorkListPage) {
+                Future<void>.delayed(const Duration(milliseconds: 900), () {
+                  if (mounted && !_syncing) {
+                    _syncTasksFromWebView(silent: true);
+                  }
+                });
+              } else if (!_autoSyncedOnce) {
+                _autoSyncedOnce = true;
+                await _syncTasksFromWebView(silent: true);
+              }
             }
           },
         ),
@@ -49,14 +118,59 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
       ..loadRequest(Uri.parse(_homeUrl));
   }
 
+  Future<bool> _detectNotFoundContent() async {
+    try {
+      const checkJs = r'''
+        (function() {
+          var title = (document.title || '').toLowerCase();
+          var text = (document.body ? (document.body.innerText || '') : '').slice(0, 400);
+          var hit = text.indexOf('您所浏览的页面不存在') >= 0 ||
+                    text.indexOf('404') >= 0 && text.indexOf('不存在') >= 0 ||
+                    title.indexOf('404') >= 0;
+          return hit ? '1' : '0';
+        })();
+      ''';
+      final raw = await _controller.runJavaScriptReturningResult(checkJs);
+      final cleaned = raw.toString().replaceAll('"', '').trim();
+      return cleaned == '1';
+    } catch (_) {
+      return false;
+    }
+  }
+
   void _navigate(String url) {
+    setState(() {
+      _pageErrorTitle = null;
+      _pageErrorSubtitle = null;
+    });
     _controller.loadRequest(Uri.parse(url));
+  }
+
+  Future<void> _handleMenuSelected(_ChaoxingMenuAction action) async {
+    switch (action) {
+      case _ChaoxingMenuAction.workList:
+        _navigate(_todoWorkUrl);
+      case _ChaoxingMenuAction.courses:
+        _navigate(_courseListUrl);
+      case _ChaoxingMenuAction.home:
+        _navigate(_homeUrl);
+      case _ChaoxingMenuAction.openApp:
+        final ok = await LaunchService.openChaoxingApp();
+        if (!ok && mounted) {
+          setState(() => _statusBanner = '未检测到学习通客户端，可直接在当前页使用');
+        }
+    }
   }
 
   /// 只读提取当前页面及同源 iframe 中的未交作业/考试/通知，写入首页看板
   Future<void> _syncTasksFromWebView({bool silent = false}) async {
     if (_syncing) return;
-    setState(() => _syncing = true);
+    setState(() {
+      _syncing = true;
+      if (!silent) {
+        _statusBanner = '正在读取当前页面的未交作业与通知…';
+      }
+    });
 
     const extractJs = r'''
       (function() {
@@ -77,37 +191,72 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
               mDate[5] ? parseInt(mDate[5], 10) : 59
             ).toISOString();
           }
-          var mRem = text.match(/剩余\s*(?:(\d+)\s*天)?\s*(?:(\d+)\s*小时)?\s*(?:(\d+)\s*分)?/);
+          var mRem = text.match(/剩余\s*(?:(\d+)\s*天)?\s*(?:(\d+)\s*小时)?\s*(?:(\d+)\s*分钟?)?/);
           if (mRem && (mRem[1] || mRem[2] || mRem[3])) {
             var ms = ((parseInt(mRem[1] || '0', 10) * 24 + parseInt(mRem[2] || '0', 10)) * 60 + parseInt(mRem[3] || '0', 10)) * 60000;
             return new Date(now.getTime() + ms).toISOString();
           }
-          return new Date(now.getTime() + 48 * 3600000).toISOString();
+          return new Date(now.getTime() + 90 * 24 * 3600000).toISOString();
+        }
+
+        function isBadgeToken(s) {
+          return /^(作业|考试|测验|未提交|未交|待完成|待提交|进行中|已完成|已提交|已批阅|已过期|已结束|新|NEW)$/i.test(s);
+        }
+
+        function extractTitleAndCourse(lines, raw) {
+          var courseMatch = raw.match(/《([^》]+)》/);
+          var course = courseMatch ? courseMatch[1].trim() : '';
+          var title = '';
+          for (var i = 0; i < lines.length; i++) {
+            var ln = lines[i].trim();
+            if (!ln || isBadgeToken(ln)) continue;
+            if (/^剩余\s*\d/.test(ln) || /^截止/.test(ln)) continue;
+            if (course && ln.indexOf('《' + course + '》') >= 0 && ln.replace(/《[^》]+》/g, '').trim().length === 0) {
+              continue;
+            }
+            if (!title) {
+              title = ln.replace(/^(未提交|未交|待完成)\s*/, '').trim();
+            } else if (!course) {
+              course = ln.replace(/[《》]/g, '').trim();
+            }
+          }
+          return {
+            title: (title || lines[0] || '学习通作业').slice(0, 48),
+            course: (course || '学习通课程').slice(0, 28)
+          };
         }
 
         function scanDoc(doc) {
           if (!doc) return;
-          var items = doc.querySelectorAll('.bottomList li, .ulDiv li, .work-list li, .task-item, .notice-item, tr');
-          items.forEach(function(el, idx) {
+          var primary = doc.querySelectorAll('.bottomList li, .ulDiv li, .work-list li, .task-item, .notice-item, tr');
+          var candidates = [];
+          primary.forEach(function(el) { candidates.push(el); });
+          // 兼容 mooc1-api 移动端作业列表（非传统 PC 类名）
+          var fallbackEls = doc.querySelectorAll('li, [class*="work"], [class*="item"], [class*="list"] > div');
+          fallbackEls.forEach(function(el) {
+            if (el.querySelector && el.querySelector('li')) return;
+            candidates.push(el);
+          });
+
+          candidates.forEach(function(el, idx) {
             var raw = (el.innerText || '').trim();
-            if (raw.length < 4 || raw.length > 400) return;
+            if (raw.length < 6 || raw.length > 360) return;
             var lines = raw.split(/\n+/).map(function(s){ return s.trim(); }).filter(Boolean);
             if (lines.length < 2) return;
 
             var isDone = /已完成|已提交|已批阅|已过期|已结束/.test(raw);
-            var isWork = /未交|待完成|剩余|截止|作业|测验|考试/.test(raw);
+            var isWork = /未提交|未交|待完成|待提交|剩余\s*\d|截止|测验|考试/.test(raw);
             var isNotice = /通知|公告/.test(raw) && !isWork;
 
             if (isWork && !isDone) {
-              var title = lines[0].slice(0, 48);
-              var course = lines.length >= 2 ? lines[1].slice(0, 28) : '学习通课程';
-              var key = course + '::' + title;
+              var parsed = extractTitleAndCourse(lines, raw);
+              var key = parsed.course + '::' + parsed.title;
               if (!seenTask[key]) {
                 seenTask[key] = true;
                 tasks.push({
                   id: 'cx_sync_' + Date.now() + '_' + idx,
-                  title: title,
-                  courseName: course,
+                  title: parsed.title,
+                  courseName: parsed.course,
                   deadline: parseDeadline(raw),
                   isExam: /考试|测验/.test(raw),
                   isCompleted: false
@@ -148,43 +297,41 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
         jsonStr = jsonDecode(jsonStr) as String;
       }
 
+      var extractedCount = 0;
+      try {
+        final decoded = jsonDecode(jsonStr);
+        if (decoded is Map<String, dynamic>) {
+          final t = decoded['tasks'];
+          final n = decoded['notices'];
+          if (t is List) extractedCount += t.length;
+          if (n is List) extractedCount += n.length;
+        }
+      } catch (_) {}
+
       final result = await ref
           .read(chaoxingDashboardProvider.notifier)
           .importFromWebViewJson(jsonStr);
 
       if (!mounted) return;
       if (result.isSuccess) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            SnackBar(
-              content: Text(
-                '同步成功：新增 ${result.addedTasks} 条待办、${result.addedNotices} 条通知',
-              ),
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
+        setState(() {
+          _statusBanner =
+              '同步成功：新增 ${result.addedTasks} 条待办、${result.addedNotices} 条通知';
+        });
+      } else if (extractedCount > 0) {
+        setState(() {
+          _statusBanner = '已是最新（当前页共检测到 $extractedCount 条待办，均已同步到首页）';
+        });
       } else if (!silent) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(
-              content: Text('当前页未检测到未交作业，请先点右上角「作业页」进入待办列表后再点同步'),
-              behavior: SnackBarBehavior.floating,
-              duration: Duration(seconds: 3),
-            ),
-          );
+        setState(() {
+          _statusBanner = '当前页未检测到未交作业，请先进入「作业列表」后再点同步';
+        });
       }
     } catch (e) {
       if (!silent && mounted) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            SnackBar(
-              content: Text('同步失败：$e'),
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
+        setState(() {
+          _statusBanner = '同步失败：$e';
+        });
       }
     } finally {
       if (mounted) setState(() => _syncing = false);
@@ -199,34 +346,58 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
         title: const Text('学习通'),
         actions: [
           IconButton(
-            tooltip: '作业列表页',
-            icon: const Icon(Icons.assignment_outlined),
-            onPressed: () => _navigate(_todoWorkUrl),
-          ),
-          IconButton(
-            tooltip: '返回主页',
-            icon: const Icon(Icons.home_outlined),
-            onPressed: () => _navigate(_homeUrl),
-          ),
-          IconButton(
-            tooltip: '打开学习通 App',
-            icon: const Icon(Icons.open_in_new_rounded),
-            onPressed: () async {
-              final ok = await LaunchService.openChaoxingApp();
-              if (!ok && context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('未检测到学习通客户端，可直接在当前页使用'),
-                    behavior: SnackBarBehavior.floating,
-                  ),
-                );
-              }
-            },
-          ),
-          IconButton(
             tooltip: '刷新',
             icon: const Icon(Icons.refresh_rounded),
-            onPressed: () => _controller.reload(),
+            onPressed: () {
+              setState(() {
+                _pageErrorTitle = null;
+                _pageErrorSubtitle = null;
+              });
+              _controller.reload();
+            },
+          ),
+          PopupMenuButton<_ChaoxingMenuAction>(
+            tooltip: '更多操作',
+            onSelected: _handleMenuSelected,
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: _ChaoxingMenuAction.workList,
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.assignment_outlined, size: 20),
+                  title: Text('作业列表'),
+                ),
+              ),
+              PopupMenuItem(
+                value: _ChaoxingMenuAction.courses,
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.menu_book_outlined, size: 20),
+                  title: Text('课程列表'),
+                ),
+              ),
+              PopupMenuItem(
+                value: _ChaoxingMenuAction.home,
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.home_outlined, size: 20),
+                  title: Text('返回主页'),
+                ),
+              ),
+              PopupMenuDivider(),
+              PopupMenuItem(
+                value: _ChaoxingMenuAction.openApp,
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.open_in_new_rounded, size: 20),
+                  title: Text('打开学习通 App'),
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -234,44 +405,148 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
         children: [
           if (_progress < 1.0)
             LinearProgressIndicator(
-              value: _progress,
-              minHeight: 2,
-              backgroundColor: Colors.transparent,
-              color: AppColors.primary,
+              value: _progress > 0.1 ? _progress : null,
+              minHeight: 2.5,
+              backgroundColor: p.surfaceMuted,
+              color: p.primary,
             ),
           Expanded(
-            child: WebViewWidget(controller: _controller),
+            child: Stack(
+              children: [
+                WebViewWidget(controller: _controller),
+                if (_pageErrorTitle != null)
+                  Container(
+                    color: p.canvas,
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(horizontal: 28),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 56,
+                          height: 56,
+                          decoration: BoxDecoration(
+                            color: p.surfaceMuted,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Icon(
+                            Icons.link_off_rounded,
+                            size: 28,
+                            color: p.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          _pageErrorTitle!,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                        if (_pageErrorSubtitle != null) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            _pageErrorSubtitle!,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.45,
+                              color: p.textSecondary,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 18),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 10,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: () => _navigate(_homeUrl),
+                              icon: const Icon(Icons.home_outlined, size: 18),
+                              label: const Text('返回学习通主页'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => _navigate(_courseListUrl),
+                              icon: const Icon(Icons.menu_book_outlined, size: 18),
+                              label: const Text('打开课程列表'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
           ),
+          // 底部两行布局：提示条 + 操作按钮，杜绝按钮压字与双文案重叠
           SafeArea(
             top: false,
             child: Container(
+              width: double.infinity,
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
               decoration: BoxDecoration(
                 color: p.surface,
                 border: Border(top: BorderSide(color: p.border)),
               ),
-              child: Row(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: Text(
-                      '登录并进入「作业 / 课程」页面后点击同步到首页看板',
-                      style: TextStyle(fontSize: 12, color: p.textSecondary),
-                    ),
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.info_outline_rounded,
+                        size: 15,
+                        color: p.textSecondary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          _statusBanner,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.35,
+                            color: p.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 10),
-                  FilledButton.icon(
-                    onPressed: _syncing ? null : () => _syncTasksFromWebView(),
-                    icon: _syncing
-                        ? const SizedBox(
-                            width: 15,
-                            height: 15,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
-                            ),
-                          )
-                        : const Icon(Icons.sync_rounded, size: 17),
-                    label: const Text('同步待办'),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => _navigate(_todoWorkUrl),
+                          icon: const Icon(Icons.assignment_outlined, size: 17),
+                          label: const Text('作业列表'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: _syncing || _pageErrorTitle != null
+                              ? null
+                              : () => _syncTasksFromWebView(),
+                          icon: _syncing
+                              ? const SizedBox(
+                                  width: 15,
+                                  height: 15,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.sync_rounded, size: 17),
+                          label: const Text('同步待办'),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),

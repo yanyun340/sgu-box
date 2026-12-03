@@ -309,7 +309,10 @@ class PddDynamicCodeProvider implements DynamicIdentityCodeProvider {
     }
 
     final expireMs = (result['expire_mills'] as num?)?.toInt() ?? 600000;
-    final ttlSeconds = (expireMs / 1000).ceil().clamp(15, 3600);
+    final remainingSec = (expireMs / 1000).ceil().clamp(15, 3600);
+    // 拼多多在 10 分钟有效期内重复拉取可能返回剩余有效期，进度条分母保持完整周期（>=600s）
+    // 避免手动刷新时进度条虚假跳回 100%
+    final cycleSeconds = remainingSec < 600 ? 600 : remainingSec;
     final now = (localNow ?? DateTime.now()).add(serverTimeOffset);
 
     String mobileDesc = '';
@@ -322,7 +325,7 @@ class PddDynamicCodeProvider implements DynamicIdentityCodeProvider {
       token: DynamicCodeToken(
         codeValue: code,
         expiresAt: now.add(Duration(milliseconds: expireMs)),
-        refreshIntervalSeconds: ttlSeconds,
+        refreshIntervalSeconds: cycleSeconds,
         providerId: 'pdd_dynamic_v1',
         issuedAt: now,
         serverTimeOffset: serverTimeOffset,

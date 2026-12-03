@@ -170,10 +170,20 @@ class UpdateService {
           apkSizeBytes: apkSize,
         ),
       );
+    } on DioException catch (e) {
+      final isTimeout = e.type == DioExceptionType.connectionTimeout ||
+          e.type == DioExceptionType.receiveTimeout ||
+          e.type == DioExceptionType.sendTimeout;
+      return UpdateCheckResult(
+        currentVersion: currentVersion,
+        message: isTimeout
+            ? '连接 GitHub 超时，请稍后重试或切换网络'
+            : '无法连接更新服务（GitHub 不可达），请检查网络后重试',
+      );
     } catch (_) {
       return UpdateCheckResult(
         currentVersion: currentVersion,
-        message: '检查更新失败，请检查网络连接',
+        message: '检查更新失败，请检查网络连接后重试',
       );
     }
   }

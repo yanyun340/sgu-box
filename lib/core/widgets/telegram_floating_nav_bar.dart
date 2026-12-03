@@ -1,5 +1,6 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import '../theme/app_theme.dart';
 
@@ -15,7 +16,10 @@ class TelegramNavItem {
   final String label;
 }
 
-/// Telegram 新版悬浮液态毛玻璃胶囊底部导航栏（完整支持亮/暗双模式玻璃质感）
+/// iOS Liquid Glass 悬浮液态玻璃胶囊底部导航栏
+/// - 使用 ValueNotifier 局部驱动 Transform 合成层，避免动画期间每帧重建 BackdropFilter
+/// - 拖拽松手采用物理 SpringSimulation 承接滑动初速度
+/// - 宽屏自动居中限宽（maxWidth: 400），遵守 Apple HIG 自适应浮动 Tab Bar 规范
 class TelegramFloatingNavBar extends StatefulWidget {
   const TelegramFloatingNavBar({
     super.key,
@@ -28,6 +32,14 @@ class TelegramFloatingNavBar extends StatefulWidget {
   final int currentIndex;
   final ValueChanged<int> onSelected;
 
+  static const double barHeight = 62;
+  static const double bottomMargin = 12;
+
+  /// 计算主 Tab 页面底部列表应预留的总底部内边距（导航栏高度 + 外边距 + 系统安全区 + 呼吸间距）
+  static double totalBottomInset(BuildContext context, {double extra = 20}) {
+    return barHeight + bottomMargin + MediaQuery.paddingOf(context).bottom + extra;
+  }
+
   @override
   State<TelegramFloatingNavBar> createState() => _TelegramFloatingNavBarState();
 }
@@ -35,27 +47,43 @@ class TelegramFloatingNavBar extends StatefulWidget {
 class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
     with SingleTickerProviderStateMixin {
   static const Curve _easeOutCurve = Cubic(0.23, 1.0, 0.32, 1.0);
-  static const double _barHeight = 64;
-  static const double _innerPadding = 5;
+  static const double _barHeight = TelegramFloatingNavBar.barHeight;
+  static const double _innerPadding = 4.5;
+  static const double _outerRadius = 31;
+  static const double _innerRadius = _outerRadius - _innerPadding; // 同心圆角 26.5
+
+  static final SpringDescription _releaseSpring =
+      SpringDescription.withDampingRatio(
+    mass: 1.0,
+    stiffness: 300.0,
+    ratio: 0.86,
+  );
 
   late final AnimationController _controller;
+  late final ValueNotifier<double> _position;
+  late final ValueNotifier<bool> _dragging;
   Animation<double>? _slideAnimation;
-
-  double _currentPosition = 0;
-  bool _isDragging = false;
+  bool _usingSpring = false;
   int _lastHapticIndex = 0;
 
   @override
   void initState() {
     super.initState();
-    _currentPosition = widget.currentIndex.toDouble();
+    _position = ValueNotifier<double>(widget.currentIndex.toDouble());
+    _dragging = ValueNotifier<bool>(false);
     _lastHapticIndex = widget.currentIndex;
-    _controller = AnimationController(
+
+    _controller = AnimationController.unbounded(
       vsync: this,
-      duration: const Duration(milliseconds: 220),
+      value: widget.currentIndex.toDouble(),
     )..addListener(() {
-        if (_slideAnimation != null) {
-          setState(() => _currentPosition = _slideAnimation!.value);
+        if (_usingSpring) {
+          _position.value = _controller.value.clamp(
+            0.0,
+            (widget.items.length - 1).toDouble(),
+          );
+        } else if (_slideAnimation != null) {
+          _position.value = _slideAnimation!.value;
         }
       });
   }
@@ -63,7 +91,7 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
   @override
   void didUpdateWidget(covariant TelegramFloatingNavBar oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.currentIndex != widget.currentIndex && !_isDragging) {
+    if (oldWidget.currentIndex != widget.currentIndex && !_dragging.value) {
       _animateTo(widget.currentIndex.toDouble());
     }
   }
@@ -71,24 +99,48 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
   @override
   void dispose() {
     _controller.dispose();
+    _position.dispose();
+    _dragging.dispose();
     super.dispose();
   }
 
   void _animateTo(double target) {
     final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    _controller.stop();
+    _usingSpring = false;
     if (reduceMotion) {
-      _controller.stop();
-      setState(() => _currentPosition = target);
+      _position.value = target;
       return;
     }
-    _controller.stop();
     _slideAnimation = Tween<double>(
-      begin: _currentPosition,
+      begin: _position.value,
       end: target,
     ).animate(CurvedAnimation(parent: _controller, curve: _easeOutCurve));
     _controller
-      ..reset()
-      ..forward();
+      ..value = 0.0
+      ..animateTo(
+        1.0,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.linear,
+      );
+  }
+
+  void _springTo(double target, {double slotVelocity = 0}) {
+    final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    _controller.stop();
+    if (reduceMotion) {
+      _usingSpring = false;
+      _position.value = target;
+      return;
+    }
+    _usingSpring = true;
+    final sim = SpringSimulation(
+      _releaseSpring,
+      _position.value,
+      target,
+      slotVelocity.clamp(-8.0, 8.0),
+    );
+    _controller.animateWith(sim);
   }
 
   void _handleTap(int index) {
@@ -112,7 +164,7 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
       HapticFeedback.selectionClick();
       widget.onSelected(nearest);
     }
-    setState(() => _currentPosition = raw);
+    _position.value = raw;
   }
 
   @override
@@ -121,157 +173,267 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
     final p = context.palette;
     final isDark = context.isDark;
     final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    final highContrast = MediaQuery.maybeOf(context)?.highContrast ?? false;
+
+    final double blurSigma = highContrast ? 0 : 18;
+    final Color baseFill = highContrast
+        ? p.surface
+        : p.glassFill;
 
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
-        child: Container(
-          height: _barHeight,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(32),
-            boxShadow: [
-              BoxShadow(
-                color: p.glassShadow,
-                blurRadius: isDark ? 28 : 24,
-                offset: const Offset(0, 10),
-                spreadRadius: -4,
-              ),
-              BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.05),
-                blurRadius: 6,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(32),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final totalWidth = constraints.maxWidth;
-                  final innerWidth = totalWidth - _innerPadding * 2;
-                  final slotWidth = innerWidth / count;
+        padding: const EdgeInsets.fromLTRB(
+          18,
+          0,
+          18,
+          TelegramFloatingNavBar.bottomMargin,
+        ),
+        child: Center(
+          heightFactor: 1.0,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: RepaintBoundary(
+              child: Container(
+                height: _barHeight,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(_outerRadius),
+                  boxShadow: [
+                    BoxShadow(
+                      color: p.glassShadow,
+                      blurRadius: isDark ? 28 : 22,
+                      offset: const Offset(0, 8),
+                      spreadRadius: -4,
+                    ),
+                    BoxShadow(
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.05)
+                          : Colors.black.withValues(alpha: 0.04),
+                      blurRadius: 4,
+                      offset: const Offset(0, 1),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(_outerRadius),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(
+                      sigmaX: blurSigma,
+                      sigmaY: blurSigma,
+                    ),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final totalWidth = constraints.maxWidth;
+                        final innerWidth = totalWidth - _innerPadding * 2;
+                        final slotWidth = innerWidth / count;
 
-                  return GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onHorizontalDragStart: (details) {
-                      _controller.stop();
-                      setState(() => _isDragging = true);
-                      _updateDrag(details.localPosition.dx, innerWidth);
-                    },
-                    onHorizontalDragUpdate: (details) {
-                      _updateDrag(details.localPosition.dx, innerWidth);
-                    },
-                    onHorizontalDragEnd: (_) {
-                      final target = _currentPosition.round();
-                      setState(() => _isDragging = false);
-                      _animateTo(target.toDouble());
-                      widget.onSelected(target);
-                    },
-                    onHorizontalDragCancel: () {
-                      final target = _currentPosition.round();
-                      setState(() => _isDragging = false);
-                      _animateTo(target.toDouble());
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.all(_innerPadding),
-                      decoration: BoxDecoration(
-                        color: p.glassFill,
-                        borderRadius: BorderRadius.circular(32),
-                        border: Border.all(
-                          color: p.glassBorder,
-                          width: 1.1,
-                        ),
-                      ),
-                      child: Stack(
-                        children: [
-                          // 液态玻璃滑动高亮胶囊（GPU Transform 合成）
-                          Transform.translate(
-                            offset: Offset(_currentPosition * slotWidth, 0),
-                            child: AnimatedScale(
-                              scale: (_isDragging && !reduceMotion) ? 1.04 : 1.0,
-                              duration: const Duration(milliseconds: 140),
-                              curve: _easeOutCurve,
-                              child: Container(
-                                width: slotWidth,
-                                height: _barHeight - _innerPadding * 2,
-                                decoration: BoxDecoration(
-                                  color: p.primary.withValues(
-                                    alpha: isDark
-                                        ? (_isDragging ? 0.24 : 0.18)
-                                        : (_isDragging ? 0.14 : 0.11),
-                                  ),
-                                  borderRadius: BorderRadius.circular(27),
-                                  border: Border.all(
-                                    color: p.primary.withValues(
-                                      alpha: isDark ? 0.28 : 0.14,
+                        return GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onHorizontalDragStart: (details) {
+                            _controller.stop();
+                            _usingSpring = false;
+                            _dragging.value = true;
+                            _updateDrag(details.localPosition.dx, innerWidth);
+                          },
+                          onHorizontalDragUpdate: (details) {
+                            _updateDrag(details.localPosition.dx, innerWidth);
+                          },
+                          onHorizontalDragEnd: (details) {
+                            final pxVel = details.primaryVelocity ?? 0;
+                            final slotVel =
+                                slotWidth > 0 ? pxVel / slotWidth : 0.0;
+                            final projected = (_position.value + slotVel * 0.06)
+                                .clamp(0.0, (count - 1).toDouble());
+                            final target = projected.round();
+                            _dragging.value = false;
+                            _springTo(
+                              target.toDouble(),
+                              slotVelocity: slotVel,
+                            );
+                            widget.onSelected(target);
+                          },
+                          onHorizontalDragCancel: () {
+                            final target = _position.value.round();
+                            _dragging.value = false;
+                            _springTo(target.toDouble());
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.all(_innerPadding),
+                            decoration: BoxDecoration(
+                              borderRadius:
+                                  BorderRadius.circular(_outerRadius),
+                              // 液态玻璃顶部微折射高光渐变
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Color.alphaBlend(
+                                    p.glassHighlight.withValues(
+                                      alpha: isDark ? 0.14 : 0.36,
                                     ),
-                                    width: 0.8,
+                                    baseFill,
                                   ),
-                                ),
+                                  baseFill,
+                                ],
+                              ),
+                              border: Border.all(
+                                color: p.glassBorder,
+                                width: isDark ? 0.9 : 1.0,
                               ),
                             ),
-                          ),
-                          // Tab 图标与标签层
-                          Row(
-                            children: List.generate(count, (index) {
-                              final item = widget.items[index];
-                              final distance =
-                                  (_currentPosition - index).abs().clamp(0.0, 1.0);
-                              final activeFactor = 1.0 - distance;
-                              final isSelected = activeFactor > 0.5;
-                              final color = Color.lerp(
-                                p.textSecondary,
-                                p.primary,
-                                activeFactor,
-                              )!;
-
-                              return Expanded(
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: () => _handleTap(index),
-                                  child: Center(
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Transform.scale(
-                                          scale: reduceMotion
-                                              ? 1.0
-                                              : 0.92 + 0.08 * activeFactor,
-                                          child: Icon(
-                                            isSelected
-                                                ? item.selectedIcon
-                                                : item.icon,
-                                            size: 22,
-                                            color: color,
+                            child: Stack(
+                              children: [
+                                // 局部重建的液态玻璃透镜滑块（GPU Transform 合成）
+                                AnimatedBuilder(
+                                  animation:
+                                      Listenable.merge([_position, _dragging]),
+                                  builder: (context, _) {
+                                    final isDrag = _dragging.value;
+                                    return Transform.translate(
+                                      offset: Offset(
+                                        _position.value * slotWidth,
+                                        0,
+                                      ),
+                                      child: AnimatedScale(
+                                        scale: (isDrag && !reduceMotion)
+                                            ? 1.05
+                                            : 1.0,
+                                        duration:
+                                            const Duration(milliseconds: 140),
+                                        curve: _easeOutCurve,
+                                        child: Container(
+                                          width: slotWidth,
+                                          height:
+                                              _barHeight - _innerPadding * 2,
+                                          decoration: BoxDecoration(
+                                            borderRadius:
+                                                BorderRadius.circular(
+                                              _innerRadius,
+                                            ),
+                                            gradient: LinearGradient(
+                                              begin: Alignment.topCenter,
+                                              end: Alignment.bottomCenter,
+                                              colors: isDark
+                                                  ? [
+                                                      Colors.white.withValues(
+                                                        alpha: isDrag
+                                                            ? 0.20
+                                                            : 0.15,
+                                                      ),
+                                                      Colors.white.withValues(
+                                                        alpha: isDrag
+                                                            ? 0.12
+                                                            : 0.08,
+                                                      ),
+                                                    ]
+                                                  : [
+                                                      Colors.white.withValues(
+                                                        alpha: isDrag
+                                                            ? 0.96
+                                                            : 0.88,
+                                                      ),
+                                                      p.primary.withValues(
+                                                        alpha: isDrag
+                                                            ? 0.12
+                                                            : 0.08,
+                                                      ),
+                                                    ],
+                                            ),
+                                            border: Border.all(
+                                              color: isDark
+                                                  ? Colors.white.withValues(
+                                                      alpha: 0.18,
+                                                    )
+                                                  : Colors.white.withValues(
+                                                      alpha: 0.95,
+                                                    ),
+                                              width: 0.75,
+                                            ),
+                                            boxShadow: [
+                                              BoxShadow(
+                                                color: Colors.black.withValues(
+                                                  alpha: isDark ? 0.28 : 0.06,
+                                                ),
+                                                blurRadius: 8,
+                                                offset: const Offset(0, 2),
+                                              ),
+                                            ],
                                           ),
                                         ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          item.label,
-                                          style: TextStyle(
-                                            fontSize: 10.5,
-                                            height: 1.1,
-                                            fontWeight: isSelected
-                                                ? FontWeight.w700
-                                                : FontWeight.w500,
-                                            color: color,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
+                                      ),
+                                    );
+                                  },
                                 ),
-                              );
-                            }),
+                                // 局部重建的 Tab 图标与标签层（文字 >= 11pt）
+                                AnimatedBuilder(
+                                  animation: _position,
+                                  builder: (context, _) {
+                                    return Row(
+                                      children: List.generate(count, (index) {
+                                        final item = widget.items[index];
+                                        final distance =
+                                            (_position.value - index)
+                                                .abs()
+                                                .clamp(0.0, 1.0);
+                                        final activeFactor = 1.0 - distance;
+                                        final isSelected = activeFactor > 0.5;
+                                        final color = Color.lerp(
+                                          p.textSecondary,
+                                          p.primary,
+                                          activeFactor,
+                                        )!;
+
+                                        return Expanded(
+                                          child: GestureDetector(
+                                            behavior: HitTestBehavior.opaque,
+                                            onTap: () => _handleTap(index),
+                                            child: Center(
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Transform.scale(
+                                                    scale: reduceMotion
+                                                        ? 1.0
+                                                        : 0.93 +
+                                                            0.07 * activeFactor,
+                                                    child: Icon(
+                                                      isSelected
+                                                          ? item.selectedIcon
+                                                          : item.icon,
+                                                      size: 22,
+                                                      color: color,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    item.label,
+                                                    maxLines: 1,
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      height: 1.1,
+                                                      fontWeight: isSelected
+                                                          ? FontWeight.w700
+                                                          : FontWeight.w500,
+                                                      color: color,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      }),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
                           ),
-                        ],
-                      ),
+                        );
+                      },
                     ),
-                  );
-                },
+                  ),
+                ),
               ),
             ),
           ),

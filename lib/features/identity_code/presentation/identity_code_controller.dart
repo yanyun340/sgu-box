@@ -93,8 +93,20 @@ class IdentityCodeState {
   }
 }
 
+class IdentityCodeRefreshResult {
+  const IdentityCodeRefreshResult({
+    required this.ok,
+    required this.codeChanged,
+    this.message = '',
+  });
+
+  final bool ok;
+  final bool codeChanged;
+  final String message;
+}
+
 class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
-  static const _formatPrefsKey = 'sgu_box_identity_formats_v2';
+  static const _formatPrefsKey = 'sgu_box_identity_formats_v3';
 
   @override
   IdentityCodeState build() {
@@ -182,26 +194,33 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
     );
   }
 
-  Future<void> markRefreshed() async {
+  Future<IdentityCodeRefreshResult> markRefreshed() async {
     final platform = state.current.platform;
     if (platform == CodePlatform.pinduoduo && state.pddConfigured) {
-      await refreshDynamicCode(CodePlatform.pinduoduo, force: true);
-      return;
+      return refreshDynamicCode(CodePlatform.pinduoduo, force: true);
     }
     if (platform == CodePlatform.tuxi && state.tuxiConfigured) {
-      await refreshDynamicCode(CodePlatform.tuxi, force: true);
-      return;
+      return refreshDynamicCode(CodePlatform.tuxi, force: true);
     }
     state = state.copyWith(lastRefreshedAt: DateTime.now());
+    return const IdentityCodeRefreshResult(ok: true, codeChanged: false);
   }
 
-  Future<void> refreshDynamicCode(
+  Future<IdentityCodeRefreshResult> refreshDynamicCode(
     CodePlatform platform, {
     bool force = false,
   }) async {
-    if (platform == CodePlatform.cainiao) return;
-    if (state.isLoadingFor(platform)) return;
-    if (!force && !state.isConfiguredFor(platform)) return;
+    if (platform == CodePlatform.cainiao) {
+      return const IdentityCodeRefreshResult(ok: true, codeChanged: false);
+    }
+    if (state.isLoadingFor(platform)) {
+      return const IdentityCodeRefreshResult(ok: false, codeChanged: false);
+    }
+    if (!force && !state.isConfiguredFor(platform)) {
+      return const IdentityCodeRefreshResult(ok: false, codeChanged: false);
+    }
+
+    final previousCode = state.tokenFor(platform)?.codeValue ?? '';
 
     final nextLoading = Map<CodePlatform, bool>.from(state.dynamicLoading)
       ..[platform] = true;
@@ -216,6 +235,8 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
       if (platform == CodePlatform.pinduoduo) {
         final pddProvider = ref.read(pddDynamicCodeProvider);
         final res = await pddProvider.fetchCodeWithMeta();
+        final changed =
+            previousCode.isEmpty || previousCode != res.token.codeValue;
         final nextTokens =
             Map<CodePlatform, DynamicCodeToken>.from(state.dynamicTokens)
               ..[platform] = res.token;
@@ -227,11 +248,19 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
           pddMobileDesc: res.mobileInfoDesc.isNotEmpty
               ? res.mobileInfoDesc
               : state.pddMobileDesc,
-          lastRefreshedAt: DateTime.now(),
+          lastRefreshedAt: changed ? DateTime.now() : state.lastRefreshedAt,
+        );
+        return IdentityCodeRefreshResult(
+          ok: true,
+          codeChanged: changed,
+          message: changed
+              ? '拼多多身份码已更新'
+              : '当前拼多多身份码仍在有效期内（到期将自动换新）',
         );
       } else if (platform == CodePlatform.tuxi) {
         final tuxiProvider = ref.read(tuxiDynamicCodeProvider);
         final token = await tuxiProvider.fetchToken(forceRefresh: force);
+        final changed = previousCode.isEmpty || previousCode != token.codeValue;
         final nextTokens =
             Map<CodePlatform, DynamicCodeToken>.from(state.dynamicTokens)
               ..[platform] = token;
@@ -240,9 +269,15 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
         state = state.copyWith(
           dynamicTokens: nextTokens,
           dynamicLoading: doneLoading,
-          lastRefreshedAt: DateTime.now(),
+          lastRefreshedAt: changed ? DateTime.now() : state.lastRefreshedAt,
+        );
+        return IdentityCodeRefreshResult(
+          ok: true,
+          codeChanged: changed,
+          message: changed ? '兔喜动态身份码已更新' : '当前兔喜身份码仍在有效期内',
         );
       }
+      return const IdentityCodeRefreshResult(ok: true, codeChanged: false);
     } catch (e) {
       final doneLoading = Map<CodePlatform, bool>.from(state.dynamicLoading)
         ..[platform] = false;
@@ -251,6 +286,11 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
       state = state.copyWith(
         dynamicLoading: doneLoading,
         dynamicErrors: errMap,
+      );
+      return IdentityCodeRefreshResult(
+        ok: false,
+        codeChanged: false,
+        message: e.toString(),
       );
     }
   }

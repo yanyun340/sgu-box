@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 显式声明韶关学院校内教务等域名兼容明文 HTTP，同时全局维持对旧校园站点的兼容 -->
+    <base-config cleartextTrafficPermitted="true" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">sgu.edu.cn</domain>
+        <domain includeSubdomains="true">jwc.sgu.edu.cn</domain>
+    </domain-config>
+</network-security-config>

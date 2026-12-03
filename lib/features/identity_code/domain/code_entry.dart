@@ -83,7 +83,7 @@ class IdentityCodeEntry {
           platform: CodePlatform.pinduoduo,
           title: '拼多多',
           codeValue: '',
-          format: CodeFormat.barcode128,
+          format: CodeFormat.qrCode,
           dotColorValue: 0xFFE11D48,
         ),
         IdentityCodeEntry(
@@ -97,7 +97,7 @@ class IdentityCodeEntry {
           platform: CodePlatform.tuxi,
           title: '兔喜快递',
           codeValue: '',
-          format: CodeFormat.barcode128,
+          format: CodeFormat.qrCode,
           dotColorValue: 0xFF0EA5E9,
         ),
       ];

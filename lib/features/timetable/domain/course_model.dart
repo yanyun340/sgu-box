@@ -159,15 +159,16 @@ class SectionTime {
 class SemesterCalendar {
   SemesterCalendar._();
 
-  /// 根据开学第一周周一日期计算当前属于第几周（最小为 1，最大 25）
+  /// 根据开学第一天日期直接按 7 天一周期计算所属教学周（最小为 1，最大 25）
+  /// 不再强行对齐到周一，避免周日开学时将前一个自然周计为第 1 周导致全局偏大 1 周。
   static int computeWeekNumber(DateTime semesterStart, DateTime targetDate) {
-    final startMonday = DateTime(
+    final startDay = DateTime(
       semesterStart.year,
       semesterStart.month,
       semesterStart.day,
-    ).subtract(Duration(days: semesterStart.weekday - 1));
+    );
     final targetDay = DateTime(targetDate.year, targetDate.month, targetDate.day);
-    final diffDays = targetDay.difference(startMonday).inDays;
+    final diffDays = targetDay.difference(startDay).inDays;
     if (diffDays < 0) return 1;
     return (diffDays ~/ 7 + 1).clamp(1, 25);
   }

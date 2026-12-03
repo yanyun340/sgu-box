@@ -13,6 +13,26 @@ void main() {
       expect(SemesterCalendar.computeWeekNumber(start, DateTime(2026, 9, 14)), 2);
       expect(SemesterCalendar.computeWeekNumber(start, DateTime(2026, 9, 1)), 1);
     });
+
+    test('does not shift by an extra week when semester starts on Sunday', () {
+      final sundayStart = DateTime(2026, 9, 13); // Sunday
+      expect(
+        SemesterCalendar.computeWeekNumber(sundayStart, DateTime(2026, 9, 14)),
+        1,
+      );
+      expect(
+        SemesterCalendar.computeWeekNumber(sundayStart, DateTime(2026, 9, 19)),
+        1,
+      );
+      expect(
+        SemesterCalendar.computeWeekNumber(sundayStart, DateTime(2026, 9, 20)),
+        2,
+      );
+      expect(
+        SemesterCalendar.computeWeekNumber(sundayStart, DateTime(2026, 12, 3)),
+        12,
+      );
+    });
   });
 
   group('Course model', () {

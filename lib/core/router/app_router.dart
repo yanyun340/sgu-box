@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../../features/chaoxing/presentation/chaoxing_webview_page.dart';
@@ -99,23 +100,23 @@ class _MainShell extends StatelessWidget {
         },
         items: const [
           TelegramNavItem(
-            icon: Icons.today_outlined,
-            selectedIcon: Icons.today_rounded,
+            icon: CupertinoIcons.sun_max,
+            selectedIcon: CupertinoIcons.sun_max_fill,
             label: '今日',
           ),
           TelegramNavItem(
-            icon: Icons.calendar_view_week_outlined,
-            selectedIcon: Icons.calendar_view_week_rounded,
+            icon: CupertinoIcons.calendar,
+            selectedIcon: CupertinoIcons.calendar_today,
             label: '课表',
           ),
           TelegramNavItem(
-            icon: Icons.qr_code_2_outlined,
-            selectedIcon: Icons.qr_code_2_rounded,
+            icon: CupertinoIcons.qrcode,
+            selectedIcon: CupertinoIcons.qrcode_viewfinder,
             label: '身份码',
           ),
           TelegramNavItem(
-            icon: Icons.apps_outlined,
-            selectedIcon: Icons.apps_rounded,
+            icon: CupertinoIcons.square_grid_2x2,
+            selectedIcon: CupertinoIcons.square_grid_2x2_fill,
             label: '工具箱',
           ),
         ],

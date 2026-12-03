@@ -100,6 +100,27 @@ END:VCALENDAR
       expect(courses.first.endWeek, 15);
     });
 
+    test('maps DTSTART on Monday right after Sunday semesterStart to week 1-16', () {
+      const sundayStartIcs = '''
+BEGIN:VCALENDAR
+BEGIN:VEVENT
+SUMMARY:线性代数
+LOCATION:教二105
+DTSTART:20260914T082000
+DTEND:20260914T100000
+RRULE:FREQ=WEEKLY;COUNT=16
+END:VEVENT
+END:VCALENDAR
+''';
+      final courses = IcsParser.parse(
+        sundayStartIcs,
+        semesterStart: DateTime(2026, 9, 13),
+      );
+      expect(courses, hasLength(1));
+      expect(courses.first.startWeek, 1);
+      expect(courses.first.endWeek, 16);
+    });
+
     test('returns empty list on blank or invalid text', () {
       expect(IcsParser.parse(''), isEmpty);
       expect(IcsParser.parse('NOT AN ICS FILE'), isEmpty);

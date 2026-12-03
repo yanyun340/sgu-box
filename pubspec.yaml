@@ -1,13 +1,15 @@
 name: sgu_box
 description: 韶关学院校园一站式工具聚合 App（课表、学习通、快递身份码、微信扫一扫生活入口）
 publish_to: 'none'
-version: 1.1.6+8
+version: 1.1.7+9
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
 
 dependencies:
   flutter:
+    sdk: flutter
+  flutter_localizations:
     sdk: flutter
   cupertino_icons: ^1.0.8
   flutter_riverpod: ^2.6.1
@@ -18,7 +20,7 @@ dependencies:
   url_launcher: ^6.3.1
   barcode_widget: ^2.0.4
   screen_brightness: ^2.1.0
-  intl: ^0.19.0
+  intl: ^0.20.3
   image_picker: ^1.1.2
   quick_actions: ^1.1.0
   path_provider: ^2.1.5

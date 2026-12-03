@@ -4,11 +4,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/app_bottom_sheet.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../data/chaoxing_repository.dart';
 import '../domain/chaoxing_models.dart';
 
-/// 首页学习通只读 DDL 与课程通知看板卡片（亮/暗双模式自适应）
+/// 首页学习通只读 DDL 与课程通知看板卡片（未登录引导态与已登录真实态完全隔离）
 class ChaoxingDashboardCard extends ConsumerWidget {
   const ChaoxingDashboardCard({
     super.key,
@@ -28,6 +29,7 @@ class ChaoxingDashboardCard extends ConsumerWidget {
     final pending = dashboard.pendingTasks;
     final visibleTasks = pending.take(maxVisibleTasks).toList();
     final latestNotice = dashboard.latestNotice;
+    final hasSession = dashboard.hasActiveSession;
 
     void handleOpen() {
       if (onOpenChaoxing != null) {
@@ -35,6 +37,80 @@ class ChaoxingDashboardCard extends ConsumerWidget {
       } else {
         context.push('/chaoxing');
       }
+    }
+
+    // 未登录且无任何真实 DDL/通知时，整卡替换为清晰的连接引导态（杜绝假示例混入）
+    if (!hasSession) {
+      return TactileCard(
+        onTap: handleOpen,
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: p.primarySoft,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(
+                    Icons.school_outlined,
+                    size: 18,
+                    color: p.primary,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '学习通 DDL',
+                        style: TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w700,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        '登录后同步作业与考试倒计时',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: p.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: handleOpen,
+                    icon: const Icon(Icons.login_rounded, size: 17),
+                    label: const Text('前往学习通同步'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                OutlinedButton.icon(
+                  onPressed: () => _showQuickAddSheet(context, ref),
+                  icon: const Icon(Icons.edit_calendar_outlined, size: 17),
+                  label: const Text('手动添加'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
     }
 
     return TactileCard(
@@ -64,37 +140,13 @@ class ChaoxingDashboardCard extends ConsumerWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Text(
-                          '学习通 DDL',
-                          style: TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w700,
-                            color: p.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        if (dashboard.hasDemoItems)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: p.surfaceMuted,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              '示例',
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w600,
-                                color: p.textTertiary,
-                              ),
-                            ),
-                          ),
-                      ],
+                    Text(
+                      '学习通 DDL',
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        color: p.textPrimary,
+                      ),
                     ),
                     const SizedBox(height: 1),
                     Text(
@@ -109,7 +161,6 @@ class ChaoxingDashboardCard extends ConsumerWidget {
                   ],
                 ),
               ),
-              // 快速添加 / 导入 DDL 按钮
               IconButton(
                 tooltip: '添加或导入 DDL',
                 visualDensity: VisualDensity.compact,
@@ -190,7 +241,7 @@ class ChaoxingDashboardCard extends ConsumerWidget {
               ],
             ),
 
-          // 最新课程通知预览条
+          // 最新真实课程通知预览条
           if (latestNotice != null) ...[
             const SizedBox(height: 12),
             Container(
@@ -237,13 +288,8 @@ class ChaoxingDashboardCard extends ConsumerWidget {
   }
 
   Future<void> _showQuickAddSheet(BuildContext context, WidgetRef ref) async {
-    await showModalBottomSheet<void>(
+    await showAppModalBottomSheet<void>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: context.palette.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
       builder: (ctx) => _QuickAddChaoxingSheet(ref: ref),
     );
   }
@@ -294,14 +340,18 @@ class _TaskRow extends StatelessWidget {
           GestureDetector(
             onTap: onToggle,
             behavior: HitTestBehavior.opaque,
-            child: Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: Icon(
-                task.isCompleted
-                    ? Icons.check_circle_rounded
-                    : Icons.radio_button_unchecked_rounded,
-                size: 20,
-                color: task.isCompleted ? AppColors.accent : p.textTertiary,
+            child: SizedBox(
+              width: 36,
+              height: 44,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Icon(
+                  task.isCompleted
+                      ? Icons.check_circle_rounded
+                      : Icons.radio_button_unchecked_rounded,
+                  size: 21,
+                  color: task.isCompleted ? AppColors.accent : p.textTertiary,
+                ),
               ),
             ),
           ),
@@ -327,7 +377,7 @@ class _TaskRow extends StatelessWidget {
                         child: Text(
                           '考试',
                           style: TextStyle(
-                            fontSize: 10,
+                            fontSize: 11,
                             fontWeight: FontWeight.w700,
                             color: isDark
                                 ? const Color(0xFFC4B5FD)
@@ -395,6 +445,8 @@ class _QuickAddChaoxingSheet extends StatefulWidget {
 }
 
 class _QuickAddChaoxingSheetState extends State<_QuickAddChaoxingSheet> {
+  final _manualFormKey = GlobalKey<FormState>();
+  final _jsonFormKey = GlobalKey<FormState>();
   final _titleCtrl = TextEditingController();
   final _courseCtrl = TextEditingController();
   final _jsonCtrl = TextEditingController();
@@ -421,98 +473,110 @@ class _QuickAddChaoxingSheetState extends State<_QuickAddChaoxingSheet> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(18, 16, 18, 20 + bottomInset),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
+    return AppBottomSheetScaffold(
+      horizontalPadding: 18,
+      header: Row(
         children: [
-          Row(
-            children: [
-              Text(
-                _jsonMode ? '粘贴学习通任务 JSON' : '快速添加学习通 DDL',
-                style: TextStyle(
-                  fontSize: 16.5,
-                  fontWeight: FontWeight.w700,
-                  color: p.textPrimary,
-                ),
+          Expanded(
+            child: Text(
+              _jsonMode ? '粘贴学习通任务 JSON' : '快速添加学习通 DDL',
+              style: TextStyle(
+                fontSize: 16.5,
+                fontWeight: FontWeight.w700,
+                color: p.textPrimary,
               ),
-              const Spacer(),
-              TextButton(
-                onPressed: () => setState(() => _jsonMode = !_jsonMode),
-                child: Text(_jsonMode ? '切换手动录入' : '粘贴 JSON 导入'),
-              ),
-            ],
+            ),
           ),
-          const SizedBox(height: 10),
-          if (_jsonMode) ...[
-            TextField(
-              controller: _jsonCtrl,
-              maxLines: 5,
-              style: TextStyle(fontSize: 13, color: p.textPrimary),
-              decoration: const InputDecoration(
-                hintText:
-                    '粘贴从学习通 WebView 导出的 JSON（支持 {"tasks":[...],"notices":[...]} 或任务数组）',
+          TextButton(
+            onPressed: () => setState(() => _jsonMode = !_jsonMode),
+            child: Text(_jsonMode ? '切换手动录入' : '粘贴 JSON 导入'),
+          ),
+        ],
+      ),
+      body: _jsonMode
+          ? Form(
+              key: _jsonFormKey,
+              child: TextFormField(
+                controller: _jsonCtrl,
+                maxLines: 5,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
+                style: TextStyle(fontSize: 13, color: p.textPrimary),
+                decoration: const InputDecoration(
+                  hintText:
+                      '粘贴从学习通 WebView 导出的 JSON（支持 {"tasks":[...],"notices":[...]} 或任务数组）',
+                ),
+                validator: (value) {
+                  if (value == null || value.trim().isEmpty) {
+                    return '请先粘贴 JSON 内容';
+                  }
+                  return null;
+                },
               ),
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                onPressed: _submitJson,
-                child: const Text('解析并导入'),
-              ),
-            ),
-          ] else ...[
-            TextField(
-              controller: _titleCtrl,
-              style: TextStyle(color: p.textPrimary),
-              decoration: const InputDecoration(
-                labelText: '作业 / 考试名称',
-                hintText: '例如：第 4 章课后作业',
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _courseCtrl,
-              style: TextStyle(color: p.textPrimary),
-              decoration: const InputDecoration(
-                labelText: '课程名称',
-                hintText: '例如：高等数学',
-              ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _pickDeadline,
-                    icon: const Icon(Icons.schedule_rounded, size: 17),
-                    label: Text(
-                      '截止 ${DateFormat('M月d日 HH:mm').format(_deadline)}',
+            )
+          : Form(
+              key: _manualFormKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextFormField(
+                    controller: _titleCtrl,
+                    textInputAction: TextInputAction.next,
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
+                    style: TextStyle(color: p.textPrimary),
+                    decoration: const InputDecoration(
+                      labelText: '作业 / 考试名称（必填）',
+                      hintText: '例如：第 4 章课后作业',
+                    ),
+                    validator: (value) {
+                      if (value == null || value.trim().isEmpty) {
+                        return '请输入作业或考试名称';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: _courseCtrl,
+                    style: TextStyle(color: p.textPrimary),
+                    decoration: const InputDecoration(
+                      labelText: '课程名称',
+                      hintText: '例如：高等数学',
                     ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                FilterChip(
-                  label: const Text('考试'),
-                  selected: _isExam,
-                  onSelected: (v) => setState(() => _isExam = v),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                onPressed: _submitManual,
-                child: const Text('保存 DDL'),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _pickDeadline,
+                          icon: const Icon(Icons.schedule_rounded, size: 17),
+                          label: Text(
+                            '截止 ${DateFormat('M月d日 HH:mm').format(_deadline)}',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      FilterChip(
+                        label: const Text('考试'),
+                        selected: _isExam,
+                        onSelected: (v) => setState(() => _isExam = v),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
-          ],
-        ],
+      footer: SizedBox(
+        width: double.infinity,
+        child: FilledButton(
+          onPressed: _jsonMode ? _submitJson : _submitManual,
+          style: FilledButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+          ),
+          child: Text(_jsonMode ? '解析并导入' : '保存 DDL'),
+        ),
       ),
     );
   }
@@ -521,6 +585,7 @@ class _QuickAddChaoxingSheetState extends State<_QuickAddChaoxingSheet> {
     final now = DateTime.now();
     final date = await showDatePicker(
       context: context,
+      locale: const Locale('zh', 'CN'),
       initialDate: _deadline,
       firstDate: now.subtract(const Duration(days: 1)),
       lastDate: now.add(const Duration(days: 365)),
@@ -543,8 +608,8 @@ class _QuickAddChaoxingSheetState extends State<_QuickAddChaoxingSheet> {
   }
 
   Future<void> _submitManual() async {
+    if (!(_manualFormKey.currentState?.validate() ?? false)) return;
     final title = _titleCtrl.text.trim();
-    if (title.isEmpty) return;
     final course = _courseCtrl.text.trim().isEmpty
         ? '学习通课程'
         : _courseCtrl.text.trim();
@@ -560,6 +625,7 @@ class _QuickAddChaoxingSheetState extends State<_QuickAddChaoxingSheet> {
   }
 
   Future<void> _submitJson() async {
+    if (!(_jsonFormKey.currentState?.validate() ?? false)) return;
     final res = await widget.ref
         .read(chaoxingDashboardProvider.notifier)
         .importFromWebViewJson(_jsonCtrl.text);
@@ -572,6 +638,7 @@ class _QuickAddChaoxingSheetState extends State<_QuickAddChaoxingSheet> {
           res.error ??
               '已导入 ${res.addedTasks} 条 DDL、${res.addedNotices} 条通知',
         ),
+        behavior: SnackBarBehavior.floating,
       ),
     );
   }

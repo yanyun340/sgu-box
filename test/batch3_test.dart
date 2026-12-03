@@ -300,6 +300,27 @@ curl -X POST 'https://mobile.yangkeduo.com/proxy/api/api/express_trackbox/genera
       expect(parsed.mobileInfoDesc, '已绑定常用手机号：133****0000');
     });
 
+    test('keeps 600s cycle denominator when server returns shorter remaining expire_mills',
+        () {
+      final fixedNow = DateTime(2026, 12, 3, 8, 20, 0);
+      final json = {
+        'success': true,
+        'error_code': '0',
+        'result': {
+          'identification_code': 'wx202612034430621192376156195',
+          'expire_mills': 178000,
+        },
+      };
+      final parsed =
+          PddDynamicCodeProvider.parseResponse(json, localNow: fixedNow);
+      expect(parsed.token.remainingSeconds(localNow: fixedNow), 178);
+      expect(parsed.token.refreshIntervalSeconds, 600);
+      expect(
+        parsed.token.remainingProgress(localNow: fixedNow),
+        closeTo(178 / 600, 0.01),
+      );
+    });
+
     test('throws PddCodeException on auth failure response', () {
       final json = {
         'success': false,
