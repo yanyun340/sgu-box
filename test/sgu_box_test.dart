@@ -80,6 +80,17 @@ void main() {
       expect(decoded.first.parity, WeekParity.even);
       expect(decoded.first.colorIndex, 2);
     });
+
+    test('matches SGU official section times for sections 1-10', () {
+      expect(SectionTime.rangeText(1, 2), '08:00 - 09:40');
+      expect(SectionTime.rangeText(3, 4), '10:00 - 11:40');
+      expect(SectionTime.rangeText(5, 6), '14:40 - 16:20');
+      expect(SectionTime.rangeText(7, 8), '16:40 - 18:10');
+      expect(SectionTime.rangeText(9, 10), '19:30 - 21:10');
+      expect(SectionTime.defaults[0].end, '08:45');
+      expect(SectionTime.defaults[1].start, '08:55');
+      expect(SectionTime.defaults[7].start, '17:25');
+    });
   });
 
   group('IdentityCodeEntry', () {

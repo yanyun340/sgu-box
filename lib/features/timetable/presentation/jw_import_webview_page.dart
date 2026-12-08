@@ -35,6 +35,281 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
       'http://jwc.sgu.edu.cn/jsxsd/xskb/xskb_list.do';
   static const _loadTimeout = Duration(seconds: 8);
 
+  /// 教务课表 DOM 解析脚本（适配韶关学院强智教务 `#kbtable` 及通用课表表格）
+  static const String extractCoursesJs = r'''
+      (function() {
+        var results = [];
+        var seenKeys = {};
+
+        function cleanText(s) {
+          return (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+        }
+
+        function parseHtmlFragment(html) {
+          return new DOMParser().parseFromString(html || '', 'text/html').body;
+        }
+
+        function htmlToLines(html) {
+          var withBreaks = (html || '')
+            .replace(/<br\s*\/?>/gi, '\n')
+            .replace(/<\/(p|div|li|tr)>/gi, '\n');
+          var body = parseHtmlFragment(withBreaks);
+          return (body.textContent || '')
+            .replace(/\u00a0/g, ' ')
+            .split(/\n+/)
+            .map(function(s) { return s.replace(/\s+/g, ' ').trim(); })
+            .filter(Boolean);
+        }
+
+        function parseWeekSegments(str) {
+          var raw = cleanText(str);
+          if (!raw) return [{ startWeek: 1, endWeek: 16, parity: 'all' }];
+          var parity = 'all';
+          if (raw.indexOf('单') >= 0) parity = 'odd';
+          else if (raw.indexOf('双') >= 0) parity = 'even';
+
+          // 去掉括号里的节次标注如 [01-02节]，保留周次部分
+          var weekPart = raw.replace(/\[[^\]]*\]/g, ' ');
+          var mBlock = weekPart.match(/(\d+(?:\s*[-~]\s*\d+)?(?:\s*[,，、]\s*\d+(?:\s*[-~]\s*\d+)?)*)\s*[\(（]?\s*[单双]?周/);
+          var expr = mBlock ? mBlock[1] : weekPart;
+          var parts = expr.split(/[,，、]/);
+          var segs = [];
+          for (var i = 0; i < parts.length; i++) {
+            var p = parts[i].trim();
+            if (!p) continue;
+            var rm = p.match(/^(\d+)\s*[-~]\s*(\d+)$/);
+            if (rm) {
+              var s = parseInt(rm[1], 10);
+              var e = parseInt(rm[2], 10);
+              if (s >= 1 && s <= 25 && e >= s && e <= 25) {
+                segs.push({ startWeek: s, endWeek: e, parity: parity });
+              }
+              continue;
+            }
+            var sm = p.match(/^(\d+)$/);
+            if (sm) {
+              var w = parseInt(sm[1], 10);
+              if (w >= 1 && w <= 25) {
+                segs.push({ startWeek: w, endWeek: w, parity: parity });
+              }
+            }
+          }
+          if (segs.length === 0) {
+            var fbRange = raw.match(/(\d+)\s*[-~]\s*(\d+)/);
+            if (fbRange) {
+              segs.push({
+                startWeek: parseInt(fbRange[1], 10),
+                endWeek: parseInt(fbRange[2], 10),
+                parity: parity
+              });
+            } else {
+              var fbSingle = raw.match(/(\d+)\s*[\(（]?\s*[单双]?周/);
+              if (fbSingle) {
+                var sw = parseInt(fbSingle[1], 10);
+                segs.push({ startWeek: sw, endWeek: sw, parity: parity });
+              } else {
+                segs.push({ startWeek: 1, endWeek: 16, parity: parity });
+              }
+            }
+          }
+          return segs;
+        }
+
+        function parseSectionRange(label, fallbackIndex) {
+          var t = cleanText(label).replace(/\s+/g, '');
+          if (!t) {
+            var base = Math.min(11, Math.max(1, fallbackIndex * 2 + 1));
+            return [base, Math.min(12, base + 1)];
+          }
+          if (/(中午|午休|备注|说明|合计)/.test(t) && !/大节|第?\d+[-~]\d+/.test(t)) {
+            return null;
+          }
+          var bigMap = {
+            '一': [1, 2], '1': [1, 2],
+            '二': [3, 4], '2': [3, 4],
+            '三': [5, 6], '3': [5, 6],
+            '四': [7, 8], '4': [7, 8],
+            '五': [9, 10], '5': [9, 10],
+            '六': [11, 12], '6': [11, 12]
+          };
+          var bm = t.match(/第?([一二三四五六1-6])大节/);
+          if (bm && bigMap[bm[1]]) return bigMap[bm[1]];
+
+          var rm = t.match(/(\d{1,2})\s*[-~,、]\s*(\d{1,2})/);
+          if (rm) {
+            var s = parseInt(rm[1], 10);
+            var e = parseInt(rm[2], 10);
+            if (s >= 1 && e >= s && e <= 12) return [s, e];
+          }
+          var cm = t.match(/(0[1-9]|1[0-2])(0[1-9]|1[0-2])/);
+          if (cm) {
+            var cs = parseInt(cm[1], 10);
+            var ce = parseInt(cm[2], 10);
+            if (cs >= 1 && ce >= cs && ce <= 12) return [cs, ce];
+          }
+          var fb = Math.min(11, Math.max(1, fallbackIndex * 2 + 1));
+          return [fb, Math.min(12, fb + 1)];
+        }
+
+        function isNoiseLine(ln) {
+          return /^(分组名|选课人数|课程编号|班级|学分|考核方式|总学时|教学班)\s*[:：]/.test(ln) ||
+                 /^[-\s=_]+$/.test(ln);
+        }
+
+        function isWeekLine(ln) {
+          return /(\d+\s*[-~]\s*\d+|\d+)\s*[\(（]?\s*[单双]?周/.test(ln) ||
+                 /^第?\s*\d+\s*[-~]\s*\d+\s*周/.test(ln);
+        }
+
+        function isTeacherLine(ln) {
+          return /(教授|副教授|讲师|助教|未评定|实验师|研究员|工程师|老师|教练)/.test(ln);
+        }
+
+        function isLocationLine(ln) {
+          return /(楼|教室|室|球场|操场|场|馆|区|实验室|机房|中心|基地|田径)/.test(ln);
+        }
+
+        function parseBlockHtml(segHtml) {
+          var tmp = parseHtmlFragment(segHtml);
+          var lines = htmlToLines(segHtml);
+          if (lines.length < 2) return null;
+
+          var name = lines[0];
+          if (!name || isNoiseLine(name)) return null;
+
+          var teacherEl = tmp.querySelector('font[title*="老师"], font[title*="教师"]');
+          var weekEl = tmp.querySelector('font[title*="周次"]');
+          var locEl = tmp.querySelector('font[title*="教室"], font[title*="地点"]');
+
+          var teacher = teacherEl ? cleanText(teacherEl.textContent) : '';
+          var weekText = weekEl ? cleanText(weekEl.textContent) : '';
+          var location = locEl ? cleanText(locEl.textContent) : '';
+
+          for (var i = 1; i < lines.length; i++) {
+            var ln = lines[i];
+            if (isNoiseLine(ln)) continue;
+            if (!weekText && isWeekLine(ln)) {
+              weekText = ln;
+              continue;
+            }
+            if (!teacher && (isTeacherLine(ln) || (i === 1 && ln.length <= 16 && !/\d/.test(ln) && !isLocationLine(ln)))) {
+              teacher = ln;
+              continue;
+            }
+            if (!location && !isWeekLine(ln) && !isTeacherLine(ln)) {
+              location = ln;
+            }
+          }
+
+          return {
+            name: name.slice(0, 32),
+            teacher: teacher.slice(0, 24),
+            location: location.slice(0, 28),
+            weekText: weekText || lines.join(' ')
+          };
+        }
+
+        function scanTable(doc, table) {
+          var rows = table.querySelectorAll('tr');
+          if (rows.length < 4) return;
+          var validSectionRowIdx = 0;
+
+          rows.forEach(function(row) {
+            var rowAllText = cleanText(row.textContent);
+            if ((rowAllText.indexOf('星期一') >= 0 && rowAllText.indexOf('星期二') >= 0) ||
+                (rowAllText.indexOf('周一') >= 0 && rowAllText.indexOf('周二') >= 0)) {
+              return;
+            }
+
+            var ths = Array.prototype.slice.call(row.querySelectorAll('th'));
+            var tds = Array.prototype.slice.call(row.querySelectorAll('td'));
+            if (tds.length === 0) return;
+
+            var rowLabel = '';
+            var dayCells = [];
+            if (ths.length > 0) {
+              rowLabel = ths.map(function(el) { return cleanText(el.textContent); }).join(' ');
+              // 强智教务：th 为节次列，后面 7 个 td 依次为星期一..星期日
+              dayCells = tds.length > 7 ? tds.slice(tds.length - 7) : tds;
+            } else if (tds.length >= 8) {
+              // 通用教务：第 0 个 td 为节次列，后面 7 个 td 为星期一..星期日
+              rowLabel = cleanText(tds[0].textContent);
+              dayCells = tds.slice(1, 8);
+            } else if (tds.length === 7) {
+              dayCells = tds;
+            } else {
+              return;
+            }
+
+            var secRange = parseSectionRange(rowLabel, validSectionRowIdx);
+            if (!secRange) return; // 跳过「中午」「备注」等非上课行
+            validSectionRowIdx++;
+
+            dayCells.forEach(function(cell, dayIdx) {
+              if (dayIdx < 0 || dayIdx > 6) return;
+              var weekday = dayIdx + 1;
+              var kbDiv = cell.querySelector('.kbcontent') || cell.querySelector('.kbcontent1');
+              var container = kbDiv || cell;
+              var rawText = cleanText(container.textContent);
+              if (rawText.length < 3) return;
+
+              var rawHtml = container.innerHTML || '';
+              var segments = rawHtml.split(/-{5,}|={3,}/).filter(function(s) {
+                return cleanText(s.replace(/<[^>]+>/g, '')).length >= 3;
+              });
+
+              segments.forEach(function(segHtml) {
+                var parsed = parseBlockHtml(segHtml);
+                if (!parsed) return;
+                var weekSegs = parseWeekSegments(parsed.weekText);
+                weekSegs.forEach(function(wk) {
+                  var dedupKey = [
+                    parsed.name,
+                    weekday,
+                    secRange[0],
+                    secRange[1],
+                    wk.startWeek,
+                    wk.endWeek,
+                    wk.parity
+                  ].join('|');
+                  if (seenKeys[dedupKey]) return;
+                  seenKeys[dedupKey] = true;
+                  results.push({
+                    name: parsed.name,
+                    teacher: parsed.teacher,
+                    location: parsed.location,
+                    weekday: weekday,
+                    startSection: secRange[0],
+                    endSection: secRange[1],
+                    startWeek: wk.startWeek,
+                    endWeek: wk.endWeek,
+                    parity: wk.parity
+                  });
+                });
+              });
+            });
+          });
+        }
+
+        function scanDoc(doc) {
+          var primary = doc.querySelector('#kbtable');
+          if (primary) {
+            scanTable(doc, primary);
+          } else {
+            var tables = doc.querySelectorAll('table');
+            tables.forEach(function(t) { scanTable(doc, t); });
+          }
+          var frames = doc.querySelectorAll('iframe');
+          frames.forEach(function(f) {
+            try { if (f.contentDocument) scanDoc(f.contentDocument); } catch(e) {}
+          });
+        }
+
+        scanDoc(document);
+        return JSON.stringify(results);
+      })();
+    ''';
+
   @override
   void initState() {
     super.initState();
@@ -196,72 +471,10 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
     if (_importing) return;
     setState(() => _importing = true);
 
-    const extractJs = r'''
-      (function() {
-        var results = [];
-        function parseWeeks(str) {
-          var s = 1, e = 16, parity = 'all';
-          var m = str.match(/(\d+)\s*[-~]\s*(\d+)/);
-          if (m) { s = parseInt(m[1], 10); e = parseInt(m[2], 10); }
-          if (str.indexOf('单') >= 0) parity = 'odd';
-          else if (str.indexOf('双') >= 0) parity = 'even';
-          return { startWeek: s, endWeek: e, parity: parity };
-        }
-        function scanDoc(doc) {
-          // 1. 优先适配韶关学院强智教务 (.kbcontent)
-          var kbTables = doc.querySelectorAll('#kbtable, table');
-          kbTables.forEach(function(table) {
-            var rows = table.querySelectorAll('tr');
-            if (rows.length < 4) return;
-            rows.forEach(function(row, rIdx) {
-              if (rIdx === 0) return;
-              var cells = row.querySelectorAll('td');
-              cells.forEach(function(cell, cIdx) {
-                if (cIdx === 0 || cIdx > 7) return;
-                var kbDiv = cell.querySelector('.kbcontent');
-                var text = ((kbDiv ? kbDiv.innerText : cell.innerText) || '').trim();
-                if (text.length < 4) return;
-                var blocks = text.split(/-----+|={3,}/).map(function(b){ return b.trim(); }).filter(Boolean);
-                blocks.forEach(function(block) {
-                  var lines = block.split(/\n+/).map(function(s){ return s.trim(); }).filter(Boolean);
-                  if (lines.length < 2) return;
-                  var wk = parseWeeks(block);
-                  var section = Math.min(11, Math.max(1, (rIdx - 1) * 2 + 1));
-                  var location = '';
-                  var teacher = '';
-                  for (var i = 1; i < lines.length; i++) {
-                    var ln = lines[i];
-                    if (/周|节|\d+-\d+/.test(ln)) continue;
-                    if (!teacher && ln.length <= 8 && !/\d/.test(ln)) teacher = ln;
-                    else if (!location) location = ln.slice(0, 18);
-                  }
-                  results.push({
-                    name: lines[0].slice(0, 24),
-                    teacher: teacher,
-                    location: location || (lines[1] ? lines[1].slice(0, 18) : ''),
-                    weekday: Math.min(7, Math.max(1, cIdx)),
-                    startSection: section,
-                    endSection: Math.min(12, section + 1),
-                    startWeek: wk.startWeek,
-                    endWeek: wk.endWeek,
-                    parity: wk.parity
-                  });
-                });
-              });
-            });
-          });
-          var frames = doc.querySelectorAll('iframe');
-          frames.forEach(function(f) {
-            try { if (f.contentDocument) scanDoc(f.contentDocument); } catch(e) {}
-          });
-        }
-        scanDoc(document);
-        return JSON.stringify(results);
-      })();
-    ''';
-
     try {
-      final res = await _webController.runJavaScriptReturningResult(extractJs);
+      final res = await _webController.runJavaScriptReturningResult(
+        extractCoursesJs,
+      );
       var rawJson = res.toString();
       if (rawJson.startsWith('"') && rawJson.endsWith('"')) {
         rawJson = jsonDecode(rawJson) as String;

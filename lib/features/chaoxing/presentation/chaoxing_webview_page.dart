@@ -35,7 +35,7 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
   bool _autoSyncedOnce = false;
   String? _pageErrorTitle;
   String? _pageErrorSubtitle;
-  String _statusBanner = '登录后点击下方「作业列表」，再点「同步待办」即可更新首页看板';
+  String _statusBanner = '登录后点「作业列表」，再点「同步待办」更新首页';
 
   @override
   void initState() {
@@ -97,6 +97,10 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
             final isLoggedInArea = url.contains('i.chaoxing.com/base') ||
                 isWorkListPage ||
                 url.contains('mooc2-ans.chaoxing.com');
+            if (url.contains('i.chaoxing.com') &&
+                !url.contains('passport2.chaoxing.com')) {
+              await _polishMobileHomeLayout();
+            }
             if (isLoggedInArea) {
               await ref
                   .read(chaoxingDashboardProvider.notifier)
@@ -116,6 +120,67 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
         ),
       )
       ..loadRequest(Uri.parse(_homeUrl));
+  }
+
+  /// 修正学习通手机主页在 Android WebView 下的两处官方样式瑕疵：
+  /// 1) 白色功能卡片首项顶边被裁切；2) 列表项 CSS 精灵图尺寸偏大导致相邻图标露出。
+  Future<void> _polishMobileHomeLayout() async {
+    const polishJs = r'''
+      (function() {
+        try {
+          var styleId = 'sgu-box-cx-polish';
+          if (!document.getElementById(styleId)) {
+            var st = document.createElement('style');
+            st.id = styleId;
+            st.textContent = [
+              'li, .funclist li, .appList li, [class*="menu"] li {',
+              '  box-sizing: border-box;',
+              '}',
+              'li i, li span[class*="icon"], li em[class*="icon"], .funclist i, .appList i {',
+              '  background-repeat: no-repeat !important;',
+              '  overflow: hidden !important;',
+              '  vertical-align: middle !important;',
+              '}'
+            ].join('\n');
+            (document.head || document.documentElement).appendChild(st);
+          }
+
+          // 1. 修复白色功能卡片首项（如「日程表」）顶边被父容器裁半
+          var candidates = document.querySelectorAll('ul, .funclist, .appList, [class*="list"]');
+          for (var i = 0; i < candidates.length; i++) {
+            var ul = candidates[i];
+            var items = ul.querySelectorAll('li');
+            if (items.length < 4) continue;
+            var ulRect = ul.getBoundingClientRect();
+            var firstRect = items[0].getBoundingClientRect();
+            if (ulRect.height > 120 && firstRect.height > 20 && firstRect.top < ulRect.top + 4) {
+              ul.style.paddingTop = '10px';
+            }
+            // 2. 修复精灵图图标露出相邻图块（收紧为 22x22 裁切窗并居中对齐）
+            for (var j = 0; j < items.length; j++) {
+              var icons = items[j].querySelectorAll('i, span, em, b');
+              for (var k = 0; k < icons.length; k++) {
+                var el = icons[k];
+                var cs = window.getComputedStyle(el);
+                if (!cs.backgroundImage || cs.backgroundImage === 'none') continue;
+                var w = parseFloat(cs.width) || 0;
+                var h = parseFloat(cs.height) || 0;
+                if (w >= 26 && w <= 48 && h >= 26 && h <= 48) {
+                  el.style.width = '22px';
+                  el.style.height = '22px';
+                  el.style.overflow = 'hidden';
+                  el.style.backgroundRepeat = 'no-repeat';
+                  el.style.verticalAlign = 'middle';
+                }
+              }
+            }
+          }
+        } catch (e) {}
+      })();
+    ''';
+    try {
+      await _controller.runJavaScript(polishJs);
+    } catch (_) {}
   }
 
   Future<bool> _detectNotFoundContent() async {
@@ -496,11 +561,15 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(
-                        Icons.info_outline_rounded,
-                        size: 15,
-                        color: p.textSecondary,
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1.5),
+                        child: Icon(
+                          Icons.info_outline_rounded,
+                          size: 15,
+                          color: p.textSecondary,
+                        ),
                       ),
                       const SizedBox(width: 6),
                       Expanded(

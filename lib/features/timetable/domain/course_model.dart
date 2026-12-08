@@ -125,7 +125,7 @@ class Course {
   }
 }
 
-/// 节次作息时间表（默认高校通用作息，可在后续支持自定义）
+/// 节次作息时间表（韶关学院官方作息时间，11-12 节保留兼容晚间选修）
 class SectionTime {
   const SectionTime(this.section, this.start, this.end);
 
@@ -134,13 +134,13 @@ class SectionTime {
   final String end;
 
   static const List<SectionTime> defaults = [
-    SectionTime(1, '08:20', '09:05'),
-    SectionTime(2, '09:15', '10:00'),
-    SectionTime(3, '10:20', '11:05'),
-    SectionTime(4, '11:15', '12:00'),
-    SectionTime(5, '14:30', '15:15'),
-    SectionTime(6, '15:25', '16:10'),
-    SectionTime(7, '16:30', '17:15'),
+    SectionTime(1, '08:00', '08:45'),
+    SectionTime(2, '08:55', '09:40'),
+    SectionTime(3, '10:00', '10:45'),
+    SectionTime(4, '10:55', '11:40'),
+    SectionTime(5, '14:40', '15:25'),
+    SectionTime(6, '15:35', '16:20'),
+    SectionTime(7, '16:40', '17:25'),
     SectionTime(8, '17:25', '18:10'),
     SectionTime(9, '19:30', '20:15'),
     SectionTime(10, '20:25', '21:10'),

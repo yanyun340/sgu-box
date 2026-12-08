@@ -326,12 +326,13 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                                         maxLines: 1,
                                         softWrap: false,
                                         style: TextStyle(
-                                          fontSize: 12.5,
+                                          fontSize: 12,
                                           fontWeight: FontWeight.w700,
                                           color: p.textPrimary,
+                                          height: 1.1,
                                         ),
                                       ),
-                                      const SizedBox(height: 1),
+                                      const SizedBox(height: 2),
                                       FittedBox(
                                         fit: BoxFit.scaleDown,
                                         child: Text(
@@ -339,8 +340,22 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                                           maxLines: 1,
                                           softWrap: false,
                                           style: TextStyle(
-                                            fontSize: 11,
+                                            fontSize: 10,
+                                            color: p.textSecondary,
+                                            height: 1.1,
+                                          ),
+                                        ),
+                                      ),
+                                      FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(
+                                          sec.end,
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          style: TextStyle(
+                                            fontSize: 9.5,
                                             color: p.textTertiary,
+                                            height: 1.1,
                                           ),
                                         ),
                                       ),
