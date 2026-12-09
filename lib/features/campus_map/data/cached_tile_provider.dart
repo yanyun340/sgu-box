@@ -100,7 +100,7 @@ class _CachedTileImageProvider extends ImageProvider<_CachedTileImageProvider> {
           final bytes = await cacheFile.readAsBytes();
           if (bytes.length > 64) {
             final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-            return decode(buffer);
+            return await decode(buffer);
           }
         }
       } catch (_) {
