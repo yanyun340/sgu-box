@@ -21,19 +21,12 @@
 
 请前往 [GitHub Releases](https://github.com/yanyun340/sgu-box/releases) 页面下载最新版本的安装包。
 
-### Android（推荐）
+### Android
 
 1. 在最新 Release 附件中下载 `sgu-box-v<版本号>-arm64.apk`（面向主流 64 位 Android 设备的精简包）。
 2. 在手机上打开 APK 文件，按系统提示允许「安装未知来源应用」后完成安装。
 
-### iOS（未签名 IPA 侧载）
-
-由于项目未上架 App Store，CI 流水线提供未签名构建产物 `sgu-box-v<版本号>-ios-unsigned.ipa`，可通过以下工具使用个人 Apple ID 侧载安装：
-
-- **SideStore（推荐，无需电脑续签）**：在手机上配置好 SideStore 后，直接导入下载的 `.ipa` 文件即可签名安装。
-- **Sideloadly（Windows / macOS）**：连接 iPhone/iPad 至电脑，将 `.ipa` 拖入 Sideloadly，登录个人 Apple ID 点击 Start 完成安装。
-
-> 提示：首次安装后需前往 iOS「设置 -> 通用 -> VPN 与设备管理」中信任对应的开发者证书。
+> 注：本项目当前仅维护与发布 Android 版本，不再为 iOS 提供构建与更新。
 
 ### 安装包完整性校验
 
@@ -57,7 +50,6 @@ Get-FileHash .\sgu-box-v1.1.0-arm64.apk -Algorithm SHA256
 
 - Flutter SDK（`stable` 渠道，Dart SDK `>=3.4.0 <4.0.0`）
 - Java 21（Android 构建）
-- Xcode（仅 iOS 构建需要，macOS 环境）
 
 ### 常用命令
 
@@ -98,6 +90,6 @@ git push origin main
 git push origin v1.1.0
 ```
 
-推送 `v*` 标签后，GitHub Actions 将自动构建签名版 `arm64` APK 与未签名 iOS `.ipa`，生成 `SHA256SUMS.txt`，并创建 GitHub Release 自动附带全部产物。
+推送 `v*` 标签后，GitHub Actions 将自动构建签名版 `arm64` APK，生成 `SHA256SUMS.txt`，并创建 GitHub Release 自动附带全部产物。
 
-> 如需手动触发构建测试，也可在 GitHub 仓库的 **Actions -> Build & Release Android & iOS -> Run workflow** 中填写可选参数 `version`（例如 `1.1.0`）执行构建。
+> 如需手动触发构建测试，也可在 GitHub 仓库的 **Actions -> 构建与发布 Android 正式版 -> Run workflow** 中填写可选参数 `version`（例如 `1.1.0`）执行构建。

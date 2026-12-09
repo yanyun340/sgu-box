@@ -1,4 +1,4 @@
-name: Build & Release Android & iOS
+name: 构建与发布 Android 正式版
 
 on:
   push:
@@ -87,62 +87,9 @@ jobs:
           name: sgu-box-android-arm64-apk
           path: sgu-box-*-arm64.apk
 
-  build-ios-unsigned:
-    runs-on: macos-latest
-    continue-on-error: true
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-      - run: flutter pub get
-
-      - name: Resolve version metadata
-        id: version
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          if [ -n "$INPUT_VERSION" ]; then
-            BUILD_NAME="${INPUT_VERSION#v}"
-            TAG="v${BUILD_NAME}"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-            BUILD_NAME="${GITHUB_REF_NAME#v}"
-          else
-            TAG="${GITHUB_REF_NAME:-dev}"
-            BUILD_NAME=""
-          fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "build_name=${BUILD_NAME}" >> "$GITHUB_OUTPUT"
-
-      - name: Build unsigned iOS release
-        env:
-          BUILD_NAME: ${{ steps.version.outputs.build_name }}
-        run: |
-          BUILD_ARGS=(--release --no-codesign)
-          if [ -n "$BUILD_NAME" ]; then
-            BUILD_ARGS+=(--build-name="$BUILD_NAME")
-          fi
-          flutter build ios "${BUILD_ARGS[@]}"
-
-      - name: Package unsigned IPA for sideloading
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          mkdir -p Payload
-          cp -r build/ios/iphoneos/Runner.app Payload/
-          zip -r "sgu-box-${TAG}-ios-unsigned.ipa" Payload
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sgu-box-ios-unsigned-ipa
-          path: sgu-box-*-ios-unsigned.ipa
-
   publish-release:
-    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build-android.result == 'success'
-    needs: [ build-android, build-ios-unsigned ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build-android ]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -184,11 +131,6 @@ jobs:
         run: |
           mkdir -p release-assets
           cp artifacts/sgu-box-android-arm64-apk/*.apk release-assets/
-          if compgen -G "artifacts/sgu-box-ios-unsigned-ipa/*.ipa" > /dev/null; then
-            cp artifacts/sgu-box-ios-unsigned-ipa/*.ipa release-assets/
-          else
-            echo "iOS build skipped or runner unavailable; publishing Android APK only."
-          fi
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
 
