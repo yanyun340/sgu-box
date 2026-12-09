@@ -180,20 +180,59 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
         ? p.surface
         : p.glassFill;
 
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(
-          18,
-          0,
-          18,
-          TelegramFloatingNavBar.bottomMargin,
+    final bottomPad = MediaQuery.paddingOf(context).bottom;
+    final scrimHeight =
+        _barHeight + TelegramFloatingNavBar.bottomMargin + bottomPad + 18;
+
+    return Stack(
+      alignment: Alignment.bottomCenter,
+      children: [
+        // 四 Tab 统一底部渐进柔雾遮罩层：消除滚动内容从悬浮胶囊下方锐利透出
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          height: scrimHeight,
+          child: IgnorePointer(
+            child: ClipRect(
+              child: BackdropFilter(
+                filter: ImageFilter.blur(
+                  sigmaX: highContrast ? 0 : 8,
+                  sigmaY: highContrast ? 0 : 8,
+                ),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      stops: const [0.0, 0.36, 0.78, 1.0],
+                      colors: [
+                        p.canvas.withValues(alpha: 0.0),
+                        p.canvas.withValues(alpha: isDark ? 0.52 : 0.62),
+                        p.canvas.withValues(alpha: isDark ? 0.88 : 0.90),
+                        p.canvas.withValues(alpha: 0.98),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
-        child: Center(
-          heightFactor: 1.0,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 400),
-            child: RepaintBoundary(
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+              18,
+              0,
+              18,
+              TelegramFloatingNavBar.bottomMargin,
+            ),
+            child: Center(
+              heightFactor: 1.0,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 400),
+                child: RepaintBoundary(
               child: Container(
                 height: _barHeight,
                 decoration: BoxDecoration(
@@ -433,12 +472,14 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                       },
                     ),
                   ),
+                    ),
+                  ),
                 ),
               ),
             ),
           ),
         ),
-      ),
+      ],
     );
   }
 }

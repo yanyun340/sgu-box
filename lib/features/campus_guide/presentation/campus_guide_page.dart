@@ -2,6 +2,7 @@ import 'dart:ui' show FontFeature;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../core/services/launch_service.dart';
@@ -57,14 +58,14 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
 
   Future<void> _openRepairWeChat() async {
     await Clipboard.setData(
-      const ClipboardData(text: SguCampusGuideData.repairOfficialAccount),
+      const ClipboardData(text: SguCampusGuideData.repairMiniProgramName),
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
         const SnackBar(
-          content: Text('已复制「韶关学院智慧后勤服务」，请在微信顶部搜索进入后点击「一键报修」'),
+          content: Text('已复制小程序名「Dixiu」，请在微信顶部搜索进入在线报修'),
           duration: Duration(seconds: 3),
         ),
       );
@@ -184,6 +185,12 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
               onPressed: _showAddCustomContactDialog,
               icon: const Icon(Icons.add_call, size: 22),
             ),
+          if (_tabIndex == 2)
+            TextButton.icon(
+              onPressed: () => context.push('/campus-map'),
+              icon: const Icon(Icons.map_outlined, size: 18),
+              label: const Text('地图'),
+            ),
         ],
       ),
       body: Column(
@@ -274,7 +281,7 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '微信公众号「韶关学院智慧后勤服务」→ 一键报修',
+                          '微信小程序「Dixiu」一键报修（另可通过企业微信/智慧后勤）',
                           style: TextStyle(
                             fontSize: 12,
                             color: p.textSecondary,
@@ -297,7 +304,7 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
                       ),
                       icon: const Icon(Icons.wechat_rounded, size: 18),
                       label: const Text(
-                        '复制并去微信报修',
+                        '复制 Dixiu 去微信报修',
                         style: TextStyle(fontSize: 13),
                       ),
                     ),

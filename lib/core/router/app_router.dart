@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../../features/campus_guide/presentation/campus_guide_page.dart';
+import '../../features/campus_map/presentation/campus_map_page.dart';
 import '../../features/chaoxing/presentation/chaoxing_webview_page.dart';
 import '../../features/home/presentation/home_page.dart';
 import '../../features/identity_code/presentation/cainiao_code_webview_page.dart';
@@ -86,6 +87,10 @@ final appRouter = GoRouter(
     GoRoute(
       path: '/campus-guide',
       builder: (context, state) => const CampusGuidePage(),
+    ),
+    GoRoute(
+      path: '/campus-map',
+      builder: (context, state) => const CampusMapPage(),
     ),
   ],
 );

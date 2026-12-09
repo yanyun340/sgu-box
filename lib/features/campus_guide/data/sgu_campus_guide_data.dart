@@ -53,6 +53,7 @@ class CampusBuildingInfo {
 class SguCampusGuideData {
   SguCampusGuideData._();
 
+  static const String repairMiniProgramName = 'Dixiu';
   static const String repairOfficialAccount = '韶关学院智慧后勤服务';
   static const String campusAddress = '广东省韶关市浈江区大学路 288 号（校本部）';
   static const String _customContactsKey = 'sgu_box_custom_campus_contacts_v1';

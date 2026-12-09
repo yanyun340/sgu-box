@@ -237,13 +237,22 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
             child: Column(
               children: [
                 _ToolListRow(
+                  icon: Icons.map_outlined,
+                  iconBg: p.primarySoft,
+                  iconFg: p.primary,
+                  title: '韶院校园地图',
+                  subtitle: '120fps 高清矢量/卫星切换、地标搜索、步行导航与洗衣联动',
+                  onTap: () => context.push('/campus-map'),
+                ),
+                const Divider(height: 0.5, indent: 68),
+                _ToolListRow(
                   icon: Icons.menu_book_outlined,
                   iconBg: isDark
                       ? const Color(0xFF123434)
                       : AppColors.accentSoft,
                   iconFg: isDark ? const Color(0xFF5EEAD4) : AppColors.accent,
                   title: '韶院离线速查卡片',
-                  subtitle: '宿舍一键报修、教务/后勤电话、官方作息表与楼宇分布',
+                  subtitle: 'Dixiu 报修、教务/后勤电话、官方作息表与楼宇分布',
                   onTap: () => context.push('/campus-guide'),
                 ),
                 const Divider(height: 0.5, indent: 68),

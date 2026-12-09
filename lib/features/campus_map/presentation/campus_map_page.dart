@@ -1,0 +1,876 @@
+import 'dart:ui';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/tactile_card.dart';
+import '../../laundry/domain/laundry_machine.dart';
+import '../../laundry/presentation/laundry_controller.dart';
+import '../data/cached_tile_provider.dart';
+import '../data/sgu_campus_pois.dart';
+
+/// 韶关学院交互式校园地图（120fps GPU 渲染 + 高德 @2x Retina 底图 + 磁盘缓存）
+class CampusMapPage extends ConsumerStatefulWidget {
+  const CampusMapPage({super.key});
+
+  @override
+  ConsumerState<CampusMapPage> createState() => _CampusMapPageState();
+}
+
+class _CampusMapPageState extends ConsumerState<CampusMapPage>
+    with TickerProviderStateMixin {
+  final MapController _mapController = MapController();
+  final TextEditingController _searchCtrl = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
+
+  late final CachedDiskTileProvider _vectorProvider;
+  late final CachedDiskTileProvider _satelliteProvider;
+  late final CachedDiskTileProvider _roadOverlayProvider;
+
+  bool _isSatellite = false;
+  LaundryCampus _activeCampus = LaundryCampus.main;
+  CampusPoiCategory? _selectedCategory;
+  String _query = '';
+  CampusPoi? _selectedPoi;
+  AnimationController? _flyController;
+
+  @override
+  void initState() {
+    super.initState();
+    _vectorProvider = CachedDiskTileProvider(layerKey: 'amap_vec_2x');
+    _satelliteProvider = CachedDiskTileProvider(layerKey: 'amap_sat');
+    _roadOverlayProvider = CachedDiskTileProvider(layerKey: 'amap_road');
+  }
+
+  @override
+  void dispose() {
+    _flyController?.dispose();
+    _searchCtrl.dispose();
+    _searchFocus.dispose();
+    _mapController.dispose();
+    super.dispose();
+  }
+
+  void _animatedMove(LatLng destLocation, double destZoom) {
+    final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    final clampedZoom = destZoom.clamp(13.0, 18.5);
+    if (reduceMotion) {
+      _mapController.move(destLocation, clampedZoom);
+      return;
+    }
+
+    final camera = _mapController.camera;
+    final latTween = Tween<double>(
+      begin: camera.center.latitude,
+      end: destLocation.latitude,
+    );
+    final lngTween = Tween<double>(
+      begin: camera.center.longitude,
+      end: destLocation.longitude,
+    );
+    final zoomTween = Tween<double>(
+      begin: camera.zoom,
+      end: clampedZoom,
+    );
+
+    _flyController?.stop();
+    _flyController?.dispose();
+    final controller = AnimationController(
+      duration: const Duration(milliseconds: 320),
+      vsync: this,
+    );
+    _flyController = controller;
+
+    final animation = CurvedAnimation(
+      parent: controller,
+      curve: Curves.easeOutCubic,
+    );
+
+    controller.addListener(() {
+      if (!mounted) return;
+      _mapController.move(
+        LatLng(latTween.evaluate(animation), lngTween.evaluate(animation)),
+        zoomTween.evaluate(animation),
+      );
+    });
+
+    controller.forward();
+  }
+
+  void _switchCampus(LaundryCampus campus) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _activeCampus = campus;
+      _selectedPoi = null;
+    });
+    if (campus == LaundryCampus.main) {
+      _animatedMove(SguCampusPois.mainCampusCenter, 16.0);
+    } else {
+      _animatedMove(SguCampusPois.huangtianbaCenter, 16.5);
+    }
+  }
+
+  void _selectPoi(CampusPoi poi) {
+    HapticFeedback.selectionClick();
+    _searchFocus.unfocus();
+    setState(() {
+      _selectedPoi = poi;
+      _activeCampus = poi.campus;
+    });
+    _animatedMove(poi.location, 17.2);
+  }
+
+  Future<void> _openAmapNavigation(CampusPoi poi) async {
+    final name = Uri.encodeComponent(poi.name);
+    final amapUri = Uri.parse(
+      'amapuri://route/plan/?dlat=${poi.location.latitude}&dlon=${poi.location.longitude}&dname=$name&dev=0&t=2',
+    );
+    var launched = false;
+    try {
+      launched = await launchUrl(amapUri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      launched = false;
+    }
+    if (!launched) {
+      final webUri = Uri.parse(
+        'https://uri.amap.com/marker?position=${poi.location.longitude},${poi.location.latitude}&name=$name',
+      );
+      await launchUrl(webUri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  Future<void> _openBaiduNavigation(CampusPoi poi) async {
+    final name = Uri.encodeComponent(poi.name);
+    final baiduUri = Uri.parse(
+      'baidumap://map/direction?destination=name:$name|latlng:${poi.location.latitude},${poi.location.longitude}&coord_type=gcj02&mode=walking&src=edu.sgu.sgu_box',
+    );
+    var launched = false;
+    try {
+      launched = await launchUrl(baiduUri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      launched = false;
+    }
+    if (!launched && mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('未检测到百度地图客户端，已建议使用高德导航'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+    }
+  }
+
+  Future<void> _openDormLaundry(CampusPoi poi) async {
+    final building = poi.laundryBuilding;
+    if (building == null) return;
+    final ctrl = ref.read(laundryProvider.notifier);
+    await ctrl.selectCampus(poi.campus);
+    await ctrl.selectBuilding(building);
+    if (mounted) {
+      context.push('/laundry');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isDark = context.isDark;
+    final visiblePois = SguCampusPois.filter(
+      category: _selectedCategory,
+      query: _query,
+    );
+    final showSearchDropdown = _query.trim().isNotEmpty && _searchFocus.hasFocus;
+
+    return Scaffold(
+      body: Stack(
+        children: [
+          // 1. 全屏 120fps 交互式校园地图底图
+          FlutterMap(
+            mapController: _mapController,
+            options: MapOptions(
+              initialCenter: SguCampusPois.mainCampusCenter,
+              initialZoom: 16.0,
+              minZoom: 13.0,
+              maxZoom: 18.5,
+              interactionOptions: const InteractionOptions(
+                flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+              ),
+              onTap: (_, __) {
+                _searchFocus.unfocus();
+                if (_selectedPoi != null) {
+                  setState(() => _selectedPoi = null);
+                }
+              },
+            ),
+            children: [
+              if (!_isSatellite)
+                TileLayer(
+                  urlTemplate:
+                      'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=2&style=8&x={x}&y={y}&z={z}',
+                  subdomains: const ['1', '2', '3', '4'],
+                  tileProvider: _vectorProvider,
+                  retinaMode: false,
+                  keepBuffer: 4,
+                  panBuffer: 2,
+                )
+              else ...[
+                TileLayer(
+                  urlTemplate:
+                      'https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}',
+                  subdomains: const ['1', '2', '3', '4'],
+                  tileProvider: _satelliteProvider,
+                  keepBuffer: 4,
+                  panBuffer: 2,
+                ),
+                TileLayer(
+                  urlTemplate:
+                      'https://webst0{s}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}',
+                  subdomains: const ['1', '2', '3', '4'],
+                  tileProvider: _roadOverlayProvider,
+                  keepBuffer: 3,
+                ),
+              ],
+              MarkerLayer(
+                markers: visiblePois.map((poi) {
+                  final selected = _selectedPoi?.id == poi.id;
+                  return Marker(
+                    point: poi.location,
+                    width: selected ? 148 : 124,
+                    height: selected ? 44 : 36,
+                    alignment: Alignment.topCenter,
+                    child: GestureDetector(
+                      onTap: () => _selectPoi(poi),
+                      child: _PoiMarkerChip(poi: poi, selected: selected),
+                    ),
+                  );
+                }).toList(growable: false),
+              ),
+            ],
+          ),
+
+          // 2. 顶部浮动毛玻璃搜索栏 + 分类筛选胶囊
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _GlassBar(
+                    isDark: isDark,
+                    child: Row(
+                      children: [
+                        IconButton(
+                          tooltip: '返回',
+                          onPressed: () => context.pop(),
+                          icon: Icon(
+                            Icons.arrow_back_ios_new_rounded,
+                            size: 18,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                        Expanded(
+                          child: TextField(
+                            controller: _searchCtrl,
+                            focusNode: _searchFocus,
+                            onChanged: (v) => setState(() => _query = v),
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              color: p.textPrimary,
+                            ),
+                            decoration: InputDecoration(
+                              hintText: '搜索教学楼、图书馆、丁香苑…',
+                              hintStyle: TextStyle(
+                                fontSize: 14,
+                                color: p.textTertiary,
+                              ),
+                              border: InputBorder.none,
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        if (_query.isNotEmpty)
+                          IconButton(
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() => _query = '');
+                            },
+                            icon: Icon(
+                              Icons.close_rounded,
+                              size: 18,
+                              color: p.textTertiary,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+
+                  // 分类筛选胶囊行
+                  SizedBox(
+                    height: 34,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      children: [
+                        _CategoryPill(
+                          label: '全部 (${SguCampusPois.all.length})',
+                          selected: _selectedCategory == null,
+                          color: p.primary,
+                          onTap: () => setState(() => _selectedCategory = null),
+                        ),
+                        const SizedBox(width: 6),
+                        ...CampusPoiCategory.values.map(
+                          (cat) => Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: _CategoryPill(
+                              label: cat.label,
+                              icon: cat.icon,
+                              selected: _selectedCategory == cat,
+                              color: cat.color,
+                              onTap: () => setState(() {
+                                _selectedCategory =
+                                    _selectedCategory == cat ? null : cat;
+                              }),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // 实时搜索联想列表
+                  if (showSearchDropdown) ...[
+                    const SizedBox(height: 8),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 220),
+                      child: _GlassBar(
+                        isDark: isDark,
+                        borderRadius: 16,
+                        child: visiblePois.isEmpty
+                            ? Padding(
+                                padding: const EdgeInsets.all(14),
+                                child: Text(
+                                  '未找到匹配的校园地标',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: p.textSecondary,
+                                  ),
+                                ),
+                              )
+                            : ListView.separated(
+                                shrinkWrap: true,
+                                padding: const EdgeInsets.symmetric(vertical: 4),
+                                itemCount: visiblePois.length,
+                                separatorBuilder: (_, __) => Divider(
+                                  height: 1,
+                                  indent: 44,
+                                  color: p.border,
+                                ),
+                                itemBuilder: (ctx, i) {
+                                  final item = visiblePois[i];
+                                  return ListTile(
+                                    dense: true,
+                                    leading: Icon(
+                                      item.category.icon,
+                                      size: 18,
+                                      color: item.category.color,
+                                    ),
+                                    title: Text(
+                                      item.name,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: p.textPrimary,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      item.desc,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: p.textSecondary,
+                                      ),
+                                    ),
+                                    onTap: () => _selectPoi(item),
+                                  );
+                                },
+                              ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+
+          // 3. 右侧悬浮控制组（矢量/卫星、校区飞镜、缩放）
+          Positioned(
+            right: 14,
+            bottom: _selectedPoi != null ? 210 : 34,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _FloatingMapButton(
+                  isDark: isDark,
+                  icon: _isSatellite
+                      ? Icons.map_outlined
+                      : Icons.satellite_alt_rounded,
+                  label: _isSatellite ? '矢量' : '卫星',
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _isSatellite = !_isSatellite);
+                  },
+                ),
+                const SizedBox(height: 8),
+                _FloatingMapButton(
+                  isDark: isDark,
+                  icon: Icons.my_location_rounded,
+                  label: _activeCampus == LaundryCampus.main ? '黄田坝' : '本校区',
+                  onTap: () => _switchCampus(
+                    _activeCampus == LaundryCampus.main
+                        ? LaundryCampus.huangtianba
+                        : LaundryCampus.main,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                _GlassBar(
+                  isDark: isDark,
+                  borderRadius: 14,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      InkWell(
+                        onTap: () => _animatedMove(
+                          _mapController.camera.center,
+                          _mapController.camera.zoom + 1.0,
+                        ),
+                        borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(14),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(10),
+                          child: Icon(
+                            Icons.add_rounded,
+                            size: 20,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                      ),
+                      Container(height: 0.6, width: 28, color: p.border),
+                      InkWell(
+                        onTap: () => _animatedMove(
+                          _mapController.camera.center,
+                          _mapController.camera.zoom - 1.0,
+                        ),
+                        borderRadius: const BorderRadius.vertical(
+                          bottom: Radius.circular(14),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(10),
+                          child: Icon(
+                            Icons.remove_rounded,
+                            size: 20,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // 4. 底部选中地标详情与导航卡片
+          Positioned(
+            left: 14,
+            right: 14,
+            bottom: 0,
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeOut,
+                  child: _selectedPoi == null
+                      ? const SizedBox.shrink()
+                      : _PoiDetailCard(
+                          key: ValueKey(_selectedPoi!.id),
+                          poi: _selectedPoi!,
+                          onClose: () => setState(() => _selectedPoi = null),
+                          onOpenAmap: () => _openAmapNavigation(_selectedPoi!),
+                          onOpenBaidu: () => _openBaiduNavigation(_selectedPoi!),
+                          onOpenLaundry: _selectedPoi!.laundryBuilding != null
+                              ? () => _openDormLaundry(_selectedPoi!)
+                              : null,
+                        ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _GlassBar extends StatelessWidget {
+  const _GlassBar({
+    required this.child,
+    required this.isDark,
+    this.borderRadius = 22,
+  });
+
+  final Widget child;
+  final bool isDark;
+  final double borderRadius;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(borderRadius),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+        child: Container(
+          decoration: BoxDecoration(
+            color: p.surface.withValues(alpha: isDark ? 0.84 : 0.90),
+            borderRadius: BorderRadius.circular(borderRadius),
+            border: Border.all(color: p.glassBorder, width: 0.8),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isDark ? 0.28 : 0.08),
+                blurRadius: 16,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class _CategoryPill extends StatelessWidget {
+  const _CategoryPill({
+    required this.label,
+    required this.selected,
+    required this.color,
+    required this.onTap,
+    this.icon,
+  });
+
+  final String label;
+  final bool selected;
+  final Color color;
+  final VoidCallback onTap;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? color : p.surface.withValues(alpha: 0.92),
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(
+            color: selected ? color : p.border,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.06),
+              blurRadius: 8,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(
+                icon,
+                size: 14,
+                color: selected ? Colors.white : color,
+              ),
+              const SizedBox(width: 4),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                color: selected ? Colors.white : p.textPrimary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FloatingMapButton extends StatelessWidget {
+  const _FloatingMapButton({
+    required this.isDark,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final bool isDark;
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return _GlassBar(
+      isDark: isDark,
+      borderRadius: 14,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 19, color: p.textPrimary),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  color: p.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PoiMarkerChip extends StatelessWidget {
+  const _PoiMarkerChip({required this.poi, required this.selected});
+
+  final CampusPoi poi;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = poi.category.color;
+    return AnimatedScale(
+      scale: selected ? 1.08 : 1.0,
+      duration: const Duration(milliseconds: 160),
+      curve: Curves.easeOut,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: selected ? color : Colors.white.withValues(alpha: 0.95),
+              borderRadius: BorderRadius.circular(99),
+              border: Border.all(
+                color: selected ? Colors.white : color.withValues(alpha: 0.45),
+                width: selected ? 1.6 : 1.0,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: selected ? 0.24 : 0.14),
+                  blurRadius: selected ? 10 : 6,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  poi.category.icon,
+                  size: 13,
+                  color: selected ? Colors.white : color,
+                ),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    poi.name.split('（').first.split(' / ').first,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: selected ? Colors.white : const Color(0xFF1C1C1E),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Container(
+            width: 7,
+            height: 7,
+            margin: const EdgeInsets.only(top: 2),
+            decoration: BoxDecoration(
+              color: color,
+              shape: BoxShape.circle,
+              border: Border.all(color: Colors.white, width: 1.5),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PoiDetailCard extends StatelessWidget {
+  const _PoiDetailCard({
+    super.key,
+    required this.poi,
+    required this.onClose,
+    required this.onOpenAmap,
+    required this.onOpenBaidu,
+    this.onOpenLaundry,
+  });
+
+  final CampusPoi poi;
+  final VoidCallback onClose;
+  final VoidCallback onOpenAmap;
+  final VoidCallback onOpenBaidu;
+  final VoidCallback? onOpenLaundry;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return TactileCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: poi.category.color.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  poi.category.icon,
+                  size: 18,
+                  color: poi.category.color,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      poi.name,
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w800,
+                        color: p.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      '${poi.campus.label} · ${poi.category.label}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: poi.category.color,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                onPressed: onClose,
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.close_rounded, size: 19, color: p.textTertiary),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            poi.desc,
+            style: TextStyle(
+              fontSize: 12.5,
+              height: 1.4,
+              color: p.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: onOpenAmap,
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                  ),
+                  icon: const Icon(Icons.directions_walk_rounded, size: 17),
+                  label: const Text('高德步行导航', style: TextStyle(fontSize: 13)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: onOpenBaidu,
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                ),
+                child: const Text('百度地图', style: TextStyle(fontSize: 13)),
+              ),
+              if (onOpenLaundry != null) ...[
+                const SizedBox(width: 8),
+                FilledButton.tonalIcon(
+                  onPressed: onOpenLaundry,
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 10,
+                    ),
+                  ),
+                  icon: const Icon(
+                    Icons.local_laundry_service_outlined,
+                    size: 16,
+                  ),
+                  label: const Text('洗衣机', style: TextStyle(fontSize: 12.5)),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
