@@ -89,7 +89,7 @@ class HomePage extends ConsumerWidget {
             ),
             const SizedBox(height: 18),
 
-            // 高频宿舍生活直达区（与底部「身份码」Tab 职责分离，去除重复入口）
+            // 高频宿舍与校园出行直达区（3 格并排：洗澡扫码 / 洗衣烘干 / 学院小白）
             Row(
               children: [
                 Expanded(
@@ -105,7 +105,7 @@ class HomePage extends ConsumerWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 Expanded(
                   child: _QuickActionTile(
                     icon: Icons.local_laundry_service_outlined,
@@ -114,6 +114,21 @@ class HomePage extends ConsumerWidget {
                     bg: isDark ? const Color(0xFF2B204A) : AppColors.purpleSoft,
                     fg: isDark ? const Color(0xFFC4B5FD) : AppColors.purple,
                     onTap: () => context.push('/laundry'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _QuickActionTile(
+                    icon: Icons.electric_car_rounded,
+                    label: '学院小白',
+                    sublabel: '青程 · 碰一碰',
+                    bg: isDark
+                        ? const Color(0xFF102E24)
+                        : const Color(0xFFE7F8F0),
+                    fg: isDark
+                        ? const Color(0xFF34D399)
+                        : const Color(0xFF059669),
+                    onTap: () => context.push('/shuttle'),
                   ),
                 ),
               ],
@@ -289,8 +304,9 @@ class _QuickActionTile extends StatelessWidget {
     final p = context.palette;
     return TactileCard(
       onTap: onTap,
-      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
-      child: Row(
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           Container(
             width: 38,
@@ -301,32 +317,27 @@ class _QuickActionTile extends StatelessWidget {
             ),
             child: Icon(icon, color: fg, size: 20),
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: p.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  sublabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: p.textTertiary,
-                  ),
-                ),
-              ],
+          const SizedBox(height: 8),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+              color: p.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            sublabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 11,
+              color: p.textTertiary,
             ),
           ),
         ],

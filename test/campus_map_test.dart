@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sgu_box/features/campus_guide/data/sgu_campus_guide_data.dart';
 import 'package:sgu_box/features/campus_map/data/cached_tile_provider.dart';
 import 'package:sgu_box/features/campus_map/data/sgu_campus_pois.dart';
+import 'package:sgu_box/features/shuttle/presentation/shuttle_page.dart';
 
 void main() {
   group('SguCampusPois 校园地图数据与筛选测试', () {
@@ -39,8 +40,15 @@ void main() {
       expect(name, endsWith('_16_53461_28109.tile'));
     });
 
-    test('宿舍报修小程序名正确指向 Dixiu', () {
+    test('宿舍报修小程序名正确指向 Dixiu，打印与小白车小程序名正确', () {
       expect(SguCampusGuideData.repairMiniProgramName, 'Dixiu');
+      expect(SguCampusPois.printMiniProgramName, '印点点云快印');
+      expect(ShuttleStop.miniProgramName, '青程出行');
+      expect(ShuttleStop.stops, isNotEmpty);
+      final printers = SguCampusPois.filter(
+        category: CampusPoiCategory.printing,
+      );
+      expect(printers, isNotEmpty);
     });
   });
 }

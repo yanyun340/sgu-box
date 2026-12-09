@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../../laundry/domain/laundry_machine.dart';
@@ -177,6 +178,28 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
     }
   }
 
+  Future<void> _openPrintMiniProgram() async {
+    await Clipboard.setData(
+      const ClipboardData(text: SguCampusPois.printMiniProgramName),
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('已复制「印点点云快印」，请在微信搜索小程序扫码打印'),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 3),
+        ),
+      );
+    await LaunchService.openAppByPackages(
+      context,
+      packages: const ['com.tencent.mm'],
+      appName: '微信',
+      fallbackScheme: 'weixin://',
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
@@ -195,7 +218,7 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
             mapController: _mapController,
             options: MapOptions(
               initialCenter: SguCampusPois.mainCampusCenter,
-              initialZoom: 16.0,
+              initialZoom: 15.5,
               minZoom: 13.0,
               maxZoom: 18.5,
               interactionOptions: const InteractionOptions(
@@ -511,6 +534,10 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                           onOpenLaundry: _selectedPoi!.laundryBuilding != null
                               ? () => _openDormLaundry(_selectedPoi!)
                               : null,
+                          onOpenPrint: _selectedPoi!.category ==
+                                  CampusPoiCategory.printing
+                              ? _openPrintMiniProgram
+                              : null,
                         ),
                 ),
               ),
@@ -750,6 +777,7 @@ class _PoiDetailCard extends StatelessWidget {
     required this.onOpenAmap,
     required this.onOpenBaidu,
     this.onOpenLaundry,
+    this.onOpenPrint,
   });
 
   final CampusPoi poi;
@@ -757,6 +785,7 @@ class _PoiDetailCard extends StatelessWidget {
   final VoidCallback onOpenAmap;
   final VoidCallback onOpenBaidu;
   final VoidCallback? onOpenLaundry;
+  final VoidCallback? onOpenPrint;
 
   @override
   Widget build(BuildContext context) {
@@ -865,6 +894,21 @@ class _PoiDetailCard extends StatelessWidget {
                     size: 16,
                   ),
                   label: const Text('洗衣机', style: TextStyle(fontSize: 12.5)),
+                ),
+              ],
+              if (onOpenPrint != null) ...[
+                const SizedBox(width: 8),
+                FilledButton.tonalIcon(
+                  onPressed: onOpenPrint,
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 10,
+                    ),
+                  ),
+                  icon: const Icon(Icons.print_outlined, size: 16),
+                  label: const Text('印点点', style: TextStyle(fontSize: 12.5)),
                 ),
               ],
             ],

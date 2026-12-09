@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import '../../../core/services/launch_service.dart';
 import '../../../core/services/update_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/theme_controller.dart';
@@ -14,6 +15,7 @@ import '../../../core/widgets/update_dialog.dart';
 import '../../../core/widgets/whats_new_dialog.dart';
 import '../../automation/data/class_automation_service.dart';
 import '../../backup/presentation/backup_sheet.dart';
+import '../../campus_map/data/sgu_campus_pois.dart';
 import '../../identity_code/data/pickup_collector_service.dart';
 import '../../identity_code/data/pickup_code_extractor.dart';
 import '../../timetable/presentation/timetable_controller.dart';
@@ -109,6 +111,28 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
     } finally {
       if (mounted) setState(() => _scanningSms = false);
     }
+  }
+
+  Future<void> _openYindiandianPrint() async {
+    await Clipboard.setData(
+      const ClipboardData(text: SguCampusPois.printMiniProgramName),
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('已复制「印点点云快印」，请在微信搜索小程序扫码打印'),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 3),
+        ),
+      );
+    await LaunchService.openAppByPackages(
+      context,
+      packages: const ['com.tencent.mm'],
+      appName: '微信',
+      fallbackScheme: 'weixin://',
+    );
   }
 
   Future<void> _handleCheckUpdate() async {
@@ -241,8 +265,21 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
                   iconBg: p.primarySoft,
                   iconFg: p.primary,
                   title: '韶院校园地图',
-                  subtitle: '120fps 高清矢量/卫星切换、地标搜索、步行导航与洗衣联动',
+                  subtitle: '120fps 高清矢量/卫星切换、47+ 精准地标、步行导航与洗衣联动',
                   onTap: () => context.push('/campus-map'),
+                ),
+                const Divider(height: 0.5, indent: 68),
+                _ToolListRow(
+                  icon: Icons.print_outlined,
+                  iconBg: isDark
+                      ? const Color(0xFF0E2F44)
+                      : const Color(0xFFE0F2FE),
+                  iconFg: isDark
+                      ? const Color(0xFF38BDF8)
+                      : const Color(0xFF0284C7),
+                  title: '宿舍楼下打印（印点点云快印）',
+                  subtitle: '复制小程序名并打开微信，宿舍楼下扫码自助出纸',
+                  onTap: _openYindiandianPrint,
                 ),
                 const Divider(height: 0.5, indent: 68),
                 _ToolListRow(
