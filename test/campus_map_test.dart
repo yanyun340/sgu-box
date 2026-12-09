@@ -1,5 +1,6 @@
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sgu_box/core/services/launch_service.dart';
 import 'package:sgu_box/features/campus_guide/data/sgu_campus_guide_data.dart';
 import 'package:sgu_box/features/campus_map/data/cached_tile_provider.dart';
 import 'package:sgu_box/features/campus_map/data/sgu_campus_pois.dart';
@@ -48,7 +49,64 @@ void main() {
       final printers = SguCampusPois.filter(
         category: CampusPoiCategory.printing,
       );
-      expect(printers, isNotEmpty);
+      expect(printers.length, 3);
+      expect(printers.any((p) => p.name.contains('海棠苑')), isTrue);
+      expect(printers.any((p) => p.name.contains('秋枫苑')), isTrue);
+      expect(printers.any((p) => p.name.contains('丁香苑')), isTrue);
+
+      final canteens = SguCampusPois.filter(
+        category: CampusPoiCategory.dining,
+      );
+      expect(canteens.length, 6);
+      expect(canteens.any((p) => p.name.contains('靖芯阁')), isFalse);
+      expect(canteens.any((p) => p.name.contains('品园')), isTrue);
+      expect(canteens.any((p) => p.name.contains('味园')), isTrue);
+      expect(canteens.any((p) => p.name.contains('雅园')), isTrue);
+      expect(canteens.any((p) => p.name.contains('陶园')), isTrue);
+      expect(canteens.any((p) => p.name.contains('清园')), isTrue);
+      expect(canteens.any((p) => p.name.contains('小南园')), isTrue);
+
+      // 官方四大片区与德/知/思系楼名互搜 + 缩放分层过滤
+      expect(SguCampusPois.filter(query: '思源区'), isNotEmpty);
+      expect(
+        SguCampusPois.filter(query: '立德楼').any((p) => p.id == 'tech_building'),
+        isTrue,
+      );
+      expect(
+        SguCampusPois.filter(query: '崇德楼').any((p) => p.id == 'admin_building'),
+        isTrue,
+      );
+      final overview = SguCampusPois.filter(currentZoom: 15.5);
+      final zoomedIn = SguCampusPois.filter(currentZoom: 16.6);
+      expect(overview.length, lessThan(zoomedIn.length));
+      expect(zoomedIn.length, SguCampusPois.all.length);
+    });
+
+    test('微信明文 URL Scheme 保留斜杠且拦截非法参数', () {
+      final uri = LaunchService.buildWeChatMiniProgramUri(
+        appId: 'wx1dd5a099f28e120d',
+        path: 'pages/index/index',
+      );
+      expect(
+        uri.toString(),
+        'weixin://dl/business/?appid=wx1dd5a099f28e120d&path=pages/index/index',
+      );
+      expect(uri.toString().contains('%2F'), isFalse);
+
+      expect(
+        LaunchService.buildWeChatMiniProgramUri(
+          appId: 'bad_id',
+          path: 'pages/index/index',
+        ),
+        isNull,
+      );
+      expect(
+        LaunchService.buildWeChatMiniProgramUri(
+          appId: 'wx1dd5a099f28e120d',
+          path: 'pages/index?evil=1',
+        ),
+        isNull,
+      );
     });
   });
 }

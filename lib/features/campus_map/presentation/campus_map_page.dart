@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../core/motion/app_page_transitions.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tactile_card.dart';
@@ -37,6 +38,7 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
   CampusPoiCategory? _selectedCategory;
   String _query = '';
   CampusPoi? _selectedPoi;
+  double _currentZoom = 15.5;
   AnimationController? _flyController;
 
   @override
@@ -179,24 +181,9 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
   }
 
   Future<void> _openPrintMiniProgram() async {
-    await Clipboard.setData(
-      const ClipboardData(text: SguCampusPois.printMiniProgramName),
-    );
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(
-          content: Text('已复制「印点点云快印」，请在微信搜索小程序扫码打印'),
-          behavior: SnackBarBehavior.floating,
-          duration: Duration(seconds: 3),
-        ),
-      );
-    await LaunchService.openAppByPackages(
+    await LaunchService.openWeChatScan(
       context,
-      packages: const ['com.tencent.mm'],
-      appName: '微信',
-      fallbackScheme: 'weixin://',
+      sceneHint: SguCampusPois.printMiniProgramName,
     );
   }
 
@@ -207,14 +194,21 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
     final visiblePois = SguCampusPois.filter(
       category: _selectedCategory,
       query: _query,
+      currentZoom: _currentZoom,
+      pinnedPoiId: _selectedPoi?.id,
+    );
+    final searchMatches = SguCampusPois.filter(
+      category: _selectedCategory,
+      query: _query,
     );
     final showSearchDropdown = _query.trim().isNotEmpty && _searchFocus.hasFocus;
 
     return Scaffold(
       body: Stack(
         children: [
-          // 1. 全屏 120fps 交互式校园地图底图
-          FlutterMap(
+          // 1. 全屏 120fps 交互式校园地图底图（地图区禁用全屏右滑返回，保留左边缘返回与返回键）
+          AppFullScreenBackExclusion(
+            child: FlutterMap(
             mapController: _mapController,
             options: MapOptions(
               initialCenter: SguCampusPois.mainCampusCenter,
@@ -224,6 +218,17 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
               interactionOptions: const InteractionOptions(
                 flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
               ),
+              onPositionChanged: (camera, _) {
+                final z = camera.zoom;
+                final wasDetailed =
+                    _currentZoom >= SguCampusPois.detailRevealZoom;
+                final isDetailed = z >= SguCampusPois.detailRevealZoom;
+                if (wasDetailed != isDetailed) {
+                  setState(() => _currentZoom = z);
+                } else {
+                  _currentZoom = z;
+                }
+              },
               onTap: (_, __) {
                 _searchFocus.unfocus();
                 if (_selectedPoi != null) {
@@ -276,6 +281,7 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
               ),
             ],
           ),
+          ),
 
           // 2. 顶部浮动毛玻璃搜索栏 + 分类筛选胶囊
           SafeArea(
@@ -307,7 +313,7 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                               color: p.textPrimary,
                             ),
                             decoration: InputDecoration(
-                              hintText: '搜索教学楼、图书馆、丁香苑…',
+                              hintText: '搜索立德楼、善德楼、味园、思源区…',
                               hintStyle: TextStyle(
                                 fontSize: 14,
                                 color: p.textTertiary,
@@ -374,7 +380,7 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                       child: _GlassBar(
                         isDark: isDark,
                         borderRadius: 16,
-                        child: visiblePois.isEmpty
+                        child: searchMatches.isEmpty
                             ? Padding(
                                 padding: const EdgeInsets.all(14),
                                 child: Text(
@@ -388,14 +394,14 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                             : ListView.separated(
                                 shrinkWrap: true,
                                 padding: const EdgeInsets.symmetric(vertical: 4),
-                                itemCount: visiblePois.length,
+                                itemCount: searchMatches.length,
                                 separatorBuilder: (_, __) => Divider(
                                   height: 1,
                                   indent: 44,
                                   color: p.border,
                                 ),
                                 itemBuilder: (ctx, i) {
-                                  final item = visiblePois[i];
+                                  final item = searchMatches[i];
                                   return ListTile(
                                     dense: true,
                                     leading: Icon(
@@ -403,13 +409,44 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                                       size: 18,
                                       color: item.category.color,
                                     ),
-                                    title: Text(
-                                      item.name,
-                                      style: TextStyle(
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: p.textPrimary,
-                                      ),
+                                    title: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            item.name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: p.textPrimary,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 1.5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: item.zone.color.withValues(
+                                              alpha: 0.12,
+                                            ),
+                                            borderRadius: BorderRadius.circular(
+                                              99,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            item.zone.label,
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: item.zone.color,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                     subtitle: Text(
                                       item.desc,
@@ -824,14 +861,37 @@ class _PoiDetailCard extends StatelessWidget {
                         color: p.textPrimary,
                       ),
                     ),
-                    const SizedBox(height: 1),
-                    Text(
-                      '${poi.campus.label} · ${poi.category.label}',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: poi.category.color,
-                      ),
+                    const SizedBox(height: 3),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: poi.zone.color.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                          child: Text(
+                            poi.zone.label,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: poi.zone.color,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          '${poi.campus.label} · ${poi.category.label}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: poi.category.color,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),

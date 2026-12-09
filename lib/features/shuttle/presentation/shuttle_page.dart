@@ -5,6 +5,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:go_router/go_router.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../core/motion/app_page_transitions.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tactile_card.dart';
@@ -27,38 +28,120 @@ class ShuttleStop {
 
   static const String miniProgramName = '青程出行';
 
-  /// 基于高德 z=17 实景底图校对的主干道与宿舍区常驻候车点
+  /// 青程出行「韶关1号线」官方全线 11 个精准站点（运营时间 07:05–22:55，票价 ¥1）
+  static const String officialLineInfo = '韶关1号线 · 07:05–22:55 · ¥1/次';
+
   static const List<ShuttleStop> stops = [
     ShuttleStop(
-      id: 'stop_yingdong',
-      name: '英东楼 / 西区路口',
-      desc: '大学路西段，辐射丁香苑、芙蓉苑、蔷薇苑与西区教学楼',
-      location: LatLng(24.7753, 113.6682),
+      id: 'stop_east_gate',
+      name: '东门商业楼',
+      desc: '韶关1号线起点，临近东门商业区与文杏苑',
+      location: LatLng(24.773182, 113.677567),
     ),
     ShuttleStop(
-      id: 'stop_library',
-      name: '道平广场 / 图书馆',
-      desc: '大学路中段，前往图书馆与中心教学楼群便捷下车点',
-      location: LatLng(24.7758, 113.6710),
+      id: 'stop_qingyuan',
+      name: '三饭堂清园站',
+      desc: '清园食堂（三饭堂）门前，辐射紫荆苑、碧桂苑',
+      location: LatLng(24.771751, 113.675982),
     ),
     ShuttleStop(
-      id: 'stop_south_admin',
-      name: '行政楼 / 南区教学楼',
-      desc: '大学路南侧，辐射南区 1/2 号教学楼、行政楼与紫竹苑片区',
-      location: LatLng(24.7746, 113.6744),
+      id: 'stop_south_market',
+      name: '南区超市',
+      desc: '南区生活商业点，辐射红棉苑、红枫苑、紫薇苑',
+      location: LatLng(24.771916, 113.675194),
     ),
     ShuttleStop(
-      id: 'stop_north_gym',
-      name: '体育馆 / 北区入口',
-      desc: '大学路北侧，辐射体育馆、体操馆、北区篮球场与香樟/碧桃苑',
-      location: LatLng(24.7755, 113.6762),
+      id: 'stop_south_1',
+      name: '善德楼南一教学楼',
+      desc: '南区 1 号教学楼（善德楼）与行政楼片区',
+      location: LatLng(24.773630, 113.675219),
+    ),
+    ShuttleStop(
+      id: 'stop_south_tunnel',
+      name: '南门隧道站',
+      desc: '大学路隧道口，往返南北校区枢纽站',
+      location: LatLng(24.774555, 113.674724),
+    ),
+    ShuttleStop(
+      id: 'stop_south_2',
+      name: '树德楼南二教学楼',
+      desc: '南区 2 号教学楼（树德楼）与音乐学院旁',
+      location: LatLng(24.774048, 113.673458),
     ),
     ShuttleStop(
       id: 'stop_tech',
-      name: '科技楼路口',
-      desc: '南区科技楼周边上课高峰常用停靠点',
-      location: LatLng(24.7716, 113.6704),
+      name: '科技楼立德楼站',
+      desc: '科技楼（立德楼）A/B/C 座上课高峰常用停靠点',
+      location: LatLng(24.772060, 113.670193),
     ),
+    ShuttleStop(
+      id: 'stop_library',
+      name: '图书馆明德楼站',
+      desc: '图书馆（明德楼）与道平广场中心枢纽',
+      location: LatLng(24.773927, 113.670593),
+    ),
+    ShuttleStop(
+      id: 'stop_west',
+      name: '西区站',
+      desc: '西区核心停靠点，辐射芙蓉苑、蔷薇苑、海棠苑、秋枫苑、丁香苑',
+      location: LatLng(24.772982, 113.667236),
+    ),
+    ShuttleStop(
+      id: 'stop_taoyuan',
+      name: '陶园站五饭堂',
+      desc: '陶园食堂（五饭堂）、行知楼与信息工程学院旁',
+      location: LatLng(24.773690, 113.664535),
+    ),
+    ShuttleStop(
+      id: 'stop_yinghua',
+      name: '樱花总站',
+      desc: '西侧终点站，辐射樱花苑、梧桐苑、金竹苑',
+      location: LatLng(24.774094, 113.662594),
+    ),
+  ];
+
+  /// 韶关1号线官方线路折线坐标（青程出行官方轨迹）
+  static const List<LatLng> routePoints = [
+    LatLng(24.774094, 113.662594),
+    LatLng(24.773690, 113.664535),
+    LatLng(24.776576, 113.665323),
+    LatLng(24.775816, 113.668926),
+    LatLng(24.775358, 113.668798),
+    LatLng(24.775173, 113.669012),
+    LatLng(24.774998, 113.669002),
+    LatLng(24.774813, 113.668894),
+    LatLng(24.774764, 113.668658),
+    LatLng(24.774277, 113.669581),
+    LatLng(24.773995, 113.670160),
+    LatLng(24.773927, 113.670593),
+    LatLng(24.773829, 113.671286),
+    LatLng(24.773927, 113.672058),
+    LatLng(24.774131, 113.673120),
+    LatLng(24.773937, 113.673925),
+    LatLng(24.774433, 113.674086),
+    LatLng(24.774647, 113.674279),
+    LatLng(24.774696, 113.674483),
+    LatLng(24.774555, 113.674724),
+    LatLng(24.774501, 113.674836),
+    LatLng(24.774268, 113.674912),
+    LatLng(24.773703, 113.674761),
+    LatLng(24.773630, 113.675219),
+    LatLng(24.773586, 113.675619),
+    LatLng(24.773182, 113.677567),
+    LatLng(24.771892, 113.677357),
+    LatLng(24.771619, 113.677271),
+    LatLng(24.771502, 113.677132),
+    LatLng(24.771751, 113.675982),
+    LatLng(24.771916, 113.675194),
+    LatLng(24.772476, 113.672680),
+    LatLng(24.772047, 113.671447),
+    LatLng(24.771979, 113.671050),
+    LatLng(24.772060, 113.670193),
+    LatLng(24.772252, 113.669537),
+    LatLng(24.772739, 113.668111),
+    LatLng(24.772982, 113.667236),
+    LatLng(24.773177, 113.666920),
+    LatLng(24.773690, 113.664535),
   ];
 }
 
@@ -131,24 +214,11 @@ class _ShuttlePageState extends State<ShuttlePage>
   }
 
   Future<void> _openQingchengWeChat() async {
-    await Clipboard.setData(
-      const ClipboardData(text: ShuttleStop.miniProgramName),
-    );
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(
-          content: Text('已复制「青程出行」，请在微信搜索小程序查看小白车实时定位'),
-          behavior: SnackBarBehavior.floating,
-          duration: Duration(seconds: 3),
-        ),
-      );
-    await LaunchService.openAppByPackages(
+    await LaunchService.openWeChatMiniProgram(
       context,
-      packages: const ['com.tencent.mm'],
-      appName: '微信',
-      fallbackScheme: 'weixin://',
+      appId: 'wx20fbc1d04559f6f6',
+      miniProgramName: ShuttleStop.miniProgramName,
+      path: 'pages/index/index',
     );
   }
 
@@ -189,8 +259,9 @@ class _ShuttlePageState extends State<ShuttlePage>
     return Scaffold(
       body: Stack(
         children: [
-          // 1. 校园小白车候车站点地图（预留实时车位图层接入点）
-          FlutterMap(
+          // 1. 校园小白车候车站点地图（隔离全屏右滑返回，避免拖拽地图误触返回）
+          AppFullScreenBackExclusion(
+            child: FlutterMap(
             mapController: _mapController,
             options: const MapOptions(
               initialCenter: LatLng(24.7745, 113.6725),
@@ -209,6 +280,17 @@ class _ShuttlePageState extends State<ShuttlePage>
                 tileProvider: _tileProvider,
                 keepBuffer: 4,
                 panBuffer: 2,
+              ),
+              PolylineLayer(
+                polylines: [
+                  Polyline(
+                    points: ShuttleStop.routePoints,
+                    color: shuttleColor.withValues(alpha: 0.82),
+                    strokeWidth: 4.5,
+                    borderColor: Colors.white.withValues(alpha: 0.9),
+                    borderStrokeWidth: 1.5,
+                  ),
+                ],
               ),
               MarkerLayer(
                 markers: ShuttleStop.stops.map((stop) {
@@ -300,6 +382,7 @@ class _ShuttlePageState extends State<ShuttlePage>
               ),
             ],
           ),
+          ),
 
           // 2. 顶部毛玻璃标题栏
           SafeArea(
@@ -344,7 +427,7 @@ class _ShuttlePageState extends State<ShuttlePage>
                                 ),
                               ),
                               Text(
-                                '青程出行实时看车 · 支付宝碰一碰秒付',
+                                ShuttleStop.officialLineInfo,
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   color: p.textSecondary,

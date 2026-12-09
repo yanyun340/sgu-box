@@ -114,24 +114,9 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
   }
 
   Future<void> _openYindiandianPrint() async {
-    await Clipboard.setData(
-      const ClipboardData(text: SguCampusPois.printMiniProgramName),
-    );
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(
-          content: Text('已复制「印点点云快印」，请在微信搜索小程序扫码打印'),
-          behavior: SnackBarBehavior.floating,
-          duration: Duration(seconds: 3),
-        ),
-      );
-    await LaunchService.openAppByPackages(
+    await LaunchService.openWeChatScan(
       context,
-      packages: const ['com.tencent.mm'],
-      appName: '微信',
-      fallbackScheme: 'weixin://',
+      sceneHint: SguCampusPois.printMiniProgramName,
     );
   }
 

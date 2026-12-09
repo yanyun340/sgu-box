@@ -49,6 +49,48 @@ class LaunchService {
     }
   }
 
+  /// 构造微信明文 URL Scheme；若 appId 或 path 不合法返回 null。
+  /// 注意：微信明文 Scheme 要求 path 中的 `/` 保持原样（不可百分号编码为 `%2F`），
+  /// 否则微信会落入 MMWebViewUI 报错页。
+  @visibleForTesting
+  static Uri? buildWeChatMiniProgramUri({
+    required String appId,
+    String path = 'pages/index/index',
+  }) {
+    final safeAppId = appId.trim();
+    final safePath = path.trim().replaceAll(RegExp(r'^/+'), '');
+    final validAppId = RegExp(r'^wx[a-zA-Z0-9]{10,32}$').hasMatch(safeAppId);
+    final validPath = RegExp(r'^[a-zA-Z0-9_/\-]+$').hasMatch(safePath);
+    if (!validAppId || !validPath) return null;
+    return Uri.parse(
+      'weixin://dl/business/?appid=$safeAppId&path=$safePath',
+    );
+  }
+
+  /// 通过微信明文 URL Scheme 直接跳转指定微信小程序；失败时降级为复制名称 + 打开微信
+  static Future<void> openWeChatMiniProgram(
+    BuildContext context, {
+    required String appId,
+    required String miniProgramName,
+    String path = 'pages/index/index',
+  }) async {
+    final uri = buildWeChatMiniProgramUri(appId: appId, path: path);
+    if (uri != null && await _tryLaunch(uri)) {
+      return;
+    }
+
+    await Clipboard.setData(ClipboardData(text: miniProgramName));
+    if (context.mounted) {
+      _showHint(context, '未能直接跳转，已复制「$miniProgramName」，请在微信搜索进入');
+      await openAppByPackages(
+        context,
+        packages: const ['com.tencent.mm'],
+        appName: '微信',
+        fallbackScheme: 'weixin://',
+      );
+    }
+  }
+
   /// 通用按 Android 包名 + URL Scheme 唤起外部 App
   static Future<void> openAppByPackages(
     BuildContext context, {

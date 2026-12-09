@@ -57,23 +57,11 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
   }
 
   Future<void> _openRepairWeChat() async {
-    await Clipboard.setData(
-      const ClipboardData(text: SguCampusGuideData.repairMiniProgramName),
-    );
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(
-          content: Text('已复制小程序名「Dixiu」，请在微信顶部搜索进入在线报修'),
-          duration: Duration(seconds: 3),
-        ),
-      );
-    await LaunchService.openAppByPackages(
+    await LaunchService.openWeChatMiniProgram(
       context,
-      packages: const ['com.tencent.mm'],
-      appName: '微信',
-      fallbackScheme: 'weixin://',
+      appId: 'wx1dd5a099f28e120d',
+      miniProgramName: SguCampusGuideData.repairMiniProgramName,
+      path: 'pages/index/index',
     );
   }
 
@@ -304,7 +292,7 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
                       ),
                       icon: const Icon(Icons.wechat_rounded, size: 18),
                       label: const Text(
-                        '复制 Dixiu 去微信报修',
+                        '直达 Dixiu 报修小程序',
                         style: TextStyle(fontSize: 13),
                       ),
                     ),

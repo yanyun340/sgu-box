@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import '../motion/app_page_transitions.dart';
 
 /// 韶院盒子设计系统静态基础色与课程色板（对齐 Apple iOS HIG 语义色系）
 class AppColors {
@@ -241,11 +242,11 @@ class AppTheme {
       ),
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
-          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.windows: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.linux: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.iOS: AppParallaxPageTransitionsBuilder(),
+          TargetPlatform.macOS: AppParallaxPageTransitionsBuilder(),
+          TargetPlatform.android: AppParallaxPageTransitionsBuilder(),
+          TargetPlatform.windows: AppParallaxPageTransitionsBuilder(),
+          TargetPlatform.linux: AppParallaxPageTransitionsBuilder(),
         },
       ),
       extensions: [p],
