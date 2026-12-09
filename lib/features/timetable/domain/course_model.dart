@@ -159,6 +159,26 @@ class SectionTime {
 class SemesterCalendar {
   SemesterCalendar._();
 
+  /// 返回指定年月的第一个周一
+  static DateTime firstMondayOfMonth(int year, int month) {
+    final first = DateTime(year, month, 1);
+    final offset = (DateTime.monday - first.weekday + 7) % 7;
+    return first.add(Duration(days: offset));
+  }
+
+  /// 韶关学院默认学期第一周周一：
+  /// - 秋季学期（8月–次年1月）：9 月第 1 个周一（如 2026-09-07，2026-12-09 对应第 14 周）
+  /// - 春季学期（2月–7月）：3 月第 1 个周一
+  static DateTime defaultSemesterStart(DateTime reference) {
+    if (reference.month >= 8) {
+      return firstMondayOfMonth(reference.year, 9);
+    }
+    if (reference.month == 1) {
+      return firstMondayOfMonth(reference.year - 1, 9);
+    }
+    return firstMondayOfMonth(reference.year, 3);
+  }
+
   /// 根据开学第一天日期直接按 7 天一周期计算所属教学周（最小为 1，最大 25）
   /// 不再强行对齐到周一，避免周日开学时将前一个自然周计为第 1 周导致全局偏大 1 周。
   static int computeWeekNumber(DateTime semesterStart, DateTime targetDate) {

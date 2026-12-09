@@ -1,0 +1,219 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/theme/theme_controller.dart';
+import '../../../core/widgets/app_bottom_sheet.dart';
+import '../../chaoxing/data/chaoxing_repository.dart';
+import '../../identity_code/data/pickup_code_extractor.dart';
+import '../../laundry/presentation/laundry_controller.dart';
+import '../../timetable/presentation/timetable_controller.dart';
+import '../data/backup_service.dart';
+
+/// 本地配置一键导出 / 换机恢复底部弹层
+Future<void> showBackupRestoreSheet(BuildContext context, WidgetRef _) {
+  return showAppModalBottomSheet<void>(
+    context: context,
+    builder: (ctx) => const _BackupRestoreContent(),
+  );
+}
+
+class _BackupRestoreContent extends ConsumerStatefulWidget {
+  const _BackupRestoreContent();
+
+  @override
+  ConsumerState<_BackupRestoreContent> createState() =>
+      _BackupRestoreContentState();
+}
+
+class _BackupRestoreContentState extends ConsumerState<_BackupRestoreContent> {
+  final _pasteCtrl = TextEditingController();
+  bool _busy = false;
+  String? _statusMsg;
+  bool _isError = false;
+
+  @override
+  void dispose() {
+    _pasteCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _exportAndCopy() async {
+    setState(() {
+      _busy = true;
+      _statusMsg = null;
+      _isError = false;
+    });
+    try {
+      final result = await BackupService.exportToJson();
+      await Clipboard.setData(ClipboardData(text: result.jsonString));
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _statusMsg =
+            '已复制离线备份到剪贴板（含 ${result.courseCount} 门课程、${result.taskCount} 条待办及常用配置），可直接发到文件传输助手保存。';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _isError = true;
+        _statusMsg = '导出失败：$e';
+      });
+    }
+  }
+
+  Future<void> _pasteFromClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
+    final text = data?.text?.trim() ?? '';
+    if (text.isEmpty) {
+      setState(() {
+        _isError = true;
+        _statusMsg = '剪贴板为空，请先复制备份 JSON 内容';
+      });
+      return;
+    }
+    _pasteCtrl.text = text;
+    await _restoreFromText(text);
+  }
+
+  Future<void> _restoreFromText(String raw) async {
+    setState(() {
+      _busy = true;
+      _statusMsg = null;
+      _isError = false;
+    });
+    try {
+      final result = await BackupService.importFromJson(raw);
+      if (!mounted) return;
+      // 刷新相关 Riverpod 状态，让新数据立即生效
+      ref.invalidate(timetableProvider);
+      ref.invalidate(chaoxingDashboardProvider);
+      ref.invalidate(pickupRecordsProvider);
+      ref.invalidate(laundryProvider);
+      ref.invalidate(themeModeProvider);
+      setState(() {
+        _busy = false;
+        _isError = false;
+        _statusMsg =
+            '恢复成功！已还原 ${result.courseCount} 门课程、${result.taskCount} 条待办与 ${result.restoredKeys} 项本地配置。';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _isError = true;
+        _statusMsg = e.toString().replaceFirst('FormatException: ', '');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        4,
+        20,
+        MediaQuery.of(context).viewInsets.bottom + 20,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '本地配置备份与换机恢复',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+              color: p.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '纯离线 JSON 备份课表、学期日期、学习通待办、洗衣常用楼层与主题设置；严格不含教务/学习通 Cookie 或任何私密凭证。',
+            style: TextStyle(fontSize: 12.5, height: 1.45, color: p.textSecondary),
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _busy ? null : _exportAndCopy,
+              icon: const Icon(Icons.copy_all_rounded, size: 18),
+              label: const Text('一键导出并复制 JSON 备份'),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            '换机恢复',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+              color: p.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _pasteCtrl,
+            maxLines: 3,
+            style: const TextStyle(fontSize: 12),
+            decoration: InputDecoration(
+              hintText: '粘贴此前导出的 JSON 备份文本…',
+              filled: true,
+              fillColor: p.surfaceMuted.withValues(alpha: 0.55),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide.none,
+              ),
+              contentPadding: const EdgeInsets.all(12),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _busy ? null : _pasteFromClipboard,
+                  icon: const Icon(Icons.content_paste_go_rounded, size: 17),
+                  label: const Text('从剪贴板恢复'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton.tonal(
+                  onPressed: _busy
+                      ? null
+                      : () => _restoreFromText(_pasteCtrl.text),
+                  child: const Text('恢复上方内容'),
+                ),
+              ),
+            ],
+          ),
+          if (_statusMsg != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: _isError
+                    ? AppColors.danger.withValues(alpha: 0.1)
+                    : p.primarySoft,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                _statusMsg!,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: _isError ? AppColors.danger : p.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}

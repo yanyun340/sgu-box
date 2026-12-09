@@ -18,6 +18,7 @@ import '../../../core/widgets/telegram_floating_nav_bar.dart';
 import '../domain/code_entry.dart';
 import '../domain/dynamic_code_provider.dart';
 import 'identity_code_controller.dart';
+import 'pickup_codes_card.dart';
 
 class IdentityCodePage extends ConsumerStatefulWidget {
   const IdentityCodePage({super.key});
@@ -693,6 +694,8 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
           rawEntry: rawEntry,
           effective: effective,
         ),
+        const SizedBox(height: 16),
+        const PickupCodesCard(),
       ],
     );
   }

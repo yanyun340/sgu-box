@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
-import '../../../core/services/launch_service.dart';
 import '../../../core/services/update_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/theme_controller.dart';
@@ -13,6 +12,10 @@ import '../../../core/widgets/tactile_card.dart';
 import '../../../core/widgets/telegram_floating_nav_bar.dart';
 import '../../../core/widgets/update_dialog.dart';
 import '../../../core/widgets/whats_new_dialog.dart';
+import '../../automation/data/class_automation_service.dart';
+import '../../backup/presentation/backup_sheet.dart';
+import '../../identity_code/data/pickup_collector_service.dart';
+import '../../identity_code/data/pickup_code_extractor.dart';
 import '../../timetable/presentation/timetable_controller.dart';
 
 class ToolboxPage extends ConsumerStatefulWidget {
@@ -22,8 +25,11 @@ class ToolboxPage extends ConsumerStatefulWidget {
   ConsumerState<ToolboxPage> createState() => _ToolboxPageState();
 }
 
-class _ToolboxPageState extends ConsumerState<ToolboxPage> {
+class _ToolboxPageState extends ConsumerState<ToolboxPage>
+    with WidgetsBindingObserver {
   bool _checkingUpdate = false;
+  bool _notifEnabled = false;
+  bool _scanningSms = false;
 
   static const _themeModes = [
     ThemeMode.system,
@@ -32,6 +38,78 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage> {
   ];
 
   static const _themeLabels = ['跟随系统', '浅色', '深色'];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refreshCollectorStatus();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshCollectorStatus();
+      ref.read(classAutomationProvider.notifier).refreshPermissions();
+    }
+  }
+
+  Future<void> _refreshCollectorStatus() async {
+    final enabled =
+        await PickupCollectorService.isNotificationListenerEnabled();
+    if (!mounted) return;
+    setState(() => _notifEnabled = enabled);
+    if (enabled) {
+      await ref.read(pickupRecordsProvider.notifier).syncFromNotifications();
+    }
+  }
+
+  Future<void> _handleScanSms() async {
+    if (_scanningSms) return;
+    setState(() => _scanningSms = true);
+    try {
+      var granted = await PickupCollectorService.hasSmsPermission();
+      if (!granted) {
+        granted = await PickupCollectorService.requestSmsPermission();
+      }
+      if (!mounted) return;
+      if (!granted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('未获得短信读取权限，可在系统设置中开启或改用通知栏监听'),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        return;
+      }
+      final added = await ref
+          .read(pickupRecordsProvider.notifier)
+          .syncFromRecentSms(days: 7);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              added > 0
+                  ? '已从近 7 天短信识别并新增 $added 条取件码（可在「身份码」页查看）'
+                  : '近 7 天短信中未发现新的未记录取件码',
+            ),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+    } finally {
+      if (mounted) setState(() => _scanningSms = false);
+    }
+  }
 
   Future<void> _handleCheckUpdate() async {
     if (_checkingUpdate) return;
@@ -67,6 +145,7 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage> {
     final p = context.palette;
     final isDark = context.isDark;
     final timetable = ref.watch(timetableProvider);
+    final automation = ref.watch(classAutomationProvider);
     final themeMode = ref.watch(themeModeProvider);
     final selectedThemeIdx = _themeModes.indexOf(themeMode).clamp(0, 2);
     final startStr = DateFormat('yyyy-MM-dd').format(timetable.semesterStart);
@@ -83,98 +162,171 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage> {
           TelegramFloatingNavBar.totalBottomInset(context, extra: 28),
         ),
         children: [
-          const _SectionHeader(title: '宿舍扫码直达'),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: _ToolGridCard(
-                  icon: Icons.shower_outlined,
-                  title: '塔内生活',
-                  subtitle: '洗澡扫码',
-                  bg: isDark ? const Color(0xFF123434) : AppColors.accentSoft,
-                  fg: isDark ? const Color(0xFF5EEAD4) : AppColors.accent,
-                  onTap: () => LaunchService.openWeChatScan(
-                    context,
-                    sceneHint: '塔内生活',
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _ToolGridCard(
-                  icon: Icons.local_laundry_service_outlined,
-                  title: 'C+服务端',
-                  subtitle: '洗衣机扫码',
-                  bg: isDark ? const Color(0xFF2B204A) : AppColors.purpleSoft,
-                  fg: isDark ? const Color(0xFFC4B5FD) : AppColors.purple,
-                  onTap: () => LaunchService.openWeChatScan(
-                    context,
-                    sceneHint: 'C+服务端',
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-
-          const _SectionHeader(title: '快递与学习服务'),
+          const _SectionHeader(title: '课堂智能助手'),
           const SizedBox(height: 8),
           TactileCard(
             padding: const EdgeInsets.symmetric(vertical: 4),
             child: Column(
               children: [
                 _ToolListRow(
-                  icon: Icons.menu_book_rounded,
+                  icon: Icons.do_not_disturb_on_outlined,
+                  iconBg: isDark
+                      ? const Color(0xFF2B204A)
+                      : AppColors.purpleSoft,
+                  iconFg: isDark ? const Color(0xFFC4B5FD) : AppColors.purple,
+                  title: '上课自动静音 / 下课恢复',
+                  subtitle: automation.autoMuteEnabled
+                      ? '已开启 · 按课表时段自动切勿扰（近 7 天 ${automation.scheduledCount} 节课）'
+                      : '上课自动切系统勿扰，下课自动恢复原铃声',
+                  trailing: Switch.adaptive(
+                    value: automation.autoMuteEnabled,
+                    onChanged: (v) async {
+                      final ok = await ref
+                          .read(classAutomationProvider.notifier)
+                          .setAutoMute(v);
+                      if (!ok && v && context.mounted) {
+                        ScaffoldMessenger.of(context)
+                          ..hideCurrentSnackBar()
+                          ..showSnackBar(
+                            const SnackBar(
+                              content: Text('请先在系统设置中授予「勿扰权限」，返回后再次开启'),
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                      }
+                    },
+                  ),
+                ),
+                const Divider(height: 0.5, indent: 68),
+                _ToolListRow(
+                  icon: Icons.notifications_paused_outlined,
+                  iconBg: p.primarySoft,
+                  iconFg: p.primary,
+                  title: '锁屏「下节课常驻通知」',
+                  subtitle: automation.nextClassNotifyEnabled
+                      ? '已开启 · 锁屏与状态栏安静展示下节课教室与倒计时'
+                      : '锁屏一眼看下节课教室、节次与时间，课毕自动收起',
+                  trailing: Switch.adaptive(
+                    value: automation.nextClassNotifyEnabled,
+                    onChanged: (v) async {
+                      final ok = await ref
+                          .read(classAutomationProvider.notifier)
+                          .setNextClassNotify(v);
+                      if (!ok && v && context.mounted) {
+                        ScaffoldMessenger.of(context)
+                          ..hideCurrentSnackBar()
+                          ..showSnackBar(
+                            const SnackBar(
+                              content: Text('请授予通知权限以在锁屏展示下节课提醒'),
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                      }
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          const _SectionHeader(title: '校园速查与换机备份'),
+          const SizedBox(height: 8),
+          TactileCard(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Column(
+              children: [
+                _ToolListRow(
+                  icon: Icons.menu_book_outlined,
+                  iconBg: isDark
+                      ? const Color(0xFF123434)
+                      : AppColors.accentSoft,
+                  iconFg: isDark ? const Color(0xFF5EEAD4) : AppColors.accent,
+                  title: '韶院离线速查卡片',
+                  subtitle: '宿舍一键报修、教务/后勤电话、官方作息表与楼宇分布',
+                  onTap: () => context.push('/campus-guide'),
+                ),
+                const Divider(height: 0.5, indent: 68),
+                _ToolListRow(
+                  icon: Icons.backup_outlined,
+                  iconBg: p.primarySoft,
+                  iconFg: p.primary,
+                  title: '本地配置导出 / 换机恢复',
+                  subtitle: '纯离线 JSON 备份课表、待办与洗衣楼层（不含账号凭证）',
+                  onTap: () => showBackupRestoreSheet(context, ref),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          const _SectionHeader(title: '智能取件码采集（淘宝 / 拼多多 / 抖音 / 京东）'),
+          const SizedBox(height: 8),
+          TactileCard(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Column(
+              children: [
+                _ToolListRow(
+                  icon: Icons.notifications_active_outlined,
+                  iconBg: _notifEnabled
+                      ? (isDark ? const Color(0xFF123434) : AppColors.accentSoft)
+                      : p.primarySoft,
+                  iconFg: _notifEnabled
+                      ? (isDark ? const Color(0xFF5EEAD4) : AppColors.accent)
+                      : p.primary,
+                  title: '通知栏自动捕获取件码',
+                  subtitle: _notifEnabled
+                      ? '已开启 · 纯离线监听四平台与驿站取件推送'
+                      : '点击前往系统开启「通知使用权」，自动收集新取件码',
+                  trailing: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: _notifEnabled
+                          ? (isDark
+                              ? const Color(0xFF123434)
+                              : AppColors.accentSoft)
+                          : p.surfaceMuted,
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                    child: Text(
+                      _notifEnabled ? '已开启' : '去开启',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: _notifEnabled
+                            ? (isDark
+                                ? const Color(0xFF5EEAD4)
+                                : AppColors.accent)
+                            : p.textSecondary,
+                      ),
+                    ),
+                  ),
+                  onTap: () =>
+                      PickupCollectorService.openNotificationListenerSettings(),
+                ),
+                const Divider(height: 0.5, indent: 68),
+                _ToolListRow(
+                  icon: Icons.sms_outlined,
                   iconBg: isDark
                       ? const Color(0xFF3C2B16)
                       : const Color(0xFFFFF4E5),
                   iconFg: isDark ? const Color(0xFFFCD34D) : AppColors.warning,
-                  title: '学习通（内置免重登）',
-                  subtitle: '课程、作业与通知集中查看',
-                  onTap: () => context.push('/chaoxing'),
-                ),
-                const Divider(height: 0.5, indent: 68),
-                _ToolListRow(
-                  icon: Icons.cloud_download_outlined,
-                  iconBg: p.primarySoft,
-                  iconFg: p.primary,
-                  title: '多渠道课表导入中心',
-                  subtitle: '教务、ICS、WakeUp、OCR 与学习通',
-                  onTap: () => context.push('/import-hub'),
-                ),
-                const Divider(height: 0.5, indent: 68),
-                _ToolListRow(
-                  icon: Icons.inventory_2_outlined,
-                  iconBg: isDark
-                      ? const Color(0xFF3A2212)
-                      : const Color(0xFFFFF1E6),
-                  iconFg: const Color(0xFFFB923C),
-                  title: '淘宝菜鸟驿站',
-                  subtitle: '一键拉起淘宝 / 菜鸟客户端',
-                  onTap: () => LaunchService.openTaobao(context),
-                ),
-                const Divider(height: 0.5, indent: 68),
-                _ToolListRow(
-                  icon: Icons.shopping_bag_outlined,
-                  iconBg: isDark
-                      ? const Color(0xFF3D1D2E)
-                      : const Color(0xFFFFEBF0),
-                  iconFg: const Color(0xFFF43F5E),
-                  title: '拼多多快递',
-                  subtitle: '一键拉起拼多多客户端',
-                  onTap: () => LaunchService.openPinduoduo(context),
-                ),
-                const Divider(height: 0.5, indent: 68),
-                _ToolListRow(
-                  icon: Icons.local_shipping_outlined,
-                  iconBg: isDark
-                      ? const Color(0xFF102A43)
-                      : const Color(0xFFE0F2FE),
-                  iconFg: const Color(0xFF0EA5E9),
-                  title: '兔喜生活驿站',
-                  subtitle: '一键直达支付宝兔喜签收码',
-                  onTap: () => LaunchService.openTuxiAlipay(context),
+                  title: '扫描近 7 天快递短信（可选）',
+                  subtitle: _scanningSms
+                      ? '正在离线扫描短信提取取件码…'
+                      : '仅本机解析历史取件码，不上传任何短信内容',
+                  onTap: _scanningSms ? null : _handleScanSms,
+                  trailing: _scanningSms
+                      ? SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: p.primary,
+                          ),
+                        )
+                      : null,
                 ),
               ],
             ),
@@ -311,64 +463,6 @@ class _SectionHeader extends StatelessWidget {
           fontWeight: FontWeight.w600,
           color: context.palette.textSecondary,
         ),
-      ),
-    );
-  }
-}
-
-class _ToolGridCard extends StatelessWidget {
-  const _ToolGridCard({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.bg,
-    required this.fg,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final Color bg;
-  final Color fg;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    return TactileCard(
-      onTap: onTap,
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(icon, color: fg, size: 22),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 15.5,
-              fontWeight: FontWeight.w700,
-              color: p.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            subtitle,
-            style: TextStyle(
-              fontSize: 12.5,
-              color: p.textSecondary,
-            ),
-          ),
-        ],
       ),
     );
   }

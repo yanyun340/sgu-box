@@ -33,6 +33,19 @@ void main() {
         12,
       );
     });
+
+    test('defaultSemesterStart aligns 2026-12-09 to SGU week 14', () {
+      final start = SemesterCalendar.defaultSemesterStart(DateTime(2026, 12, 9));
+      expect(start, DateTime(2026, 9, 7));
+      expect(
+        SemesterCalendar.computeWeekNumber(start, DateTime(2026, 12, 9)),
+        14,
+      );
+      expect(
+        SemesterCalendar.defaultSemesterStart(DateTime(2027, 1, 11)),
+        DateTime(2026, 9, 7),
+      );
+    });
   });
 
   group('Course model', () {

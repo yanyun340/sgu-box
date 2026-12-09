@@ -57,6 +57,12 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
           },
           onHttpError: (error) {
             final status = error.response?.statusCode ?? 0;
+            final reqPath = error.request?.uri.path.toLowerCase() ?? '';
+            const staticExts = [
+              '.ico', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp',
+              '.css', '.js', '.woff', '.woff2', '.ttf', '.eot', '.map',
+            ];
+            if (staticExts.any(reqPath.endsWith)) return;
             if (status == 404 || status >= 500) {
               if (!mounted) return;
               setState(() {
@@ -165,9 +171,9 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                 if (!cs.backgroundImage || cs.backgroundImage === 'none') continue;
                 var w = parseFloat(cs.width) || 0;
                 var h = parseFloat(cs.height) || 0;
-                if (w >= 26 && w <= 48 && h >= 26 && h <= 48) {
-                  el.style.width = '22px';
-                  el.style.height = '22px';
+                if (w >= 28 && w <= 48 && h >= 28 && h <= 48) {
+                  el.style.width = '24px';
+                  el.style.height = '24px';
                   el.style.overflow = 'hidden';
                   el.style.backgroundRepeat = 'no-repeat';
                   el.style.verticalAlign = 'middle';

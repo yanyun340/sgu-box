@@ -27,7 +27,6 @@ class ChaoxingDashboardCard extends ConsumerWidget {
     final isDark = context.isDark;
     final dashboard = ref.watch(chaoxingDashboardProvider);
     final pending = dashboard.pendingTasks;
-    final visibleTasks = pending.take(maxVisibleTasks).toList();
     final latestNotice = dashboard.latestNotice;
     final hasSession = dashboard.hasActiveSession;
 
@@ -180,8 +179,8 @@ class ChaoxingDashboardCard extends ConsumerWidget {
           ),
           const SizedBox(height: 12),
 
-          // 待办 DDL 列表
-          if (visibleTasks.isEmpty)
+          // 待办 DDL 列表（超过 maxVisibleTasks 条时卡片内可上下滑动浏览全部）
+          if (pending.isEmpty)
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
@@ -209,35 +208,46 @@ class ChaoxingDashboardCard extends ConsumerWidget {
                 ],
               ),
             )
-          else
+          else if (pending.length <= maxVisibleTasks)
             Column(
               children: [
-                for (var i = 0; i < visibleTasks.length; i++) ...[
+                for (var i = 0; i < pending.length; i++) ...[
                   if (i > 0) const SizedBox(height: 8),
                   _TaskRow(
-                    task: visibleTasks[i],
+                    task: pending[i],
                     onToggle: () {
                       HapticFeedback.selectionClick();
                       ref
                           .read(chaoxingDashboardProvider.notifier)
-                          .toggleTaskCompleted(visibleTasks[i].id);
+                          .toggleTaskCompleted(pending[i].id);
                     },
                   ),
                 ],
-                if (pending.length > visibleTasks.length)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        '还有 ${pending.length - visibleTasks.length} 项待办，点击进入学习通',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: p.textTertiary,
-                        ),
-                      ),
+              ],
+            )
+          else
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _ScrollableTaskList(
+                  tasks: pending,
+                  onToggleTask: (taskId) {
+                    HapticFeedback.selectionClick();
+                    ref
+                        .read(chaoxingDashboardProvider.notifier)
+                        .toggleTaskCompleted(taskId);
+                  },
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    '共 ${pending.length} 项待办，上下滑动查看全部',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: p.textTertiary,
                     ),
                   ),
+                ),
               ],
             ),
 
@@ -291,6 +301,63 @@ class ChaoxingDashboardCard extends ConsumerWidget {
     await showAppModalBottomSheet<void>(
       context: context,
       builder: (ctx) => _QuickAddChaoxingSheet(ref: ref),
+    );
+  }
+}
+
+class _ScrollableTaskList extends StatefulWidget {
+  const _ScrollableTaskList({
+    required this.tasks,
+    required this.onToggleTask,
+  });
+
+  final List<ChaoxingTask> tasks;
+  final ValueChanged<String> onToggleTask;
+
+  @override
+  State<_ScrollableTaskList> createState() => _ScrollableTaskListState();
+}
+
+class _ScrollableTaskListState extends State<_ScrollableTaskList> {
+  late final ScrollController _scrollController;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController = ScrollController();
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 228,
+      child: Scrollbar(
+        controller: _scrollController,
+        thumbVisibility: true,
+        thickness: 3,
+        radius: const Radius.circular(3),
+        child: ListView.separated(
+          controller: _scrollController,
+          primary: false,
+          padding: const EdgeInsets.only(right: 6),
+          physics: const ClampingScrollPhysics(),
+          itemCount: widget.tasks.length,
+          separatorBuilder: (_, __) => const SizedBox(height: 8),
+          itemBuilder: (context, index) {
+            final task = widget.tasks[index];
+            return _TaskRow(
+              task: task,
+              onToggle: () => widget.onToggleTask(task.id),
+            );
+          },
+        ),
+      ),
     );
   }
 }

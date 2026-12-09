@@ -310,10 +310,13 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
       })();
     ''';
 
+  String _activeMainUrl = '';
+
   @override
   void initState() {
     super.initState();
     final initialUrl = ref.read(timetableProvider).jwUrl;
+    _activeMainUrl = initialUrl;
     _urlController = TextEditingController(text: initialUrl);
     _webController = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
@@ -321,6 +324,9 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
         NavigationDelegate(
           onPageStarted: (url) {
             if (!mounted) return;
+            if (url.startsWith('http')) {
+              _activeMainUrl = url;
+            }
             _startTimeoutWatch();
             setState(() {
               _isLoading = true;
@@ -367,6 +373,27 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
           onHttpError: (error) {
             final status = error.response?.statusCode;
             if (status == null || status < 400) return;
+            final reqUri = error.request?.uri;
+            final curUri = Uri.tryParse(
+              _activeMainUrl.isNotEmpty
+                  ? _activeMainUrl
+                  : _urlController.text.trim(),
+            );
+            if (reqUri != null) {
+              final pathLower = reqUri.path.toLowerCase();
+              const staticExts = [
+                '.ico', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp',
+                '.css', '.js', '.woff', '.woff2', '.ttf', '.eot', '.map',
+              ];
+              if (staticExts.any(pathLower.endsWith)) return;
+              // 仅忽略跨第三方域名的子资源报错；同主域的站内跳转错误正常提示
+              if (curUri != null &&
+                  reqUri.host.isNotEmpty &&
+                  curUri.host.isNotEmpty &&
+                  reqUri.host != curUri.host) {
+                return;
+              }
+            }
             _timeoutTimer?.cancel();
             if (!mounted) return;
             setState(() {

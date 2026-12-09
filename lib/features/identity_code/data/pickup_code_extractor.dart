@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'pickup_collector_service.dart';
 
 /// 快递取件码记录模型
 class PickupRecord {
@@ -97,26 +98,40 @@ class PickupCodeExtractor {
   static const _stationPatterns = <(String, String)>[
     ('菜鸟驿站', '菜鸟驿站'),
     ('菜鸟', '菜鸟驿站'),
+    ('淘宝', '淘宝快递'),
+    ('天猫', '淘宝快递'),
     ('多多买菜', '多多买菜'),
     ('拼多多驿站', '拼多多驿站'),
     ('拼多多', '拼多多驿站'),
+    ('抖音电商', '抖音快递'),
+    ('抖音', '抖音快递'),
+    ('京东快递', '京东快递'),
+    ('京东自提', '京东自提'),
+    ('京东物流', '京东快递'),
+    ('京东', '京东快递'),
     ('兔喜生活', '兔喜生活'),
     ('兔喜', '兔喜生活'),
     ('丰巢', '丰巢快递柜'),
     ('妈妈驿站', '妈妈驿站'),
+    ('极兔', '极兔速递'),
     ('顺丰', '顺丰速运'),
     ('中通', '中通快递'),
     ('圆通', '圆通速递'),
     ('韵达', '韵达快递'),
+    ('申通', '申通快递'),
   ];
 
   static final _expressContextRegex = RegExp(
-    r'驿站|快递|包裹|代收|丰巢|菜鸟|兔喜|多多买菜|拼多多|妈妈驿站|顺丰|中通|圆通|韵达|取件|提货|取货|开箱|货架|领件|自提',
+    r'驿站|快递|包裹|代收|丰巢|菜鸟|淘宝|天猫|兔喜|多多买菜|拼多多|抖音|京东|妈妈驿站|极兔|顺丰|中通|圆通|韵达|申通|取件|提货|取货|开箱|货架|领件|自提',
+  );
+
+  static final _sensitiveExcludeRegex = RegExp(
+    r'验证码|动态码|校验码|动态密码|登录密码|支付密码|交易密码|银行|余额|扣款|转账|尾号',
   );
 
   /// 匹配关键词后的取件码段落（支持多个取件码用顿号/逗号/斜杠分隔）
   static final _keywordCodeRegex = RegExp(
-    r'(?:凭?取件码|提货码|取货码|取件编号|开箱码|取件密码|货架号|凭码|密码)\s*(?:为|是|:|：)?\s*[【\[《「]?\s*([A-Za-z0-9]{1,4}(?:-[A-Za-z0-9]{1,5}){1,3}|[A-Za-z]?\d{4,8})(?:\s*[、,，/和及]\s*([A-Za-z0-9]{1,4}(?:-[A-Za-z0-9]{1,5}){1,3}|[A-Za-z]?\d{4,8}))*',
+    r'(?:凭?取件码|提货码|取货码|取件编号|开箱码|取件密码|开箱密码|货架号|凭码)\s*(?:为|是|:|：)?\s*[【\[《「]?\s*([A-Za-z0-9]{1,4}(?:-[A-Za-z0-9]{1,5}){1,3}|[A-Za-z]?\d{4,8})(?:\s*[、,，/和及]\s*([A-Za-z0-9]{1,4}(?:-[A-Za-z0-9]{1,5}){1,3}|[A-Za-z]?\d{4,8}))*',
   );
 
   /// 单个候选码提取（用于在关键词匹配段落内拆出多个连续取件码）
@@ -138,8 +153,12 @@ class PickupCodeExtractor {
   /// 短信签名提取【xxx】
   static final _signatureRegex = RegExp(r'【([^】]{2,16})】');
 
-  /// 从原始短信或剪贴板文本中智能提取快递取件码列表
-  static List<PickupRecord> extract(String rawText, {DateTime? now}) {
+  /// 从原始短信、通知或剪贴板文本中智能提取快递取件码列表
+  static List<PickupRecord> extract(
+    String rawText, {
+    DateTime? now,
+    String? fallbackStation,
+  }) {
     final cleaned = rawText.trim();
     if (cleaned.isEmpty) return const [];
 
@@ -156,11 +175,20 @@ class PickupCodeExtractor {
     var seq = 0;
 
     for (final segment in segments) {
+      if (_sensitiveExcludeRegex.hasMatch(segment)) {
+        continue;
+      }
       if (!_expressContextRegex.hasMatch(segment)) {
         continue;
       }
 
-      final station = _detectStation(segment);
+      final detected = _detectStation(segment);
+      final station = (detected == '快递驿站' &&
+              fallbackStation != null &&
+              fallbackStation.trim().isNotEmpty &&
+              fallbackStation != '短信')
+          ? fallbackStation.trim()
+          : detected;
       final extractedCodes = <String>[];
 
       for (final match in _keywordCodeRegex.allMatches(segment)) {
@@ -168,7 +196,7 @@ class PickupCodeExtractor {
         // 去掉前缀关键词部分再拆分所有连续码
         final afterKeyword = fullMatch.replaceFirst(
           RegExp(
-            r'^(?:凭?取件码|提货码|取货码|取件编号|开箱码|取件密码|货架号|凭码|密码)\s*(?:为|是|:|：)?\s*',
+            r'^(?:凭?取件码|提货码|取货码|取件编号|开箱码|取件密码|开箱密码|货架号|凭码)\s*(?:为|是|:|：)?\s*',
           ),
           '',
         );
@@ -286,6 +314,45 @@ class PickupRecordsNotifier extends Notifier<List<PickupRecord>> {
     if (toAdd.isEmpty) return 0;
 
     final next = [...toAdd, ...state];
+    state = next;
+    await _persist(next);
+    return toAdd.length;
+  }
+
+  /// 从 Android 通知栏监听队列同步新捕获的取件码
+  Future<int> syncFromNotifications() async {
+    final msgs = await PickupCollectorService.consumeCapturedNotifications();
+    if (msgs.isEmpty) return 0;
+    return _importCapturedMessages(msgs);
+  }
+
+  /// 从 Android 最近 N 天短信回溯扫描取件码
+  Future<int> syncFromRecentSms({int days = 7}) async {
+    final msgs = await PickupCollectorService.readRecentSms(days: days);
+    if (msgs.isEmpty) return 0;
+    return _importCapturedMessages(msgs);
+  }
+
+  Future<int> _importCapturedMessages(List<CapturedPickupMessage> msgs) async {
+    final existingCodes = state
+        .map((r) => r.code.toUpperCase())
+        .toSet();
+    final toAdd = <PickupRecord>[];
+    for (final msg in msgs) {
+      final extracted = PickupCodeExtractor.extract(
+        msg.text,
+        now: msg.timestamp,
+        fallbackStation: msg.source,
+      );
+      for (final rec in extracted) {
+        if (existingCodes.add(rec.code.toUpperCase())) {
+          toAdd.add(rec);
+        }
+      }
+    }
+    if (toAdd.isEmpty) return 0;
+    final next = [...toAdd, ...state]
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     state = next;
     await _persist(next);
     return toAdd.length;

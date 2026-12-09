@@ -1,7 +1,16 @@
 package edu.sgu.sgu_box
 
+import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.webkit.CookieManager
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -9,8 +18,22 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     companion object {
         private const val LAUNCHER_CHANNEL = "sgu_box/app_launcher"
+        private const val PICKUP_CHANNEL = "sgu_box/pickup_collector"
+        private const val CLASS_AUTOMATION_CHANNEL = "sgu_box/class_automation"
         private const val WECHAT_PKG = "com.tencent.mm"
+        private const val REQ_SMS_PERMISSION = 4021
+        private const val REQ_NOTIFICATION_PERMISSION = 4022
+
+        private val SMS_EXPRESS_FILTER = Regex(
+            "取件码|提货码|取货码|取件编号|开箱码|取件密码|开箱密码|货架|驿站|菜鸟|丰巢|兔喜|多多买菜|快递|包裹|自提|待取件"
+        )
+        private val SENSITIVE_EXCLUDE_FILTER = Regex(
+            "验证码|动态码|校验码|动态密码|登录密码|支付密码|交易密码|银行|余额|扣款|转账|尾号"
+        )
     }
+
+    private var pendingSmsPermissionResult: MethodChannel.Result? = null
+    private var pendingNotifyPermissionResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -36,6 +59,197 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PICKUP_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isNotificationListenerEnabled" -> result.success(isNotificationListenerEnabled())
+                    "openNotificationListenerSettings" -> {
+                        result.success(openNotificationListenerSettings())
+                    }
+                    "consumeCapturedNotifications" -> {
+                        result.success(PickupNotificationListener.consumeQueue(applicationContext))
+                    }
+                    "hasSmsPermission" -> result.success(hasSmsPermission())
+                    "requestSmsPermission" -> requestSmsPermission(result)
+                    "readRecentSms" -> {
+                        val days = call.argument<Int>("days") ?: 7
+                        result.success(readRecentExpressSms(days))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CLASS_AUTOMATION_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "hasDndAccess" -> result.success(hasDndAccess())
+                    "openDndSettings" -> result.success(openDndSettings())
+                    "hasNotificationPermission" -> result.success(hasNotificationPermission())
+                    "requestNotificationPermission" -> requestNotificationPermission(result)
+                    "syncSchedule" -> {
+                        val autoMute = call.argument<Boolean>("autoMute") ?: false
+                        val nextClassNotify = call.argument<Boolean>("nextClassNotify") ?: false
+                        @Suppress("UNCHECKED_CAST")
+                        val events = call.argument<List<Map<String, Any>>>("events") ?: emptyList()
+                        ClassAutomationManager.saveAndSync(
+                            applicationContext,
+                            autoMute,
+                            nextClassNotify,
+                            events,
+                        )
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun isNotificationListenerEnabled(): Boolean {
+        val flat = Settings.Secure.getString(
+            contentResolver,
+            "enabled_notification_listeners"
+        ) ?: return false
+        return flat.split(':').any { it.contains(packageName) }
+    }
+
+    private fun openNotificationListenerSettings(): Boolean {
+        return try {
+            val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun hasSmsPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestSmsPermission(result: MethodChannel.Result) {
+        if (hasSmsPermission()) {
+            result.success(true)
+            return
+        }
+        pendingSmsPermissionResult?.success(false)
+        pendingSmsPermissionResult = result
+        ActivityCompat.requestPermissions(
+            this,
+            arrayOf(Manifest.permission.READ_SMS),
+            REQ_SMS_PERMISSION
+        )
+    }
+
+    override fun onDestroy() {
+        pendingSmsPermissionResult?.success(false)
+        pendingSmsPermissionResult = null
+        pendingNotifyPermissionResult?.success(false)
+        pendingNotifyPermissionResult = null
+        super.onDestroy()
+    }
+
+    private fun hasDndAccess(): Boolean {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        return nm.isNotificationPolicyAccessGranted
+    }
+
+    private fun openDndSettings(): Boolean {
+        return try {
+            val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun hasNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestNotificationPermission(result: MethodChannel.Result) {
+        if (hasNotificationPermission()) {
+            result.success(true)
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            result.success(true)
+            return
+        }
+        pendingNotifyPermissionResult?.success(false)
+        pendingNotifyPermissionResult = result
+        ActivityCompat.requestPermissions(
+            this,
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            REQ_NOTIFICATION_PERMISSION
+        )
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_SMS_PERMISSION) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            pendingSmsPermissionResult?.success(granted)
+            pendingSmsPermissionResult = null
+        } else if (requestCode == REQ_NOTIFICATION_PERMISSION) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            pendingNotifyPermissionResult?.success(granted)
+            pendingNotifyPermissionResult = null
+        }
+    }
+
+    private fun readRecentExpressSms(days: Int): List<Map<String, Any>> {
+        if (!hasSmsPermission()) return emptyList()
+        val safeDays = days.coerceIn(1, 30)
+        val cutoff = System.currentTimeMillis() - safeDays.toLong() * 24L * 60L * 60L * 1000L
+        val results = mutableListOf<Map<String, Any>>()
+
+        val uri = Uri.parse("content://sms/inbox")
+        val projection = arrayOf("body", "date")
+        val selection = "date >= ?"
+        val selectionArgs = arrayOf(cutoff.toString())
+
+        try {
+            contentResolver.query(uri, projection, selection, selectionArgs, "date DESC")?.use { cursor ->
+                val bodyIdx = cursor.getColumnIndex("body")
+                val dateIdx = cursor.getColumnIndex("date")
+                while (cursor.moveToNext() && results.size < 100) {
+                    val body = if (bodyIdx >= 0) cursor.getString(bodyIdx).orEmpty().trim() else ""
+                    val ts = if (dateIdx >= 0) cursor.getLong(dateIdx) else System.currentTimeMillis()
+                    if (body.length < 6) continue
+                    if (SENSITIVE_EXCLUDE_FILTER.containsMatchIn(body)) continue
+                    if (!SMS_EXPRESS_FILTER.containsMatchIn(body)) continue
+                    results.add(
+                        mapOf(
+                            "source" to "短信",
+                            "text" to body.take(260),
+                            "timestamp" to ts,
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            // 某些定制 ROM 拒绝读取时安全降级为空列表
+        }
+        return results
     }
 
     private fun openWeChatScan(): String {

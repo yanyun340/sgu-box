@@ -52,7 +52,7 @@ class TimetableNotifier extends Notifier<TimetableState> {
   @override
   TimetableState build() {
     final now = DateTime.now();
-    final initialStart = DateTime(now.year, now.month >= 8 ? 9 : 3, 1);
+    final initialStart = SemesterCalendar.defaultSemesterStart(now);
     _init();
     return TimetableState(
       courses: const [],

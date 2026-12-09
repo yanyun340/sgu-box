@@ -1,0 +1,224 @@
+import 'dart:async';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sgu_box/features/laundry/data/laundry_repository.dart';
+import 'package:sgu_box/features/laundry/domain/laundry_machine.dart';
+import 'package:sgu_box/features/laundry/presentation/laundry_controller.dart';
+
+class _FakeLaundryRepository extends LaundryRepository {
+  _FakeLaundryRepository(this._handlers);
+
+  final Map<LaundryCampus, Completer<List<LaundryMachine>>> _handlers;
+
+  @override
+  Future<List<LaundryMachine>> fetchCampusMachines(LaundryCampus campus) {
+    return _handlers[campus]!.future;
+  }
+
+  @override
+  Future<LaundryCampus> loadPreferredCampus() async => LaundryCampus.main;
+
+  @override
+  Future<void> savePreferredCampus(LaundryCampus campus) async {}
+
+  @override
+  Future<String> loadPreferredBuilding() async => '全部';
+
+  @override
+  Future<void> savePreferredBuilding(String building) async {}
+
+  @override
+  Future<String> loadPreferredRoom() async => '全部';
+
+  @override
+  Future<void> savePreferredRoom(String room) async {}
+}
+
+void main() {
+  group('LaundryMachine & LaundryRepository 解析测试', () {
+    test('正确解析空闲洗衣机、运行中烘干机与洗鞋机字段', () {
+      final washers = LaundryRepository.parseMachineList(
+        const [
+          {
+            'MachineSn': 113257,
+            'PlaceId': '2083022962788798464',
+            'BuildingName': '香樟苑',
+            'FloorName': '41栋',
+            'RoomName': '1楼洗衣房',
+            'Address': '香樟苑41栋1楼洗衣房',
+            'RunningStatusDesc': '空闲',
+            'MachineWorkRemainderMins': 0,
+            'Distance': 645,
+          },
+        ],
+        kind: LaundryMachineKind.washer,
+      );
+
+      final dryers = LaundryRepository.parseMachineList(
+        const [
+          {
+            'MachineSn': 301677,
+            'PlaceId': '2085971524292055040',
+            'BuildingName': '黄田坝',
+            'FloorName': '10栋',
+            'RoomName': '1楼洗衣房',
+            'Address': '黄田坝10栋1楼洗衣房',
+            'RunningStatusDesc': '运行中',
+            'MachineWorkRemainderMins': 19,
+            'Distance': 2243,
+          },
+        ],
+        kind: LaundryMachineKind.dryer,
+      );
+
+      final shoeWashers = LaundryRepository.parseMachineList(
+        const [
+          {
+            'MachineSn': 301515,
+            'PlaceId': '2085971524292055040',
+            'BuildingName': '紫薇苑',
+            'FloorName': '1楼',
+            'RoomName': '洗衣房',
+            'Address': '紫薇苑1楼洗衣房',
+            'RunningStatusDesc': '空闲',
+            'MachineWorkRemainderMins': 0,
+            'Distance': 120,
+          },
+        ],
+        kind: LaundryMachineKind.shoeWasher,
+      );
+
+      expect(washers, hasLength(1));
+      expect(washers.first.isIdle, isTrue);
+      expect(washers.first.displayStatusText, '空闲可用');
+      expect(washers.first.roomGroupTitle, '香樟苑41栋1楼洗衣房');
+
+      expect(dryers, hasLength(1));
+      expect(dryers.first.isRunning, isTrue);
+      expect(dryers.first.displayStatusText, '剩 19 分钟');
+      expect(dryers.first.estimatedProgress, greaterThan(0.5));
+
+      expect(shoeWashers, hasLength(1));
+      expect(shoeWashers.first.kind, LaundryMachineKind.shoeWasher);
+      expect(shoeWashers.first.isIdle, isTrue);
+    });
+
+    test('LaundryState 正确按宿舍区统计三类设备空闲数并生成首页摘要', () {
+      const state = LaundryState(
+        selectedBuilding: '黄田坝',
+        machines: [
+          LaundryMachine(
+            machineSn: 1,
+            placeId: 'p1',
+            buildingName: '黄田坝',
+            floorName: '10栋',
+            roomName: '1楼',
+            address: '黄田坝10栋1楼',
+            kind: LaundryMachineKind.washer,
+            status: LaundryStatus.idle,
+            statusDesc: '空闲',
+            remainderMins: 0,
+            distance: 100,
+          ),
+          LaundryMachine(
+            machineSn: 2,
+            placeId: 'p1',
+            buildingName: '黄田坝',
+            floorName: '10栋',
+            roomName: '1楼',
+            address: '黄田坝10栋1楼',
+            kind: LaundryMachineKind.dryer,
+            status: LaundryStatus.running,
+            statusDesc: '运行中',
+            remainderMins: 12,
+            distance: 100,
+          ),
+          LaundryMachine(
+            machineSn: 3,
+            placeId: 'p1',
+            buildingName: '黄田坝',
+            floorName: '10栋',
+            roomName: '1楼',
+            address: '黄田坝10栋1楼',
+            kind: LaundryMachineKind.shoeWasher,
+            status: LaundryStatus.idle,
+            statusDesc: '空闲',
+            remainderMins: 0,
+            distance: 100,
+          ),
+          LaundryMachine(
+            machineSn: 4,
+            placeId: 'p2',
+            buildingName: '紫竹苑',
+            floorName: 'A栋',
+            roomName: '3楼',
+            address: '紫竹苑A栋3楼',
+            kind: LaundryMachineKind.washer,
+            status: LaundryStatus.idle,
+            statusDesc: '空闲',
+            remainderMins: 0,
+            distance: 200,
+          ),
+        ],
+      );
+
+      expect(state.buildings, ['全部', '紫竹苑', '黄田坝']);
+      expect(state.idleWashers, 1);
+      expect(state.totalWashers, 1);
+      expect(state.idleDryers, 0);
+      expect(state.totalDryers, 1);
+      expect(state.idleShoeWashers, 1);
+      expect(state.totalShoeWashers, 1);
+      expect(state.homeTitleText, '黄田坝 · 洗衣');
+      expect(state.homeSummaryText, '空 1洗 0烘 1鞋');
+
+      final roomPinned = state.copyWith(selectedRoom: '黄田坝10栋1楼');
+      expect(roomPinned.roomsInBuilding, ['全部', '黄田坝10栋1楼']);
+      expect(roomPinned.shortRoomLabel('黄田坝10栋1楼'), '10栋1楼');
+      expect(roomPinned.homeTitleText, '黄田坝10栋1楼');
+      expect(roomPinned.homeSummaryText, '空 1洗 0烘 1鞋');
+    });
+
+    test('LaundryController 切换校区后，旧校区晚到失败或成功响应不得污染新校区状态', () async {
+      final mainCompleter = Completer<List<LaundryMachine>>();
+      final htbCompleter = Completer<List<LaundryMachine>>();
+      final repo = _FakeLaundryRepository({
+        LaundryCampus.main: mainCompleter,
+        LaundryCampus.huangtianba: htbCompleter,
+      });
+
+      final ctrl = LaundryController(repo, autoInit: false);
+      // 发起本校区请求（尚未返回）
+      final firstRefresh = ctrl.refresh();
+      // 立即切换至黄田坝
+      final switchFuture = ctrl.selectCampus(LaundryCampus.huangtianba);
+      await Future<void>.delayed(Duration.zero);
+
+      // 黄田坝先返回成功
+      htbCompleter.complete(const [
+        LaundryMachine(
+          machineSn: 301677,
+          placeId: 'p1',
+          buildingName: '黄田坝',
+          floorName: '10栋',
+          roomName: '1楼',
+          address: '黄田坝10栋1楼',
+          kind: LaundryMachineKind.washer,
+          status: LaundryStatus.idle,
+          statusDesc: '空闲',
+          remainderMins: 0,
+          distance: 100,
+        ),
+      ]);
+      await switchFuture;
+
+      // 旧的本校区请求晚到并抛出异常，不应覆盖黄田坝状态
+      mainCompleter.completeError(Exception('network timeout'));
+      await firstRefresh;
+
+      expect(ctrl.state.campus, LaundryCampus.huangtianba);
+      expect(ctrl.state.error, isNull);
+      expect(ctrl.state.machines, hasLength(1));
+      expect(ctrl.state.machines.first.buildingName, '黄田坝');
+    });
+  });
+}

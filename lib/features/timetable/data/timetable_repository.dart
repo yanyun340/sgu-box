@@ -34,10 +34,7 @@ class TimetableRepository {
       final parsed = DateTime.tryParse(raw);
       if (parsed != null) return parsed;
     }
-    // 默认取当前学期近似周一（每年 9 月第 1 个周一或 3 月第 1 个周一）
-    final now = DateTime.now();
-    final month = now.month >= 8 ? 9 : 3;
-    return DateTime(now.year, month, 1);
+    return SemesterCalendar.defaultSemesterStart(DateTime.now());
   }
 
   Future<void> saveSemesterStart(DateTime date) async {

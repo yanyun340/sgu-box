@@ -49,6 +49,25 @@ class LaunchService {
     }
   }
 
+  /// 通用按 Android 包名 + URL Scheme 唤起外部 App
+  static Future<void> openAppByPackages(
+    BuildContext context, {
+    required List<String> packages,
+    required String appName,
+    String? fallbackScheme,
+  }) async {
+    if (_isAndroid) {
+      final opened = await _openAndroidPackages(packages);
+      if (opened) return;
+    }
+    if (fallbackScheme != null && fallbackScheme.isNotEmpty) {
+      if (await _tryLaunch(Uri.parse(fallbackScheme))) return;
+    }
+    if (context.mounted) {
+      _showHint(context, '未检测到 $appName 客户端，请先安装');
+    }
+  }
+
   /// 一键唤起菜鸟 / 淘宝（驿站取件码）
   static Future<void> openTaobao(BuildContext context) async {
     if (_isAndroid) {

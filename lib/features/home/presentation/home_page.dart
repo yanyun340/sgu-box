@@ -7,6 +7,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../../../core/widgets/telegram_floating_nav_bar.dart';
 import '../../chaoxing/presentation/chaoxing_dashboard_card.dart';
+import '../../laundry/presentation/laundry_controller.dart';
 import '../../timetable/domain/course_model.dart';
 import '../../timetable/presentation/timetable_controller.dart';
 
@@ -20,6 +21,7 @@ class HomePage extends ConsumerWidget {
     final p = context.palette;
     final isDark = context.isDark;
     final timetable = ref.watch(timetableProvider);
+    final laundry = ref.watch(laundryProvider);
     final now = DateTime.now();
     final todayCourses = timetable.coursesForDay(now.weekday);
     final dateStr = DateFormat('M月d日').format(now);
@@ -87,20 +89,9 @@ class HomePage extends ConsumerWidget {
             ),
             const SizedBox(height: 18),
 
-            // 高频一秒直达区
+            // 高频宿舍生活直达区（与底部「身份码」Tab 职责分离，去除重复入口）
             Row(
               children: [
-                Expanded(
-                  child: _QuickActionTile(
-                    icon: Icons.qr_code_2_rounded,
-                    label: '快递身份码',
-                    sublabel: '菜鸟 / 拼多多',
-                    bg: p.primarySoft,
-                    fg: p.primary,
-                    onTap: () => context.go('/code'),
-                  ),
-                ),
-                const SizedBox(width: 10),
                 Expanded(
                   child: _QuickActionTile(
                     icon: Icons.shower_outlined,
@@ -118,14 +109,11 @@ class HomePage extends ConsumerWidget {
                 Expanded(
                   child: _QuickActionTile(
                     icon: Icons.local_laundry_service_outlined,
-                    label: '洗衣扫码',
-                    sublabel: 'C+服务端',
+                    label: laundry.homeTitleText,
+                    sublabel: laundry.homeSummaryText,
                     bg: isDark ? const Color(0xFF2B204A) : AppColors.purpleSoft,
                     fg: isDark ? const Color(0xFFC4B5FD) : AppColors.purple,
-                    onTap: () => LaunchService.openWeChatScan(
-                      context,
-                      sceneHint: 'C+服务端',
-                    ),
+                    onTap: () => context.push('/laundry'),
                   ),
                 ),
               ],
@@ -301,35 +289,44 @@ class _QuickActionTile extends StatelessWidget {
     final p = context.palette;
     return TactileCard(
       onTap: onTap,
-      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
-      child: Column(
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+      child: Row(
         children: [
           Container(
-            width: 40,
-            height: 40,
+            width: 38,
+            height: 38,
             decoration: BoxDecoration(
               color: bg,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(11),
             ),
-            child: Icon(icon, color: fg, size: 21),
+            child: Icon(icon, color: fg, size: 20),
           ),
-          const SizedBox(height: 10),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-              color: p.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            sublabel,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 11,
-              color: p.textTertiary,
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: p.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  sublabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: p.textTertiary,
+                  ),
+                ),
+              ],
             ),
           ),
         ],

@@ -95,6 +95,43 @@ void main() {
       expect(r2.first.code, '3-2-1088');
     });
 
+    test('extracts Douyin and JD notifications with fallback station', () {
+      const douyinNotif = '抖音电商 您的包裹已到达自提点，取件码 9-4-2011，请尽快领取。';
+      const jdNotif = '您的包裹已入柜，凭提货码 541288 领取。';
+
+      final r1 = PickupCodeExtractor.extract(douyinNotif, now: fixedNow);
+      final r2 = PickupCodeExtractor.extract(
+        jdNotif,
+        now: fixedNow,
+        fallbackStation: '京东',
+      );
+
+      expect(r1, hasLength(1));
+      expect(r1.first.station, '抖音快递');
+      expect(r1.first.code, '9-4-2011');
+
+      expect(r2, hasLength(1));
+      expect(r2.first.station, '京东');
+      expect(r2.first.code, '541288');
+    });
+
+    test('rejects sensitive login/payment/OTP/bank SMS even with platform name',
+        () {
+      const sensitiveSamples = [
+        '【京东】您正在重置登录密码，动态密码：482910，请勿泄露给他人。',
+        '【拼多多】您的登录验证码为 639120，5分钟内有效。',
+        '【抖音】您的支付密码校验码：991234，如非本人操作请忽略。',
+        '【中国银行】您尾号1234账户扣款88.00元，当前余额1234.56元。',
+      ];
+      for (final msg in sensitiveSamples) {
+        expect(
+          PickupCodeExtractor.extract(msg, now: fixedNow),
+          isEmpty,
+          reason: '不应误提取敏感短信: $msg',
+        );
+      }
+    });
+
     test('extracts multiple codes from batch pasted SMS lines', () {
       const batch = '''
 【菜鸟驿站】您有2件包裹已到站，取件码12-3-4056、12-3-4057请及时领取
