@@ -250,8 +250,19 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
                   iconBg: p.primarySoft,
                   iconFg: p.primary,
                   title: '韶院校园地图',
-                  subtitle: '120fps 高清矢量/卫星切换、47+ 精准地标、步行导航与洗衣联动',
+                  subtitle: '120fps 高清矢量/卫星切换、官方四大片区与全量精准地标',
                   onTap: () => context.push('/campus-map'),
+                ),
+                const Divider(height: 0.5, indent: 68),
+                _ToolListRow(
+                  icon: Icons.shower_outlined,
+                  iconBg: isDark
+                      ? const Color(0xFF123434)
+                      : AppColors.accentSoft,
+                  iconFg: isDark ? const Color(0xFF5EEAD4) : AppColors.accent,
+                  title: '趣智校园洗澡（支付宝免广告直达）',
+                  subtitle: '跳过趣智校园 App 开屏广告，一键直达支付宝小程序用水',
+                  onTap: () => LaunchService.openQuzhiAlipay(context),
                 ),
                 const Divider(height: 0.5, indent: 68),
                 _ToolListRow(
@@ -263,7 +274,7 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
                       ? const Color(0xFF38BDF8)
                       : const Color(0xFF0284C7),
                   title: '宿舍楼下打印（印点点云快印）',
-                  subtitle: '复制小程序名并打开微信，宿舍楼下扫码自助出纸',
+                  subtitle: '一键唤起微信扫一扫，宿舍楼下扫码自助出纸',
                   onTap: _openYindiandianPrint,
                 ),
                 const Divider(height: 0.5, indent: 68),

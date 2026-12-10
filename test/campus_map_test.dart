@@ -107,6 +107,7 @@ void main() {
         ),
         isNull,
       );
+      expect(LaunchService.quzhiAlipayAppId, '2018090661238647');
     });
   });
 }

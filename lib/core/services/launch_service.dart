@@ -173,6 +173,20 @@ class LaunchService {
     }
   }
 
+  /// 一键直达支付宝「趣智校园」小程序（跳过趣智校园 App 开屏广告与弹窗）
+  static const String quzhiAlipayAppId = '2018090661238647';
+
+  static Future<void> openQuzhiAlipay(BuildContext context) async {
+    final uri = Uri.parse(
+      'alipays://platformapi/startapp?appId=$quzhiAlipayAppId',
+    );
+    if (await _tryLaunch(uri)) return;
+
+    if (context.mounted) {
+      _showHint(context, '未检测到支付宝客户端，请先安装支付宝');
+    }
+  }
+
   /// 一键唤起学习通 App（如未安装则提示使用内置 WebView）
   static Future<bool> openChaoxingApp() async {
     if (_isAndroid) {
