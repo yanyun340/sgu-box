@@ -184,10 +184,11 @@ void main() {
       });
       await tester.pump();
 
-      // 预测性返回预览：前景页宽度按 1.0 - 0.10 * 0.5 = 0.95 缩放并微偏，背景静止
+      // 预测性返回预览：前景页宽度按 visualP = 0.5 / 0.95 缩小至约 94.7% 且始终留在屏内
       final Rect cardRect =
           tester.getRect(find.byKey(const Key('second_scaffold')));
-      expect(cardRect.width, closeTo(400.0 * 0.95, 2.0));
+      expect(cardRect.width, inInclusiveRange(358.0, 386.0));
+      expect(cardRect.left, inInclusiveRange(0.0, 80.0));
       expect(
         tester.getTopLeft(find.byKey(const Key('push_btn'))).dx,
         closeTo(initialBtnX, 0.5),
@@ -255,14 +256,22 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('second_page')), findsOneWidget);
 
-      // 从屏幕中间 x = 160（远离左边缘）向右拖动 200px（50% 屏幕宽度）
+      // 从屏幕中间 x = 160（远离左边缘）一路拖满整屏（+400px）且不松手
       final TestGesture gesture =
           await tester.startGesture(const Offset(160, 400));
       await gesture.moveBy(const Offset(30, 0));
       await tester.pump();
-      await gesture.moveBy(const Offset(170, 0));
+      await gesture.moveBy(const Offset(370, 0));
       await tester.pump();
 
+      // 未松手时：原页面绝不退出且仍呈 90% 圆角卡片稳稳留在屏幕内
+      expect(find.byKey(const Key('second_page')), findsOneWidget);
+      final Rect holdingRect =
+          tester.getRect(find.byKey(const Key('second_page')));
+      expect(holdingRect.left, greaterThan(0.0));
+      expect(holdingRect.right, lessThan(400.0));
+
+      // 松手后才果断滑出退出
       await gesture.up();
       await tester.pumpAndSettle();
 

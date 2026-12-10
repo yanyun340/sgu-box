@@ -140,3 +140,107 @@ jobs:
           generate_release_notes: true
           files: |
             release-assets/*
+
+      - name: Sync Release to GitCode (国内高速镜像)
+        if: env.GITCODE_TOKEN != ''
+        continue-on-error: true
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          GITCODE_REPO: ${{ secrets.GITCODE_REPO }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, urllib.parse, urllib.request, urllib.error
+
+          token = os.environ.get("GITCODE_TOKEN", "").strip()
+          repo = (os.environ.get("GITCODE_REPO", "") or "yanyun344/sgu-box").strip()
+          tag = os.environ.get("TAG", "").strip()
+          if not token or "/" not in repo or not tag:
+              print("Skip GitCode sync: missing token/repo/tag")
+              raise SystemExit(0)
+
+          owner, name = repo.split("/", 1)
+          base = f"https://api.gitcode.com/api/v5/repos/{owner}/{name}"
+          auth_headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/json",
+              "User-Agent": "SGU-Box-CI",
+          }
+
+          notes_path = pathlib.Path("release-notes.md")
+          body_text = notes_path.read_text(encoding="utf-8").strip() if notes_path.exists() else f"Release {tag}"
+
+          # 1. 创建 Release（若已存在则忽略）
+          create_payload = json.dumps({
+              "tag_name": tag,
+              "target_commitish": "main",
+              "name": tag,
+              "body": body_text,
+              "prerelease": False,
+              "release_status": "latest",
+          }).encode("utf-8")
+
+          req = urllib.request.Request(
+              f"{base}/releases",
+              data=create_payload,
+              headers={**auth_headers, "Content-Type": "application/json"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  print("GitCode release created:", resp.status)
+          except urllib.error.HTTPError as e:
+              err_body = e.read().decode("utf-8", "ignore")
+              print(f"GitCode release POST returned {e.code}: {err_body[:300]}")
+              if e.code not in (409, 422):
+                  # 若 target_commitish=main 不存在，尝试回退 master
+                  fallback_payload = json.dumps({
+                      "tag_name": tag,
+                      "target_commitish": "master",
+                      "name": tag,
+                      "body": body_text,
+                      "prerelease": False,
+                  }).encode("utf-8")
+                  req2 = urllib.request.Request(
+                      f"{base}/releases",
+                      data=fallback_payload,
+                      headers={**auth_headers, "Content-Type": "application/json"},
+                      method="POST",
+                  )
+                  try:
+                      with urllib.request.urlopen(req2, timeout=30) as resp2:
+                          print("GitCode release created (master):", resp2.status)
+                  except urllib.error.HTTPError as e2:
+                      print(f"GitCode release fallback {e2.code}: {e2.read().decode('utf-8','ignore')[:300]}")
+
+          # 2. 上传全部 Release 资产（优先走 GitCode 预签名 upload_url + PUT）
+          assets_dir = pathlib.Path("release-assets")
+          for asset in sorted(assets_dir.iterdir()):
+              if not asset.is_file():
+                  continue
+              fname = asset.name
+              qname = urllib.parse.quote(fname, safe="")
+              qtag = urllib.parse.quote(tag, safe="")
+              up_meta_url = f"{base}/releases/{qtag}/upload_url?file_name={qname}"
+              req_meta = urllib.request.Request(up_meta_url, headers=auth_headers, method="GET")
+              try:
+                  with urllib.request.urlopen(req_meta, timeout=30) as r_meta:
+                      meta = json.loads(r_meta.read().decode("utf-8"))
+                  upload_url = meta.get("url") or meta.get("upload_url")
+                  extra_headers = meta.get("headers") if isinstance(meta.get("headers"), dict) else {}
+                  if not upload_url:
+                      raise RuntimeError(f"Empty upload_url in response: {meta}")
+                  file_bytes = asset.read_bytes()
+                  put_headers = {"Content-Type": "application/octet-stream", **extra_headers}
+                  req_put = urllib.request.Request(
+                      upload_url,
+                      data=file_bytes,
+                      headers=put_headers,
+                      method="PUT",
+                  )
+                  with urllib.request.urlopen(req_put, timeout=180) as r_put:
+                      print(f"Uploaded {fname} via presigned PUT: {r_put.status}")
+              except Exception as ex:
+                  print(f"Presigned upload for {fname} failed: {ex}")
+                  raise
+          PY

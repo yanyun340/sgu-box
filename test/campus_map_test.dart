@@ -8,12 +8,38 @@ import 'package:sgu_box/features/shuttle/presentation/shuttle_page.dart';
 
 void main() {
   group('SguCampusPois 校园地图数据与筛选测试', () {
-    test('全部地标坐标落在韶关学院合理经纬度范围内', () {
+    test('全部地标坐标落在韶关学院合理经纬度范围内且 ID 唯一', () {
       expect(SguCampusPois.all, isNotEmpty);
+      final ids = <String>{};
       for (final poi in SguCampusPois.all) {
         expect(poi.name, isNotEmpty);
+        expect(ids.add(poi.id), isTrue, reason: '重复 POI ID: ${poi.id}');
         expect(poi.location.latitude, inInclusiveRange(24.75, 24.85));
         expect(poi.location.longitude, inInclusiveRange(113.58, 113.72));
+      }
+    });
+
+    test('官方地图补全建筑（小球馆、蔡志明楼、才德楼、敏思楼等）可检索', () {
+      for (final keyword in [
+        '小球馆',
+        '蔡志明楼',
+        '才德楼',
+        '敏思楼',
+        '德馨楼',
+        '方正湖',
+        '景行苑',
+        '和韵文化艺术孵化基地',
+        '韶关学院幼儿园',
+        '室内网球场',
+        '思源楼',
+        '思贤楼',
+        '思齐楼',
+      ]) {
+        expect(
+          SguCampusPois.filter(query: keyword),
+          isNotEmpty,
+          reason: '应能搜索到官方地图建筑: $keyword',
+        );
       }
     });
 

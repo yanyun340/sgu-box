@@ -52,10 +52,10 @@ class UpdateService {
 
   static final Dio _dio = Dio(
     BaseOptions(
-      connectTimeout: const Duration(seconds: 10),
-      receiveTimeout: const Duration(seconds: 20),
+      connectTimeout: const Duration(seconds: 6),
+      receiveTimeout: const Duration(seconds: 15),
       headers: const {
-        'Accept': 'application/vnd.github+json',
+        'Accept': 'application/json',
         'User-Agent': 'SGU-Box-Updater',
       },
     ),
@@ -98,94 +98,176 @@ class UpdateService {
     await prefs.setString(_ignoredTagKey, tagName);
   }
 
-  /// 检查 GitHub Releases 最新版本
+  /// 解析单个 Release JSON 对象，提取版本号、说明和最佳 APK 附件链接
+  static ReleaseInfo? _parseReleaseMap(
+    Map<String, dynamic> data, {
+    required String fallbackHtmlUrl,
+  }) {
+    final tagName = (data['tag_name'] as String? ?? '').trim();
+    if (tagName.isEmpty) return null;
+
+    final body = (data['body'] as String? ?? '修复已知问题并优化使用体验').trim();
+    final htmlUrl =
+        (data['html_url'] as String? ?? fallbackHtmlUrl).trim();
+    final assets = (data['assets'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .toList();
+
+    Map<String, dynamic>? apkAsset;
+    for (final asset in assets) {
+      final name = (asset['name'] as String? ?? '').toLowerCase();
+      if (name.endsWith('.apk') && name.contains('arm64')) {
+        apkAsset = asset;
+        break;
+      }
+    }
+    apkAsset ??= assets.cast<Map<String, dynamic>?>().firstWhere(
+          (a) => (a?['name'] as String? ?? '').toLowerCase().endsWith('.apk'),
+          orElse: () => null,
+        );
+
+    final apkUrl = (apkAsset?['browser_download_url'] as String? ?? '').trim();
+    final apkSize = (apkAsset?['size'] as num?)?.toInt() ?? 0;
+
+    return ReleaseInfo(
+      version: tagName.replaceFirst(RegExp(r'^[vV]'), ''),
+      tagName: tagName,
+      changelog: body.isEmpty ? '性能优化与体验提升' : body,
+      apkUrl: apkUrl,
+      htmlUrl: htmlUrl,
+      apkSizeBytes: apkSize,
+    );
+  }
+
+  /// 优先从 GitCode 国内镜像获取最新正式 Release（免梯子直连）
+  static Future<ReleaseInfo?> _fetchLatestFromGitCode() async {
+    if (!AppConfig.isGitCodeMirrorConfigured) return null;
+    final apiUrl =
+        'https://api.gitcode.com/api/v5/repos/${AppConfig.gitcodeRepo}/releases?per_page=5';
+    final response = await _dio.get<dynamic>(apiUrl);
+    final raw = response.data;
+    if (raw is! List || raw.isEmpty) return null;
+
+    for (final item in raw) {
+      if (item is! Map<String, dynamic>) continue;
+      if (item['prerelease'] == true) continue;
+      final parsed = _parseReleaseMap(
+        item,
+        fallbackHtmlUrl: 'https://gitcode.com/${AppConfig.gitcodeRepo}/releases',
+      );
+      if (parsed != null && parsed.apkUrl.isNotEmpty) {
+        return parsed;
+      }
+    }
+    return null;
+  }
+
+  /// 从 GitHub 获取最新正式 Release（自动支持国内代理兜底）
+  static Future<ReleaseInfo?> _fetchLatestFromGitHub() async {
+    final endpoints = [
+      'https://api.github.com/repos/${AppConfig.githubRepo}/releases/latest',
+      'https://gh-proxy.com/https://api.github.com/repos/${AppConfig.githubRepo}/releases/latest',
+    ];
+    DioException? lastErr;
+    for (final url in endpoints) {
+      try {
+        final response = await _dio.get<Map<String, dynamic>>(
+          url,
+          options: Options(
+            headers: const {'Accept': 'application/vnd.github+json'},
+          ),
+        );
+        final data = response.data;
+        if (data == null) continue;
+        final parsed = _parseReleaseMap(
+          data,
+          fallbackHtmlUrl:
+              'https://github.com/${AppConfig.githubRepo}/releases',
+        );
+        if (parsed != null) return parsed;
+      } on DioException catch (e) {
+        lastErr = e;
+      }
+    }
+    if (lastErr != null) throw lastErr;
+    return null;
+  }
+
+  /// 检查最新版本（优先直连 GitCode 国内高速源，失败或无新版本时自动回退 GitHub）
   static Future<UpdateCheckResult> checkForUpdate({bool ignoreSkipped = false}) async {
     final currentVersion = await getCurrentVersion();
 
-    if (!AppConfig.isUpdateRepoConfigured) {
+    if (!AppConfig.isUpdateRepoConfigured &&
+        !AppConfig.isGitCodeMirrorConfigured) {
       return UpdateCheckResult(
         currentVersion: currentVersion,
-        message: '尚未在 app_config.dart 配置 GitHub 仓库地址',
+        message: '尚未在 app_config.dart 配置更新仓库地址',
       );
     }
 
+    ReleaseInfo? latest;
+    Object? lastError;
+
+    // 1. 优先尝试 GitCode 国内直连源（实测 < 0.5s）
     try {
-      final apiUrl =
-          'https://api.github.com/repos/${AppConfig.githubRepo}/releases/latest';
-      final response = await _dio.get<Map<String, dynamic>>(apiUrl);
-      final data = response.data;
-      if (data == null) {
+      final gitcodeRelease = await _fetchLatestFromGitCode();
+      if (gitcodeRelease != null &&
+          compareVersions(gitcodeRelease.tagName, currentVersion) > 0) {
+        latest = gitcodeRelease;
+      }
+    } catch (e) {
+      lastError = e;
+    }
+
+    // 2. 若 GitCode 未同步或暂不可达，自动兜底 GitHub + 代理
+    if (latest == null && AppConfig.isUpdateRepoConfigured) {
+      try {
+        final githubRelease = await _fetchLatestFromGitHub();
+        if (githubRelease != null) {
+          latest = githubRelease;
+          lastError = null;
+        }
+      } catch (e) {
+        lastError ??= e;
+      }
+    }
+
+    if (latest == null) {
+      if (lastError is DioException) {
+        final isTimeout = lastError.type == DioExceptionType.connectionTimeout ||
+            lastError.type == DioExceptionType.receiveTimeout ||
+            lastError.type == DioExceptionType.sendTimeout;
         return UpdateCheckResult(
           currentVersion: currentVersion,
-          message: '未获取到版本信息',
+          message: isTimeout
+              ? '连接更新服务超时，请稍后重试或切换网络'
+              : '暂时无法连接更新服务，请检查网络后重试',
         );
       }
-
-      final tagName = (data['tag_name'] as String? ?? '').trim();
-      final body = (data['body'] as String? ?? '修复已知问题并优化使用体验').trim();
-      final htmlUrl = (data['html_url'] as String? ?? '').trim();
-      final assets = (data['assets'] as List<dynamic>? ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .toList();
-
-      if (tagName.isEmpty || compareVersions(tagName, currentVersion) <= 0) {
-        return UpdateCheckResult(
-          currentVersion: currentVersion,
-          message: '当前已是最新版本（v$currentVersion）',
-        );
-      }
-
-      if (!ignoreSkipped) {
-        final prefs = await SharedPreferences.getInstance();
-        if (prefs.getString(_ignoredTagKey) == tagName) {
-          return UpdateCheckResult(currentVersion: currentVersion);
-        }
-      }
-
-      // 优先选择精简版 arm64-v8a APK，其次回退任意 APK
-      Map<String, dynamic>? apkAsset;
-      for (final asset in assets) {
-        final name = (asset['name'] as String? ?? '').toLowerCase();
-        if (name.endsWith('.apk') && name.contains('arm64')) {
-          apkAsset = asset;
-          break;
-        }
-      }
-      apkAsset ??= assets.cast<Map<String, dynamic>?>().firstWhere(
-            (a) => (a?['name'] as String? ?? '').toLowerCase().endsWith('.apk'),
-            orElse: () => null,
-          );
-
-      final apkUrl = (apkAsset?['browser_download_url'] as String? ?? '').trim();
-      final apkSize = (apkAsset?['size'] as num?)?.toInt() ?? 0;
-
       return UpdateCheckResult(
         currentVersion: currentVersion,
-        release: ReleaseInfo(
-          version: tagName.replaceFirst(RegExp(r'^[vV]'), ''),
-          tagName: tagName,
-          changelog: body.isEmpty ? '性能优化与体验提升' : body,
-          apkUrl: apkUrl,
-          htmlUrl: htmlUrl,
-          apkSizeBytes: apkSize,
-        ),
-      );
-    } on DioException catch (e) {
-      final isTimeout = e.type == DioExceptionType.connectionTimeout ||
-          e.type == DioExceptionType.receiveTimeout ||
-          e.type == DioExceptionType.sendTimeout;
-      return UpdateCheckResult(
-        currentVersion: currentVersion,
-        message: isTimeout
-            ? '连接 GitHub 超时，请稍后重试或切换网络'
-            : '无法连接更新服务（GitHub 不可达），请检查网络后重试',
-      );
-    } catch (_) {
-      return UpdateCheckResult(
-        currentVersion: currentVersion,
-        message: '检查更新失败，请检查网络连接后重试',
+        message: '当前已是最新版本（v$currentVersion）',
       );
     }
+
+    if (compareVersions(latest.tagName, currentVersion) <= 0) {
+      return UpdateCheckResult(
+        currentVersion: currentVersion,
+        message: '当前已是最新版本（v$currentVersion）',
+      );
+    }
+
+    if (!ignoreSkipped) {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getString(_ignoredTagKey) == latest.tagName) {
+        return UpdateCheckResult(currentVersion: currentVersion);
+      }
+    }
+
+    return UpdateCheckResult(
+      currentVersion: currentVersion,
+      release: latest,
+    );
   }
 
   /// 带实时进度条下载 APK（自动尝试国内加速镜像兜底），完成后拉起系统覆盖安装
@@ -205,10 +287,16 @@ class UpdateService {
     final filePath =
         '${dir.path}${Platform.pathSeparator}sgu_box_${release.version}.apk';
 
+    final isGitHubUrl = release.apkUrl.startsWith('https://github.com/');
+    final candidateUrls = isGitHubUrl
+        ? AppConfig.downloadMirrorPrefixes
+            .map((prefix) => '$prefix${release.apkUrl}')
+            .toList(growable: false)
+        : <String>[release.apkUrl];
+
     Object? lastError;
-    for (final prefix in AppConfig.downloadMirrorPrefixes) {
+    for (final url in candidateUrls) {
       if (cancelToken.isCancelled) return '已取消下载';
-      final url = '$prefix${release.apkUrl}';
       try {
         await _dio.download(
           url,

@@ -156,13 +156,15 @@ class AppParallaxPageTransitionsBuilder extends PageTransitionsBuilder {
 /// 合法桥接 `PageRoute` 受保护成员 `controller`（与 Flutter 官方 `CupertinoRouteTransitionMixin` 同范式）。
 mixin _ParallaxRouteBridge<T> on PageRoute<T> {
   static _ParallaxBackGestureController<T> startPopGesture<T>(
-    PageRoute<T> route,
-  ) {
+    PageRoute<T> route, {
+    required ValueNotifier<_BackMotionMode> modeNotifier,
+  }) {
     return _ParallaxBackGestureController<T>(
       navigator: route.navigator!,
       getIsCurrent: () => route.isCurrent,
       getIsActive: () => route.isActive,
       controller: route.controller!,
+      modeNotifier: modeNotifier,
     );
   }
 
@@ -170,12 +172,11 @@ mixin _ParallaxRouteBridge<T> on PageRoute<T> {
       route.controller;
 }
 
-/// 路由级动效宿主：统一协调预测性返回卡片态、全屏右滑返回态与 180ms 轻快淡入态。
+/// 路由级动效宿主：统一协调「未松手圆角卡片预览态」、「松手滑出提交态」与「180ms 轻盈淡入态」。
 enum _BackMotionMode {
   none,
-  swipe,
-  predictivePreview,
-  predictiveCommitted,
+  cardPreview,
+  cardCommitted,
 }
 
 class _TelegramRouteMotionHost<T> extends StatefulWidget {
@@ -256,8 +257,11 @@ class _TelegramRouteMotionHostState<T>
           widget.route,
         ),
         onStartPopGesture: () {
-          _mode.value = _BackMotionMode.swipe;
-          return _ParallaxRouteBridge.startPopGesture<T>(widget.route);
+          _mode.value = _BackMotionMode.cardPreview;
+          return _ParallaxRouteBridge.startPopGesture<T>(
+            widget.route,
+            modeNotifier: _mode,
+          );
         },
         child: widget.child,
       ),
@@ -336,9 +340,10 @@ class _PredictiveBackScopeState<T> extends State<_PredictiveBackScope<T>>
     if (controller == null || navigator == null) return false;
 
     _predictiveBackActive = true;
-    widget.modeNotifier.value = _BackMotionMode.predictivePreview;
+    widget.modeNotifier.value = _BackMotionMode.cardPreview;
     navigator.didStartUserGesture();
-    controller.value = (1.0 - backEvent.progress).clamp(0.0, 1.0);
+    // 未松手期间严禁触达 0.0（防止触发 dismissed 提前消失）
+    controller.value = (1.0 - backEvent.progress).clamp(0.05, 1.0);
     return true;
   }
 
@@ -348,14 +353,14 @@ class _PredictiveBackScopeState<T> extends State<_PredictiveBackScope<T>>
     final AnimationController? controller =
         _ParallaxRouteBridge.controllerOf(widget.route);
     if (controller == null) return;
-    controller.value = (1.0 - backEvent.progress).clamp(0.0, 1.0);
+    controller.value = (1.0 - backEvent.progress).clamp(0.05, 1.0);
   }
 
   @override
   void handleCommitBackGesture() {
     if (!_predictiveBackActive) return;
     _predictiveBackActive = false;
-    widget.modeNotifier.value = _BackMotionMode.predictiveCommitted;
+    widget.modeNotifier.value = _BackMotionMode.cardCommitted;
 
     final AnimationController? controller =
         _ParallaxRouteBridge.controllerOf(widget.route);
@@ -521,20 +526,18 @@ class _ParallaxPageTransitionState extends State<_ParallaxPageTransition> {
         double opacity = 1.0;
         double radius = 0.0;
 
-        if (mode == _BackMotionMode.predictivePreview) {
-          // Android 预测性返回拖动预览：整页丝滑缩小至 90% 圆角悬浮卡片并微偏
-          scale = 1.0 - 0.10 * progress;
-          radius = 28.0 * math.min(1.0, progress * 1.6);
-          dx = width * 0.08 * progress * dirSign;
-        } else if (mode == _BackMotionMode.predictiveCommitted) {
-          // 预测性返回松手提交：保持圆角微缩卡片形态果断向右滑出
+        if (mode == _BackMotionMode.cardPreview) {
+          // 统一未松手预览态（无论边缘预测返回还是全屏右滑）：
+          // 整页平滑缩放到最小 90% 圆角悬浮卡片并微偏，画面始终留在屏幕内绝不消失
+          final double visualP = math.min(1.0, progress / 0.95);
+          scale = 1.0 - 0.10 * visualP;
+          radius = 28.0 * math.min(1.0, visualP * 1.6);
+          dx = width * 0.08 * visualP * dirSign;
+        } else if (mode == _BackMotionMode.cardCommitted) {
+          // 松手确认返回后：保持 90% 圆角悬浮卡片形态，果断向右滑出消失
           scale = 0.90;
           radius = 28.0;
           dx = width * progress * dirSign;
-        } else if (mode == _BackMotionMode.swipe) {
-          // 全屏 / 左边缘右滑返回：1:1 跟手向右滑出 + 柔顺圆角层次
-          dx = width * progress * dirSign;
-          radius = 24.0 * math.min(1.0, progress * 2.5);
         } else if (raw < 0.999) {
           // 默认点击进入/点击返回：Telegram 风 180ms 原地轻盈淡入 + 微缩放（0.96 → 1.0）
           scale = 0.96 + 0.04 * raw;
@@ -703,7 +706,8 @@ class _ParallaxBackGestureDetectorState<T>
   }
 
   void _handleDragCancel() {
-    _backGestureController?.dragEnd(0.0);
+    // 系统或竞争手势取消时一律回弹恢复全屏，绝不在未松手时误退出
+    _backGestureController?.dragCancel();
     _backGestureController = null;
   }
 
@@ -922,6 +926,7 @@ class _ParallaxBackGestureController<T> {
     required this.controller,
     required this.getIsActive,
     required this.getIsCurrent,
+    required this.modeNotifier,
   }) {
     navigator.didStartUserGesture();
   }
@@ -930,15 +935,32 @@ class _ParallaxBackGestureController<T> {
   final NavigatorState navigator;
   final ValueGetter<bool> getIsActive;
   final ValueGetter<bool> getIsCurrent;
+  final ValueNotifier<_BackMotionMode> modeNotifier;
 
   /// 触发惯性返回的最小水平甩动速度（屏幕宽/秒）。
   static const double _kMinFlingVelocity = 0.85;
 
-  /// 位移超过 42%（即 controller.value < 0.58）即触发返回。
-  static const double _kDismissThreshold = 0.58;
+  /// 未松手期间允许触及的最小进度值（严禁触达 0.0，确保不松手画面绝不消失）。
+  static const double _kMinHoldingValue = 0.05;
+
+  /// 松手时位移超过 28%（即 controller.value <= 0.72）即触发返回。
+  static const double _kDismissThreshold = 0.72;
 
   void dragUpdate(double delta) {
-    controller.value = (controller.value - delta).clamp(0.0, 1.0);
+    controller.value =
+        (controller.value - delta).clamp(_kMinHoldingValue, 1.0);
+  }
+
+  void dragCancel() {
+    controller.animateWith(
+      SpringSimulation(
+        AppParallaxPageTransitionsBuilder.kReleaseSpring,
+        controller.value,
+        1.0,
+        0.0,
+      ),
+    );
+    _stopUserGestureOnFinish();
   }
 
   void dragEnd(double velocity) {
@@ -967,6 +989,7 @@ class _ParallaxBackGestureController<T> {
         ),
       );
     } else {
+      modeNotifier.value = _BackMotionMode.cardCommitted;
       if (isCurrent) {
         navigator.pop();
       }
@@ -976,12 +999,16 @@ class _ParallaxBackGestureController<T> {
             AppParallaxPageTransitionsBuilder.kReleaseSpring,
             controller.value,
             0.0,
-            controllerVelocity.clamp(-12.0, 0.0),
+            math.min(-2.4, controllerVelocity.clamp(-12.0, 0.0)),
           ),
         );
       }
     }
 
+    _stopUserGestureOnFinish();
+  }
+
+  void _stopUserGestureOnFinish() {
     if (controller.isAnimating) {
       late AnimationStatusListener statusCallback;
       statusCallback = (AnimationStatus status) {
