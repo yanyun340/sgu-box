@@ -429,6 +429,12 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
           ),
           PopupMenuButton<_ChaoxingMenuAction>(
             tooltip: '更多操作',
+            popUpAnimationStyle: const AnimationStyle(
+              duration: Duration(milliseconds: 180),
+              reverseDuration: Duration(milliseconds: 130),
+              curve: Cubic(0.23, 1.0, 0.32, 1.0),
+              reverseCurve: Cubic(0.23, 1.0, 0.32, 1.0),
+            ),
             onSelected: _handleMenuSelected,
             itemBuilder: (_) => const [
               PopupMenuItem(

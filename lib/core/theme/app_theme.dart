@@ -352,6 +352,22 @@ class AppTheme {
           borderSide: BorderSide(color: p.primary, width: 1.5),
         ),
       ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: p.surface,
+        surfaceTintColor: Colors.transparent,
+        elevation: isDark ? 10 : 8,
+        shadowColor: Colors.black.withValues(alpha: isDark ? 0.45 : 0.16),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: p.glassBorder, width: 0.7),
+        ),
+        position: PopupMenuPosition.under,
+        textStyle: TextStyle(
+          fontSize: 14.5,
+          fontWeight: FontWeight.w500,
+          color: p.textPrimary,
+        ),
+      ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: isDark ? const Color(0xFF2C2C2E) : const Color(0xFF1C1C1E),

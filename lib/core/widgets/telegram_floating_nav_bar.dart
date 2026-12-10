@@ -181,10 +181,27 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
         : p.glassFill;
 
     final bottomPad = MediaQuery.paddingOf(context).bottom;
+    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     final scrimHeight =
         _barHeight + TelegramFloatingNavBar.bottomMargin + bottomPad + 18;
 
-    return Stack(
+    return IgnorePointer(
+      ignoring: keyboardVisible,
+      child: AnimatedSlide(
+        offset: keyboardVisible && !reduceMotion
+            ? const Offset(0, 1.2)
+            : Offset.zero,
+        duration: reduceMotion
+            ? Duration.zero
+            : const Duration(milliseconds: 180),
+        curve: _easeOutCurve,
+        child: AnimatedOpacity(
+          opacity: keyboardVisible ? 0.0 : 1.0,
+          duration: reduceMotion
+              ? Duration.zero
+              : const Duration(milliseconds: 150),
+          curve: _easeOutCurve,
+          child: Stack(
       alignment: Alignment.bottomCenter,
       children: [
         // 四 Tab 统一底部渐进柔雾遮罩层：消除滚动内容从悬浮胶囊下方锐利透出
@@ -480,6 +497,9 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
           ),
         ),
       ],
+          ),
+        ),
+      ),
     );
   }
 }
