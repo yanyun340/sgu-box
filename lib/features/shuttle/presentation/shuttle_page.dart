@@ -10,6 +10,8 @@ import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../../campus_map/data/cached_tile_provider.dart';
+import '../data/shuttle_live_service.dart';
+import 'live_shuttle_marker.dart';
 
 /// 学院小白（青程出行）校园观光车常驻候车站点
 @immutable
@@ -157,42 +159,43 @@ class _ShuttlePageState extends State<ShuttlePage>
     with TickerProviderStateMixin {
   final MapController _mapController = MapController();
   late final CachedDiskTileProvider _tileProvider;
+  late final ShuttleLiveService _liveService;
   ShuttleStop _selectedStop = ShuttleStop.stops.first;
+  String? _selectedBusId;
   AnimationController? _flyController;
 
   @override
   void initState() {
     super.initState();
     _tileProvider = CachedDiskTileProvider(layerKey: 'amap_vec_2x');
+    _liveService = ShuttleLiveService()..start();
   }
 
   @override
   void dispose() {
+    _liveService.dispose();
     _flyController?.dispose();
     _mapController.dispose();
     super.dispose();
   }
 
-  void _flyToStop(ShuttleStop stop) {
-    HapticFeedback.selectionClick();
-    setState(() => _selectedStop = stop);
-
+  void _flyToPoint(LatLng target, {double zoom = 16.6}) {
     final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     if (reduceMotion) {
-      _mapController.move(stop.location, 16.6);
+      _mapController.move(target, zoom);
       return;
     }
 
     final camera = _mapController.camera;
     final latTween = Tween<double>(
       begin: camera.center.latitude,
-      end: stop.location.latitude,
+      end: target.latitude,
     );
     final lngTween = Tween<double>(
       begin: camera.center.longitude,
-      end: stop.location.longitude,
+      end: target.longitude,
     );
-    final zoomTween = Tween<double>(begin: camera.zoom, end: 16.6);
+    final zoomTween = Tween<double>(begin: camera.zoom, end: zoom);
 
     _flyController?.stop();
     _flyController?.dispose();
@@ -211,6 +214,28 @@ class _ShuttlePageState extends State<ShuttlePage>
       );
     });
     ctrl.forward();
+  }
+
+  void _flyToStop(ShuttleStop stop) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _selectedStop = stop;
+      _selectedBusId = null;
+    });
+    _flyToPoint(stop.location);
+  }
+
+  void _selectBus(LiveShuttleBus bus) {
+    HapticFeedback.selectionClick();
+    setState(() => _selectedBusId = bus.busId);
+    _flyToPoint(bus.location, zoom: 17.0);
+  }
+
+  String _formatBusFreshness(LiveShuttleBus bus) {
+    final diffSec = DateTime.now().difference(bus.receivedAt).inSeconds;
+    if (diffSec < 10) return '刚刚更新';
+    if (diffSec < 60) return '$diffSec 秒前更新';
+    return '${diffSec ~/ 60} 分钟前更新';
   }
 
   Future<void> _openQingchengWeChat() async {
@@ -380,71 +405,186 @@ class _ShuttlePageState extends State<ShuttlePage>
                   );
                 }).toList(growable: false),
               ),
+              ValueListenableBuilder<ShuttleLiveSnapshot>(
+                valueListenable: _liveService.notifier,
+                builder: (context, live, _) {
+                  if (live.activeBuses.isEmpty) {
+                    return const MarkerLayer(markers: []);
+                  }
+                  return MarkerLayer(
+                    markers: live.activeBuses.map((bus) {
+                      final selected = _selectedBusId == bus.busId;
+                      return Marker(
+                        point: bus.location,
+                        width: 76,
+                        height: 48,
+                        alignment: Alignment.center,
+                        child: LiveShuttleMarker(
+                          bus: bus,
+                          selected: selected,
+                          onTap: () => _selectBus(bus),
+                        ),
+                      );
+                    }).toList(growable: false),
+                  );
+                },
+              ),
             ],
           ),
           ),
 
-          // 2. 顶部毛玻璃标题栏
+          // 2. 顶部毛玻璃标题栏 + 实时车位状态胶囊
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(22),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: p.surface.withValues(alpha: isDark ? 0.84 : 0.90),
-                      borderRadius: BorderRadius.circular(22),
-                      border: Border.all(color: p.glassBorder, width: 0.8),
-                    ),
-                    child: Row(
-                      children: [
-                        IconButton(
-                          tooltip: '返回',
-                          onPressed: () => context.pop(),
-                          icon: Icon(
-                            Icons.arrow_back_ios_new_rounded,
-                            size: 18,
-                            color: p.textPrimary,
-                          ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(22),
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 4,
                         ),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                '学院小白 · 校园观光车',
-                                style: TextStyle(
-                                  fontSize: 15.5,
-                                  fontWeight: FontWeight.w800,
-                                  color: p.textPrimary,
-                                ),
+                        decoration: BoxDecoration(
+                          color: p.surface.withValues(alpha: isDark ? 0.84 : 0.90),
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(color: p.glassBorder, width: 0.8),
+                        ),
+                        child: Row(
+                          children: [
+                            IconButton(
+                              tooltip: '返回',
+                              onPressed: () => context.pop(),
+                              icon: Icon(
+                                Icons.arrow_back_ios_new_rounded,
+                                size: 18,
+                                color: p.textPrimary,
                               ),
-                              Text(
-                                ShuttleStop.officialLineInfo,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: p.textSecondary,
-                                ),
+                            ),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '学院小白 · 校园观光车',
+                                    style: TextStyle(
+                                      fontSize: 15.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: p.textPrimary,
+                                    ),
+                                  ),
+                                  Text(
+                                    ShuttleStop.officialLineInfo,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: p.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: () => context.push('/campus-map'),
+                              icon: const Icon(Icons.map_outlined, size: 16),
+                              label: const Text('全校图', style: TextStyle(fontSize: 12.5)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  ValueListenableBuilder<ShuttleLiveSnapshot>(
+                    valueListenable: _liveService.notifier,
+                    builder: (context, live, _) {
+                      final (dotColor, statusText) = switch (live.status) {
+                        ShuttleLiveStatus.connected when live.activeBuses.isNotEmpty => (
+                          shuttleColor,
+                          '实时追踪中 · ${live.activeBuses.length} 辆小白车运行中',
+                        ),
+                        ShuttleLiveStatus.connected => (
+                          const Color(0xFFD97706),
+                          '已连接 · 当前时段暂无活跃车辆',
+                        ),
+                        ShuttleLiveStatus.connecting => (
+                          const Color(0xFF0284C7),
+                          '正在连接实时车位…',
+                        ),
+                        ShuttleLiveStatus.error => (
+                          const Color(0xFFDC2626),
+                          live.errorMessage ?? '实时通道重连中…',
+                        ),
+                        ShuttleLiveStatus.disconnected => (
+                          p.textTertiary,
+                          '实时车位未连接',
+                        ),
+                      };
+
+                      return GestureDetector(
+                        onTap: live.activeBuses.isNotEmpty
+                            ? () => _selectBus(live.activeBuses.first)
+                            : null,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: p.surface.withValues(alpha: isDark ? 0.86 : 0.94),
+                            borderRadius: BorderRadius.circular(99),
+                            border: Border.all(
+                              color: dotColor.withValues(alpha: 0.35),
+                              width: 0.9,
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.08),
+                                blurRadius: 8,
+                                offset: const Offset(0, 2),
                               ),
                             ],
                           ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 7,
+                                height: 7,
+                                decoration: BoxDecoration(
+                                  color: dotColor,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                statusText,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: p.textPrimary,
+                                ),
+                              ),
+                              if (live.activeBuses.isNotEmpty) ...[
+                                const SizedBox(width: 4),
+                                Icon(
+                                  Icons.my_location_rounded,
+                                  size: 13,
+                                  color: dotColor,
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
-                        TextButton.icon(
-                          onPressed: () => context.push('/campus-map'),
-                          icon: const Icon(Icons.map_outlined, size: 16),
-                          label: const Text('全校图', style: TextStyle(fontSize: 12.5)),
-                        ),
-                      ],
-                    ),
+                      );
+                    },
                   ),
-                ),
+                ],
               ),
             ),
           ),
@@ -506,40 +646,92 @@ class _ShuttlePageState extends State<ShuttlePage>
                         ),
                       ),
                       const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                      ValueListenableBuilder<ShuttleLiveSnapshot>(
+                        valueListenable: _liveService.notifier,
+                        builder: (context, live, _) {
+                          LiveShuttleBus? selectedBus;
+                          if (_selectedBusId != null) {
+                            for (final b in live.activeBuses) {
+                              if (b.busId == _selectedBusId) {
+                                selectedBus = b;
+                                break;
+                              }
+                            }
+                          }
+                          if (selectedBus != null) {
+                            return Row(
                               children: [
-                                Text(
-                                  _selectedStop.name,
-                                  style: TextStyle(
-                                    fontSize: 14.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: p.textPrimary,
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '学院小白 · ${selectedBus.busCode}',
+                                        style: TextStyle(
+                                          fontSize: 14.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: p.textPrimary,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        '${_formatBusFreshness(selectedBus)} · 实时 GPS 追踪中',
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          color: shuttleColor,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  _selectedStop.desc,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: p.textSecondary,
+                                IconButton(
+                                  tooltip: '聚焦车辆',
+                                  onPressed: () => _selectBus(selectedBus!),
+                                  icon: const Icon(
+                                    Icons.my_location_rounded,
+                                    color: shuttleColor,
                                   ),
                                 ),
                               ],
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: '导航到候车点',
-                            onPressed: () => _navigateToStop(_selectedStop),
-                            icon: Icon(
-                              Icons.directions_walk_rounded,
-                              color: p.primary,
-                            ),
-                          ),
-                        ],
+                            );
+                          }
+                          return Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _selectedStop.name,
+                                      style: TextStyle(
+                                        fontSize: 14.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: p.textPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      _selectedStop.desc,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: p.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: '导航到候车点',
+                                onPressed: () => _navigateToStop(_selectedStop),
+                                icon: Icon(
+                                  Icons.directions_walk_rounded,
+                                  color: p.primary,
+                                ),
+                              ),
+                            ],
+                          );
+                        },
                       ),
                       const SizedBox(height: 12),
                       Row(

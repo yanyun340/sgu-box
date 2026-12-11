@@ -12,6 +12,8 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../../laundry/domain/laundry_machine.dart';
 import '../../laundry/presentation/laundry_controller.dart';
+import '../../shuttle/data/shuttle_live_service.dart';
+import '../../shuttle/presentation/live_shuttle_marker.dart';
 import '../data/cached_tile_provider.dart';
 import '../data/sgu_campus_pois.dart';
 
@@ -32,8 +34,10 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
   late final CachedDiskTileProvider _vectorProvider;
   late final CachedDiskTileProvider _satelliteProvider;
   late final CachedDiskTileProvider _roadOverlayProvider;
+  late final ShuttleLiveService _shuttleLiveService;
 
   bool _isSatellite = false;
+  bool _showLiveShuttle = false;
   LaundryCampus _activeCampus = LaundryCampus.main;
   CampusPoiCategory? _selectedCategory;
   String _query = '';
@@ -47,15 +51,27 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
     _vectorProvider = CachedDiskTileProvider(layerKey: 'amap_vec_2x');
     _satelliteProvider = CachedDiskTileProvider(layerKey: 'amap_sat');
     _roadOverlayProvider = CachedDiskTileProvider(layerKey: 'amap_road');
+    _shuttleLiveService = ShuttleLiveService();
   }
 
   @override
   void dispose() {
+    _shuttleLiveService.dispose();
     _flyController?.dispose();
     _searchCtrl.dispose();
     _searchFocus.dispose();
     _mapController.dispose();
     super.dispose();
+  }
+
+  void _toggleLiveShuttle() {
+    HapticFeedback.selectionClick();
+    setState(() => _showLiveShuttle = !_showLiveShuttle);
+    if (_showLiveShuttle) {
+      _shuttleLiveService.start();
+    } else {
+      _shuttleLiveService.stop();
+    }
   }
 
   void _animatedMove(LatLng destLocation, double destZoom) {
@@ -279,6 +295,45 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                   );
                 }).toList(growable: false),
               ),
+              if (_showLiveShuttle)
+                ValueListenableBuilder<ShuttleLiveSnapshot>(
+                  valueListenable: _shuttleLiveService.notifier,
+                  builder: (context, live, _) {
+                    if (live.activeBuses.isEmpty) {
+                      return const MarkerLayer(markers: []);
+                    }
+                    return MarkerLayer(
+                      markers: live.activeBuses.map((bus) {
+                        return Marker(
+                          point: bus.location,
+                          width: 76,
+                          height: 48,
+                          alignment: Alignment.center,
+                          child: LiveShuttleMarker(
+                            bus: bus,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              _animatedMove(bus.location, 17.0);
+                              ScaffoldMessenger.of(context)
+                                ..hideCurrentSnackBar()
+                                ..showSnackBar(
+                                  SnackBar(
+                                    content: Text('学院小白 · ${bus.busCode} 实时运行中'),
+                                    duration: const Duration(seconds: 2),
+                                    behavior: SnackBarBehavior.floating,
+                                    action: SnackBarAction(
+                                      label: '专线页',
+                                      onPressed: () => context.push('/shuttle'),
+                                    ),
+                                  ),
+                                );
+                            },
+                          ),
+                        );
+                      }).toList(growable: false),
+                    );
+                  },
+                ),
             ],
           ),
           ),
@@ -469,13 +524,31 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
             ),
           ),
 
-          // 3. 右侧悬浮控制组（矢量/卫星、校区飞镜、缩放）
+          // 3. 右侧悬浮控制组（小白车叠加、矢量/卫星、校区飞镜、缩放）
           Positioned(
             right: 14,
             bottom: _selectedPoi != null ? 210 : 34,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                ValueListenableBuilder<ShuttleLiveSnapshot>(
+                  valueListenable: _shuttleLiveService.notifier,
+                  builder: (context, live, _) {
+                    final count = live.activeBuses.length;
+                    final label = !_showLiveShuttle
+                        ? '小白车'
+                        : (count > 0 ? '小白($count)' : '追踪中');
+                    return _FloatingMapButton(
+                      isDark: isDark,
+                      icon: Icons.electric_car_rounded,
+                      label: label,
+                      active: _showLiveShuttle,
+                      activeColor: LiveShuttleMarker.shuttleAccent,
+                      onTap: _toggleLiveShuttle,
+                    );
+                  },
+                ),
+                const SizedBox(height: 8),
                 _FloatingMapButton(
                   isDark: isDark,
                   icon: _isSatellite
@@ -694,16 +767,21 @@ class _FloatingMapButton extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onTap,
+    this.active = false,
+    this.activeColor,
   });
 
   final bool isDark;
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+  final bool active;
+  final Color? activeColor;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final tint = active ? (activeColor ?? p.primary) : null;
     return _GlassBar(
       isDark: isDark,
       borderRadius: 14,
@@ -715,14 +793,14 @@ class _FloatingMapButton extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 19, color: p.textPrimary),
+              Icon(icon, size: 19, color: tint ?? p.textPrimary),
               const SizedBox(height: 2),
               Text(
                 label,
                 style: TextStyle(
                   fontSize: 10,
                   fontWeight: FontWeight.w700,
-                  color: p.textSecondary,
+                  color: tint ?? p.textSecondary,
                 ),
               ),
             ],
