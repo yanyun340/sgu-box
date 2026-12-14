@@ -358,23 +358,25 @@ class _WaterPageState extends ConsumerState<WaterPage>
                       ? null
                       : () => notifier.loadCaptcha(vendor, _phoneCtrl.text),
                   child: Container(
-                    width: 112,
+                    width: 136,
                     height: 48,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 4,
+                    ),
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: p.surfaceMuted,
+                      color: vState.captcha != null
+                          ? Colors.white
+                          : p.surfaceMuted,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: p.border, width: 0.5),
                     ),
                     child: vState.captcha != null
-                        ? ClipRRect(
-                            borderRadius: BorderRadius.circular(11),
-                            child: Image.memory(
-                              vState.captcha!.imageBytes,
-                              width: 112,
-                              height: 48,
-                              fit: BoxFit.cover,
-                            ),
+                        ? Image.memory(
+                            vState.captcha!.imageBytes,
+                            fit: BoxFit.contain,
+                            filterQuality: FilterQuality.medium,
                           )
                         : Text(
                             '获取图形码',
