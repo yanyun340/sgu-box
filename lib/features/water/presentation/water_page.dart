@@ -800,13 +800,20 @@ class _WaterPageState extends ConsumerState<WaterPage>
     );
   }
 
+  /// 塔内生活微信小程序 AppId（用于余额充值、换绑宿舍等一键直跳）
+  static const String _taneiWeChatAppId = 'wx84732f48e1b8578f';
+
   Widget _buildFallbackCard(BuildContext context, WaterVendor vendor) {
     final p = context.palette;
     final isTanei = vendor == WaterVendor.tanei;
     return TactileCard(
       onTap: () {
         if (isTanei) {
-          LaunchService.openWeChatScan(context, sceneHint: '塔内生活');
+          LaunchService.openWeChatMiniProgram(
+            context,
+            appId: _taneiWeChatAppId,
+            miniProgramName: '塔内生活',
+          );
         } else {
           LaunchService.openQuzhiAlipay(context);
         }
@@ -815,9 +822,9 @@ class _WaterPageState extends ConsumerState<WaterPage>
       child: Row(
         children: [
           Icon(
-            isTanei ? Icons.qr_code_scanner_rounded : Icons.bolt_rounded,
+            Icons.account_balance_wallet_outlined,
             size: 20,
-            color: p.textSecondary,
+            color: p.primary,
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -825,7 +832,7 @@ class _WaterPageState extends ConsumerState<WaterPage>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  isTanei ? '应急兜底：微信扫一扫（塔内生活）' : '应急兜底：支付宝免广告直达（趣智校园）',
+                  isTanei ? '余额充值 / 换绑宿舍（跳转塔内生活）' : '余额充值 / 蓝牙用水（跳转趣智小程序）',
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
@@ -835,8 +842,8 @@ class _WaterPageState extends ConsumerState<WaterPage>
                 const SizedBox(height: 2),
                 Text(
                   isTanei
-                      ? '需要充值、换绑宿舍或网络波动时可一键扫码'
-                      : '蓝牙水表、充值或官方异常时一键直达支付宝小程序',
+                      ? '一键直达「塔内生活」微信小程序，支持充值与绑定宿舍'
+                      : '一键直达支付宝「趣智校园」免广告小程序，支持充值与蓝牙开阀',
                   style: TextStyle(fontSize: 11.5, color: p.textTertiary),
                 ),
               ],

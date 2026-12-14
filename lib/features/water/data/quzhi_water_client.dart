@@ -193,21 +193,28 @@ class QuzhiWaterClient implements WaterProviderClient {
     );
   }
 
-  /// 解析 `/account/wallet` 响应（兼容 `money` 为字符串及 `accountRealMoney` 数值）
+  /// 解析 `/account/wallet` 响应：
+  /// 优先使用 `money` / `accountRealMoneyStr` 字符串字段（单位已为元）；
+  /// `accountRealMoney` 数值字段单位为**厘**（0.001 元），回退时需除以 1000。
   @visibleForTesting
   static double? parseWalletBalance(Map<String, dynamic> map) {
     final data = map['data'];
     if (data is! Map<String, dynamic>) return null;
-    double? toDouble(dynamic v) {
-      if (v is num) return v.toDouble();
+    double? parseStr(dynamic v) {
       if (v is String && v.trim().isNotEmpty) return double.tryParse(v.trim());
       return null;
     }
 
-    return toDouble(data['accountRealMoney']) ??
-        toDouble(data['money']) ??
-        toDouble(data['balance']) ??
-        toDouble(data['totalMoney']);
+    final yuanFromStr =
+        parseStr(data['money']) ?? parseStr(data['accountRealMoneyStr']);
+    if (yuanFromStr != null) return yuanFromStr;
+
+    final milli = (data['accountRealMoney'] as num?)?.toDouble();
+    if (milli != null) return milli / 1000.0;
+
+    final fallback = (data['balance'] as num?)?.toDouble() ??
+        (data['totalMoney'] as num?)?.toDouble();
+    return fallback;
   }
 
   @override
@@ -336,6 +343,114 @@ class QuzhiWaterClient implements WaterProviderClient {
     );
   }
 
+  /// 从最近消费账单自动识别用户常用水表的 `deviceSnCode` 与名称（免手输 MAC）
+  Future<WaterDevice?> _discoverRecentDeviceFromBills(
+    WaterCredentials creds, {
+    double? balance,
+  }) async {
+    final now = DateTime.now();
+    final months = <String>[
+      '${now.year}-${now.month.toString().padLeft(2, '0')}',
+      () {
+        final prev = DateTime(now.year, now.month - 1, 1);
+        return '${prev.year}-${prev.month.toString().padLeft(2, '0')}';
+      }(),
+    ];
+
+    for (final month in months) {
+      try {
+        final listMap = await _unwrap(
+          _dio.get<dynamic>(
+            '/order/query/account/bill/list',
+            queryParameters: {
+              ..._authFields(creds),
+              'month': month,
+              'billRequestType': 2,
+            },
+            options: _options(creds),
+          ),
+        );
+        final candidate = parseLatestBillSummary(listMap);
+        if (candidate == null) continue;
+
+        final detailMap = await _unwrap(
+          _dio.get<dynamic>(
+            '/order/query/account/bill/detail',
+            queryParameters: {
+              ..._authFields(creds),
+              'orderId': candidate.orderId,
+              'consumeDate': candidate.consumeDate,
+            },
+            options: _options(creds),
+          ),
+        );
+        final device = parseBillDetailDevice(
+          detailMap,
+          fallbackName: candidate.description,
+          balance: balance,
+        );
+        if (device != null) return device;
+      } on WaterSessionExpiredException {
+        rethrow;
+      } catch (_) {
+        // 账单为空或网络抖动时继续尝试上月
+      }
+    }
+    return null;
+  }
+
+  /// 提取最近一条含 orderId 与 consumeDate 的消费账单摘要
+  @visibleForTesting
+  static ({String orderId, String consumeDate, String description})?
+      parseLatestBillSummary(Map<String, dynamic> map) {
+    final data = map['data'];
+    final List<dynamic>? list = data is List
+        ? data
+        : (data is Map<String, dynamic>
+            ? (data['list'] as List? ?? data['records'] as List?)
+            : null);
+    if (list == null) return null;
+    for (final item in list) {
+      if (item is! Map<String, dynamic>) continue;
+      final dto = item['consumeBillDTO'] is Map<String, dynamic>
+          ? item['consumeBillDTO'] as Map<String, dynamic>
+          : item;
+      final orderId = dto['orderId']?.toString() ?? '';
+      final consumeDate = dto['consumeDate']?.toString() ?? '';
+      if (orderId.isEmpty || consumeDate.isEmpty) continue;
+      final desc = dto['description']?.toString() ?? '';
+      return (orderId: orderId, consumeDate: consumeDate, description: desc);
+    }
+    return null;
+  }
+
+  /// 从账单详情中解析 `deviceSnCode` 构建默认设备
+  @visibleForTesting
+  static WaterDevice? parseBillDetailDevice(
+    Map<String, dynamic> map, {
+    String fallbackName = '',
+    double? balance,
+  }) {
+    final data = map['data'];
+    if (data is! Map<String, dynamic>) return null;
+    final snCode = data['deviceSnCode']?.toString().trim() ?? '';
+    if (snCode.isEmpty) return null;
+    final rawDesc = (data['description']?.toString() ?? fallbackName).trim();
+    final cleanName = rawDesc.contains(':')
+        ? rawDesc.substring(rawDesc.indexOf(':') + 1).trim()
+        : rawDesc;
+    return WaterDevice(
+      vendor: WaterVendor.quzhi,
+      deviceId: snCode,
+      imeiOrSn: snCode,
+      displayName: cleanName.isNotEmpty ? cleanName : '趣智常用水表',
+      isOnline: true,
+      statusDesc: '已从账单自动识别',
+      balance: balance,
+      withholdFee: (data['preDeductMoney'] as num?)?.toDouble(),
+    );
+  }
+
   @override
   Future<WaterDevice?> fetchDeviceStatus(
     WaterCredentials creds, {
@@ -343,7 +458,13 @@ class QuzhiWaterClient implements WaterProviderClient {
   }) async {
     final balance = await fetchBalance(creds);
     if (boundIdentifier == null || boundIdentifier.trim().isEmpty) {
-      // 尚未绑定具体设备时返回账号摘要占位，供页面显示余额并引导绑定
+      // 趣智服务端无「已绑定设备」列表接口，优先从近期消费账单自动识别常用水表
+      final discovered = await _discoverRecentDeviceFromBills(
+        creds,
+        balance: balance,
+      );
+      if (discovered != null) return discovered;
+
       return WaterDevice(
         vendor: WaterVendor.quzhi,
         deviceId: '',

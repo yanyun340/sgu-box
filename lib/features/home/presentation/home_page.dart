@@ -92,19 +92,23 @@ class HomePage extends ConsumerWidget {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(
-                  Icons.qr_code_scanner_rounded,
+                  Icons.account_balance_wallet_outlined,
                   color: p.textSecondary,
                 ),
-                title: const Text('应急兜底：微信扫一扫（塔内生活）'),
+                title: const Text('充值 / 换绑：跳转塔内生活小程序'),
                 onTap: () {
                   Navigator.pop(ctx);
-                  LaunchService.openWeChatScan(context, sceneHint: '塔内生活');
+                  LaunchService.openWeChatMiniProgram(
+                    context,
+                    appId: 'wx84732f48e1b8578f',
+                    miniProgramName: '塔内生活',
+                  );
                 },
               ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(Icons.bolt_rounded, color: p.textSecondary),
-                title: const Text('应急兜底：支付宝免广告直达（趣智校园）'),
+                title: const Text('充值 / 蓝牙：跳转趣智支付宝小程序'),
                 onTap: () {
                   Navigator.pop(ctx);
                   LaunchService.openQuzhiAlipay(context);

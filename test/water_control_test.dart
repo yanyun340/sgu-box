@@ -332,21 +332,51 @@ void main() {
       expect(creds.isValid, isTrue);
     });
 
-    test('parseWalletBalance 兼容 money 为字符串和 accountRealMoney 为数值', () {
+    test('parseWalletBalance 优先读取元单位 money 字符串，accountRealMoney 按厘转元', () {
       expect(
         QuzhiWaterClient.parseWalletBalance({
           'success': true,
-          'data': {'accountRealMoney': 16.76, 'money': '16.76'},
+          'data': {'accountRealMoney': 3520, 'money': '3.52'},
         }),
-        16.76,
+        3.52,
       );
       expect(
         QuzhiWaterClient.parseWalletBalance({
           'success': true,
-          'data': {'money': '8.50'},
+          'data': {'accountRealMoney': 3520},
         }),
-        8.50,
+        3.52,
       );
+    });
+
+    test('parseLatestBillSummary & parseBillDetailDevice 从账单自动识别趣智水表', () {
+      final summary = QuzhiWaterClient.parseLatestBillSummary({
+        'success': true,
+        'data': [
+          {
+            'consumeBillDTO': {
+              'orderId': '9564403',
+              'consumeDate': '2026-12-13 21:10:00',
+              'description': '热水:丹枫苑3栋405',
+            },
+          },
+        ],
+      });
+      expect(summary, isNotNull);
+      expect(summary!.orderId, '9564403');
+
+      final dev = QuzhiWaterClient.parseBillDetailDevice({
+        'success': true,
+        'data': {
+          'deviceSnCode': 'SN20260001',
+          'description': '热水:丹枫苑3栋405',
+          'preDeductMoney': 5.0,
+        },
+      }, balance: 3.52);
+      expect(dev, isNotNull);
+      expect(dev!.imeiOrSn, 'SN20260001');
+      expect(dev.displayName, '丹枫苑3栋405');
+      expect(dev.balance, 3.52);
     });
   });
 
