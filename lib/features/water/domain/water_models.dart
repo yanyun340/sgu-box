@@ -38,6 +38,8 @@ class WaterDevice {
     this.statusDesc = '在线',
     this.isBleOnly = false,
     this.balance,
+    this.publicBalance,
+    this.publicGivenBalance,
     this.supplyTimes = const [],
     this.isSupplyOpen = true,
     this.withholdFee,
@@ -56,6 +58,10 @@ class WaterDevice {
   final String statusDesc;
   final bool isBleOnly;
   final double? balance;
+
+  /// 塔内生活宿舍公共账户余额（共用模式：直接在物理水表滑动开启）
+  final double? publicBalance;
+  final double? publicGivenBalance;
   final List<String> supplyTimes;
   final bool isSupplyOpen;
   final double? withholdFee;
@@ -88,6 +94,8 @@ class WaterDevice {
     String? statusDesc,
     bool? isBleOnly,
     double? balance,
+    double? publicBalance,
+    double? publicGivenBalance,
     List<String>? supplyTimes,
     bool? isSupplyOpen,
     double? withholdFee,
@@ -106,6 +114,8 @@ class WaterDevice {
       statusDesc: statusDesc ?? this.statusDesc,
       isBleOnly: isBleOnly ?? this.isBleOnly,
       balance: balance ?? this.balance,
+      publicBalance: publicBalance ?? this.publicBalance,
+      publicGivenBalance: publicGivenBalance ?? this.publicGivenBalance,
       supplyTimes: supplyTimes ?? this.supplyTimes,
       isSupplyOpen: isSupplyOpen ?? this.isSupplyOpen,
       withholdFee: withholdFee ?? this.withholdFee,
@@ -126,6 +136,8 @@ class WaterDevice {
         'statusDesc': statusDesc,
         'isBleOnly': isBleOnly,
         'balance': balance,
+        'publicBalance': publicBalance,
+        'publicGivenBalance': publicGivenBalance,
         'supplyTimes': supplyTimes,
         'isSupplyOpen': isSupplyOpen,
         'withholdFee': withholdFee,
@@ -151,6 +163,8 @@ class WaterDevice {
       statusDesc: map['statusDesc']?.toString() ?? '在线',
       isBleOnly: map['isBleOnly'] as bool? ?? false,
       balance: (map['balance'] as num?)?.toDouble(),
+      publicBalance: (map['publicBalance'] as num?)?.toDouble(),
+      publicGivenBalance: (map['publicGivenBalance'] as num?)?.toDouble(),
       supplyTimes: (map['supplyTimes'] as List?)
               ?.map((e) => e.toString())
               .toList(growable: false) ??

@@ -205,8 +205,20 @@ class TaneiWaterClient implements WaterProviderClient {
         options: _authOptions(creds),
       ),
     );
-    var device = parseAccountWcm(map);
-    if (device == null) return null;
+    final parsed = parseAccountWcm(map);
+    if (parsed == null) return null;
+    WaterDevice device = parsed;
+
+    // 个人模式扣的是个人账户余额（/user/getAccountInfo -> data.accountInfo.balance），
+    // 与 queryAccountWcm 返回的宿舍公共账户余额（publicBalance）相互独立。
+    try {
+      final personalBalance = await fetchBalance(creds);
+      if (personalBalance != null) {
+        device = device.copyWith(balance: personalBalance);
+      }
+    } catch (_) {
+      // 忽略个人余额拉取偶发失败
+    }
 
     // 顺手拉取计费与自动关阀配置（失败不影响主流程）
     if (device.deviceId.isNotEmpty) {
@@ -317,27 +329,29 @@ class TaneiWaterClient implements WaterProviderClient {
 
   @override
   Future<double?> fetchBalance(WaterCredentials creds) async {
-    try {
-      final map = await _unwrap(
-        _dio.get<dynamic>(
-          '/user/getAccountInfo',
-          options: _authOptions(creds),
-        ),
-      );
-      final data = map['data'];
-      if (data is Map<String, dynamic>) {
-        final direct = (data['balance'] as num?)?.toDouble();
-        if (direct != null) return direct;
-        final account = data['account'];
-        if (account is Map<String, dynamic>) {
-          return (account['balance'] as num?)?.toDouble();
-        }
-      }
-    } catch (_) {
-      // 回退到 queryAccountWcm 读余额
-    }
-    final dev = await fetchDeviceStatus(creds);
-    return dev?.balance;
+    final map = await _unwrap(
+      _dio.get<dynamic>(
+        '/user/getAccountInfo',
+        options: _authOptions(creds),
+      ),
+    );
+    return parsePersonalBalance(map);
+  }
+
+  /// 解析 `/user/getAccountInfo` 个人账户可用余额（`data.accountInfo.balance + givenBalance`）
+  @visibleForTesting
+  static double? parsePersonalBalance(Map<String, dynamic> map) {
+    final data = map['data'];
+    if (data is! Map<String, dynamic>) return null;
+    final info = data['accountInfo'] is Map<String, dynamic>
+        ? data['accountInfo'] as Map<String, dynamic>
+        : (data['account'] is Map<String, dynamic>
+            ? data['account'] as Map<String, dynamic>
+            : data);
+    final base = (info['balance'] as num?)?.toDouble();
+    final given = (info['givenBalance'] as num?)?.toDouble() ?? 0.0;
+    if (base == null) return null;
+    return base + given;
   }
 
   /// 解析 `queryAccountWcm` 响应（公开供单元测试校验）
@@ -358,7 +372,8 @@ class TaneiWaterClient implements WaterProviderClient {
     final roomName = obj['roomName']?.toString() ?? '';
     final status = (obj['status'] as num?)?.toInt() ?? 0;
     final statusDesc = obj['statusDesc']?.toString() ?? (status == 0 ? '在线' : '离线');
-    final balance = (obj['balance'] as num?)?.toDouble();
+    final publicBalance = (obj['balance'] as num?)?.toDouble();
+    final publicGivenBalance = (obj['givenBalance'] as num?)?.toDouble();
     final supplyOpen = obj['hotWaterSupplyOpen'] as bool? ?? true;
     final supportBle = obj['supportBle'] as bool? ?? false;
     final supplyTimes = (obj['hotWaterSupplyTime'] as List?)
@@ -380,7 +395,8 @@ class TaneiWaterClient implements WaterProviderClient {
       isOnline: status == 0,
       statusDesc: statusDesc,
       isBleOnly: supportBle,
-      balance: balance,
+      publicBalance: publicBalance,
+      publicGivenBalance: publicGivenBalance,
       supplyTimes: supplyTimes,
       isSupplyOpen: supplyOpen,
     );

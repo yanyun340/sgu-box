@@ -240,11 +240,27 @@ void main() {
       expect(merged.shortLabel, '丁香苑A 606');
       expect(merged.isOnline, isTrue);
       expect(merged.isBleOnly, isFalse);
-      expect(merged.balance, 22.5);
+      expect(merged.publicBalance, 22.5);
+      expect(merged.balance, isNull);
       expect(merged.withholdFee, 5.0);
       expect(merged.autoOffSeconds, 300);
       expect(merged.isBalanceInsufficient, isFalse);
       expect(merged.supplyTimes, hasLength(2));
+    });
+
+    test('parsePersonalBalance 正确解析 getAccountInfo 嵌套的 accountInfo.balance', () {
+      final balance = TaneiWaterClient.parsePersonalBalance({
+        'code': 0,
+        'msg': '执行成功',
+        'data': {
+          'accountInfo': {
+            'balance': 16.16,
+            'givenBalance': 0.5,
+            'frozenBalance': 0.0,
+          },
+        },
+      });
+      expect(balance, 16.66);
     });
 
     test('parseOrderInfo 区分开启中与自动结束状态', () {

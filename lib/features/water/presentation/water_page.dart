@@ -608,7 +608,7 @@ class _WaterPageState extends ConsumerState<WaterPage>
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Text(
-                        '账户余额',
+                        vendor == WaterVendor.tanei ? '个人余额' : '账户余额',
                         style: TextStyle(
                           fontSize: 11,
                           color: p.textTertiary,
@@ -630,6 +630,42 @@ class _WaterPageState extends ConsumerState<WaterPage>
                 ),
             ],
           ),
+
+          // 塔内生活：宿舍公共账户余额展示（共用模式直接在热水表滑动开启）
+          if (vendor == WaterVendor.tanei &&
+              device != null &&
+              device.publicBalance != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: p.surfaceMuted.withValues(alpha: isDark ? 0.4 : 0.55),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    CupertinoIcons.group,
+                    size: 15,
+                    color: p.textSecondary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '宿舍公共余额 ¥${device.publicBalance!.toStringAsFixed(2)}'
+                      '${(device.publicGivenBalance ?? 0) > 0 ? '（含补贴 ¥${device.publicGivenBalance!.toStringAsFixed(2)}）' : ''}'
+                      ' · 共用模式在水表直接滑动开启',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: p.textSecondary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
 
           // 供水时段与自动关阀信息
           if (device != null &&
