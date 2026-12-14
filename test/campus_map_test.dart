@@ -134,6 +134,16 @@ void main() {
         isNull,
       );
       expect(LaunchService.quzhiAlipayAppId, '2018090661238647');
+      final pddIdUri = Uri.parse(LaunchService.pddIdentityCodeScheme);
+      expect(pddIdUri.scheme, 'pinduoduo');
+      expect(pddIdUri.host, 'com.xunmeng.pinduoduo');
+      expect(pddIdUri.path, '/mdkd/package');
+      expect(pddIdUri.queryParameters['tab'], 'ID_CODE');
+      expect(pddIdUri.queryParameters['needs_login'], '1');
+      expect(
+        LaunchService.pddPackageScheme,
+        'pinduoduo://com.xunmeng.pinduoduo/mdkd/package',
+      );
     });
   });
 }

@@ -133,6 +133,28 @@ class LaunchService {
     }
   }
 
+  /// 拼多多官方「桌面身份码快捷方式」同款 DeepLink（直达快递身份码页）
+  static const String pddIdentityCodeScheme =
+      'pinduoduo://com.xunmeng.pinduoduo/mdkd/package?tab=ID_CODE&needs_login=1';
+
+  /// 拼多多快递包裹 / 取件页 DeepLink（二级兜底）
+  static const String pddPackageScheme =
+      'pinduoduo://com.xunmeng.pinduoduo/mdkd/package';
+
+  /// 一键直达拼多多 App「快递身份码」页（零配置，跳过首页）
+  static Future<void> openPinduoduoIdentityCode(BuildContext context) async {
+    final uris = [
+      Uri.parse(pddIdentityCodeScheme),
+      Uri.parse(pddPackageScheme),
+    ];
+    for (final uri in uris) {
+      if (await _tryLaunch(uri)) return;
+    }
+    if (context.mounted) {
+      await openPinduoduo(context);
+    }
+  }
+
   /// 一键唤起拼多多
   static Future<void> openPinduoduo(BuildContext context) async {
     if (_isAndroid) {

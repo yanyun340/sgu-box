@@ -1,0 +1,137 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:screen_brightness/screen_brightness.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+import '../../../core/services/launch_service.dart';
+import '../../../core/theme/app_theme.dart';
+
+/// 拼多多官方 H5 动态身份码（内置免重登持久化 WebView）
+/// 登录态 Cookie 仅保留在用户手机本地 WebView 容器中，不经过任何第三方服务器
+class PddCodeWebViewPage extends StatefulWidget {
+  const PddCodeWebViewPage({super.key});
+
+  static const String identityCodeUrl =
+      'https://m.pinduoduo.net/mdkd/identificationCode';
+  static const String loginUrl =
+      'https://m.pinduoduo.net/login.html?from=https%3A%2F%2Fm.pinduoduo.net%2Fmdkd%2FidentificationCode';
+
+  @override
+  State<PddCodeWebViewPage> createState() => _PddCodeWebViewPageState();
+}
+
+class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
+  static const _mobileUa =
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+
+  late final WebViewController _controller;
+  double _progress = 0;
+  bool _brightnessBoosted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setUserAgent(_mobileUa)
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onProgress: (p) {
+            if (mounted) setState(() => _progress = p / 100);
+          },
+          onNavigationRequest: (req) {
+            final uri = Uri.tryParse(req.url);
+            if (uri == null) return NavigationDecision.navigate;
+            // 阻止 H5 自动拉起外部拼多多客户端中断网页亮码，仅允许 http/https
+            if (uri.scheme != 'http' && uri.scheme != 'https') {
+              return NavigationDecision.prevent;
+            }
+            return NavigationDecision.navigate;
+          },
+        ),
+      )
+      ..loadRequest(Uri.parse(PddCodeWebViewPage.identityCodeUrl));
+  }
+
+  @override
+  void dispose() {
+    _restoreBrightness();
+    super.dispose();
+  }
+
+  Future<void> _toggleBrightness() async {
+    HapticFeedback.selectionClick();
+    final next = !_brightnessBoosted;
+    setState(() => _brightnessBoosted = next);
+    if (next) {
+      try {
+        await ScreenBrightness.instance.setApplicationScreenBrightness(0.95);
+      } catch (_) {}
+    } else {
+      await _restoreBrightness();
+    }
+  }
+
+  Future<void> _restoreBrightness() async {
+    try {
+      await ScreenBrightness.instance.resetApplicationScreenBrightness();
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('拼多多动态身份码'),
+        actions: [
+          IconButton(
+            tooltip: _brightnessBoosted ? '恢复默认亮度' : '高亮屏幕（便于扫码）',
+            icon: Icon(
+              _brightnessBoosted
+                  ? Icons.brightness_high_rounded
+                  : Icons.brightness_medium_outlined,
+              color: _brightnessBoosted ? AppColors.warning : null,
+            ),
+            onPressed: _toggleBrightness,
+          ),
+          TextButton(
+            onPressed: () =>
+                _controller.loadRequest(Uri.parse(PddCodeWebViewPage.loginUrl)),
+            child: const Text('手机登录'),
+          ),
+          IconButton(
+            tooltip: '回到身份码页',
+            icon: const Icon(Icons.qr_code_2_rounded),
+            onPressed: () => _controller.loadRequest(
+              Uri.parse(PddCodeWebViewPage.identityCodeUrl),
+            ),
+          ),
+          IconButton(
+            tooltip: '刷新',
+            icon: const Icon(Icons.refresh_rounded),
+            onPressed: () => _controller.reload(),
+          ),
+          IconButton(
+            tooltip: '直达拼多多 App 身份码',
+            icon: const Icon(Icons.open_in_new_rounded),
+            onPressed: () => LaunchService.openPinduoduoIdentityCode(context),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          if (_progress < 1.0)
+            LinearProgressIndicator(
+              value: _progress,
+              minHeight: 2,
+              backgroundColor: Colors.transparent,
+              color: AppColors.primary,
+            ),
+          Expanded(
+            child: WebViewWidget(controller: _controller),
+          ),
+        ],
+      ),
+    );
+  }
+}

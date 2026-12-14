@@ -18,6 +18,7 @@ import '../../../core/widgets/telegram_floating_nav_bar.dart';
 import '../domain/code_entry.dart';
 import '../domain/dynamic_code_provider.dart';
 import 'identity_code_controller.dart';
+import 'pdd_code_webview_page.dart';
 import 'pickup_codes_card.dart';
 
 class IdentityCodePage extends ConsumerStatefulWidget {
@@ -44,13 +45,15 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
   WebViewController? _cainiaoWebController;
   double _cainiaoProgress = 0;
   bool _cainiaoNeedsLogin = false;
+  WebViewController? _pddWebController;
+  double _pddProgress = 0;
+  bool _brightnessBoosted = false;
 
   @override
   void initState() {
     super.initState();
     final initialIdx = ref.read(identityCodeProvider).selectedIndex;
     _pageController = PageController(initialPage: initialIdx);
-    _boostBrightness();
 
     if (!kIsWeb) {
       _cainiaoWebController = WebViewController()
@@ -88,6 +91,27 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
           ),
         )
         ..loadRequest(Uri.parse(_cainiaoUrl));
+
+      _pddWebController = WebViewController()
+        ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..setUserAgent(_mobileUa)
+        ..setNavigationDelegate(
+          NavigationDelegate(
+            onProgress: (p) {
+              if (mounted) setState(() => _pddProgress = p / 100);
+            },
+            onNavigationRequest: (req) {
+              final uri = Uri.tryParse(req.url);
+              if (uri == null) return NavigationDecision.navigate;
+              // 阻止拼多多网页里的「打开拼多多APP」或自动唤端脚本打断内置亮码
+              if (uri.scheme != 'http' && uri.scheme != 'https') {
+                return NavigationDecision.prevent;
+              }
+              return NavigationDecision.navigate;
+            },
+          ),
+        )
+        ..loadRequest(Uri.parse(PddCodeWebViewPage.identityCodeUrl));
     }
 
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -110,6 +134,17 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     _pageController.dispose();
     _restoreBrightness();
     super.dispose();
+  }
+
+  Future<void> _toggleBrightness() async {
+    HapticFeedback.selectionClick();
+    final next = !_brightnessBoosted;
+    setState(() => _brightnessBoosted = next);
+    if (next) {
+      await _boostBrightness();
+    } else {
+      await _restoreBrightness();
+    }
   }
 
   Future<void> _boostBrightness() async {
@@ -142,7 +177,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
   void _openOriginalApp(CodePlatform platform) {
     switch (platform) {
       case CodePlatform.pinduoduo:
-        LaunchService.openPinduoduo(context);
+        LaunchService.openPinduoduoIdentityCode(context);
       case CodePlatform.cainiao:
         LaunchService.openTaobao(context);
       case CodePlatform.tuxi:
@@ -177,12 +212,13 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
       context.push('/cainiao-code');
       return;
     }
+    if (effectiveEntry.platform == CodePlatform.pinduoduo &&
+        !effectiveEntry.hasValue) {
+      context.push('/pdd-code');
+      return;
+    }
     if (!effectiveEntry.hasValue) {
-      if (effectiveEntry.platform == CodePlatform.pinduoduo) {
-        context.push('/pdd-login');
-      } else {
-        LaunchService.openTuxiAlipay(context);
-      }
+      LaunchService.openTuxiAlipay(context);
       return;
     }
     Navigator.of(context, rootNavigator: true).push(
@@ -548,13 +584,24 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     final platform = rawCurrent.platform;
     final current = state.effectiveEntry(rawCurrent);
     final hasNativeCode = platform != CodePlatform.cainiao && current.hasValue;
-    final canRefreshCurrent =
-        platform == CodePlatform.cainiao || state.isConfiguredFor(platform);
+    final canRefreshCurrent = platform == CodePlatform.cainiao ||
+        platform == CodePlatform.pinduoduo ||
+        state.isConfiguredFor(platform);
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('动态身份码'),
         actions: [
+          IconButton(
+            tooltip: _brightnessBoosted ? '恢复默认亮度' : '高亮屏幕（便于扫码）',
+            icon: Icon(
+              _brightnessBoosted
+                  ? Icons.brightness_high_rounded
+                  : Icons.brightness_medium_outlined,
+              color: _brightnessBoosted ? AppColors.warning : null,
+            ),
+            onPressed: _toggleBrightness,
+          ),
           if (hasNativeCode)
             IconButton(
               tooltip: rawCurrent.format == CodeFormat.barcode128
@@ -587,6 +634,9 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
                 if (platform == CodePlatform.cainiao) {
                   setState(() => _cainiaoNeedsLogin = false);
                   _cainiaoWebController?.reload();
+                } else if (platform == CodePlatform.pinduoduo &&
+                    !current.hasValue) {
+                  _pddWebController?.reload();
                 } else {
                   final res = await notifier.markRefreshed();
                   if (mounted && res.ok && res.message.isNotEmpty) {
@@ -657,6 +707,10 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     final Widget card;
     if (platform == CodePlatform.cainiao) {
       card = _buildUnifiedCainiaoCard(p: p, rawEntry: rawEntry);
+    } else if (platform == CodePlatform.pinduoduo &&
+        !effective.hasValue &&
+        !isLoading) {
+      card = _buildUnifiedPddWebCard(p: p, rawEntry: rawEntry);
     } else if (platform == CodePlatform.tuxi &&
         !effective.hasValue &&
         !isLoading) {
@@ -1057,6 +1111,96 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     );
   }
 
+  /// 卡片 1（默认官方内置态）：拼多多官方 H5 动态身份码（与淘宝菜鸟完全等高平行）
+  Widget _buildUnifiedPddWebCard({
+    required AppSurfacePalette p,
+    required IdentityCodeEntry rawEntry,
+  }) {
+    final Widget stage;
+    if (kIsWeb || _pddWebController == null) {
+      stage = Container(
+        alignment: Alignment.center,
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: context.isDark ? const Color(0xFF111113) : p.canvas,
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Text(
+          '拼多多内置动态身份码需在手机端 App（Android / iOS）中加载展示',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 13, color: p.textSecondary),
+        ),
+      );
+    } else {
+      stage = ClipRRect(
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          color: Colors.white,
+          child: Column(
+            children: [
+              if (_pddProgress < 1.0)
+                LinearProgressIndicator(
+                  value: _pddProgress,
+                  minHeight: 2,
+                  backgroundColor: Colors.transparent,
+                  color: AppColors.primary,
+                ),
+              Expanded(
+                child: WebViewWidget(
+                  controller: _pddWebController!,
+                  // 仅接管纵向滑动，横向手势留给外层 PageView 平滑切换平台
+                  gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+                    Factory<VerticalDragGestureRecognizer>(
+                      () => VerticalDragGestureRecognizer(),
+                    ),
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return _buildParallelCardShell(
+      p: p,
+      dotColor: rawEntry.dotColor,
+      title: rawEntry.title,
+      badgeText: '官方内置',
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextButton(
+            onPressed: () {
+              _pddWebController
+                  ?.loadRequest(Uri.parse(PddCodeWebViewPage.loginUrl));
+            },
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              minimumSize: const Size(44, 44),
+            ),
+            child: const Text('手机登录', style: TextStyle(fontSize: 13.5)),
+          ),
+          TextButton(
+            onPressed: () {
+              _pddWebController?.loadRequest(
+                Uri.parse(PddCodeWebViewPage.identityCodeUrl),
+              );
+            },
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              minimumSize: const Size(44, 44),
+            ),
+            child: const Text('重置', style: TextStyle(fontSize: 13.5)),
+          ),
+        ],
+      ),
+      stage: stage,
+      footerLeft: 'Cookie 仅存本机',
+      footerRight: '登录后免重登 · 支持全屏',
+    );
+  }
+
   /// 卡片 3（大众默认零配置态）：兔喜快递 支付宝一秒直达签收码（与前两页完全等高平行）
   Widget _buildUnifiedTuxiQuickCard({
     required AppSurfacePalette p,
@@ -1108,12 +1252,15 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
   }) {
     final p = context.palette;
     final platform = rawEntry.platform;
-    final bool primaryIsFullscreen =
-        platform == CodePlatform.cainiao || effective.hasValue;
+    final bool primaryIsFullscreen = platform == CodePlatform.cainiao ||
+        platform == CodePlatform.pinduoduo ||
+        effective.hasValue;
 
-    final String secondaryLabel = platform == CodePlatform.tuxi
-        ? '微信打开兔喜'
-        : '打开${rawEntry.title}';
+    final String secondaryLabel = switch (platform) {
+      CodePlatform.tuxi => '微信打开兔喜',
+      CodePlatform.pinduoduo => '拼多多直达',
+      CodePlatform.cainiao => '打开${rawEntry.title}',
+    };
 
     if (primaryIsFullscreen) {
       return Row(
@@ -1161,7 +1308,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
                 ? _showTuxiCredentialSheet
                 : _showPddCredentialSheet,
             icon: const Icon(Icons.key_rounded, size: 18),
-            label: Text(platform == CodePlatform.tuxi ? '绑定原生动态码' : '粘贴凭证'),
+            label: const Text('绑定原生动态码'),
             style: FilledButton.styleFrom(
               backgroundColor: p.surface,
               foregroundColor: p.primary,
