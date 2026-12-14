@@ -19,9 +19,7 @@ class QuickActionsService {
       final ctx = navigatorKey.currentContext;
       switch (shortcutType) {
         case 'shower_scan':
-          if (ctx != null) {
-            LaunchService.openWeChatScan(ctx, sceneHint: '塔内生活');
-          }
+          appRouter.push('/water');
         case 'laundry_scan':
           if (ctx != null) {
             LaunchService.openWeChatScan(ctx, sceneHint: 'C+服务端');
@@ -34,7 +32,7 @@ class QuickActionsService {
     _quickActions.setShortcutItems(const [
       ShortcutItem(
         type: 'shower_scan',
-        localizedTitle: '洗澡扫码 · 塔内生活',
+        localizedTitle: '宿舍热水 · 一键控水',
         icon: 'ic_launcher',
       ),
       ShortcutItem(

@@ -260,9 +260,9 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
                       ? const Color(0xFF123434)
                       : AppColors.accentSoft,
                   iconFg: isDark ? const Color(0xFF5EEAD4) : AppColors.accent,
-                  title: '趣智校园洗澡（支付宝免广告直达）',
-                  subtitle: '跳过趣智校园 App 开屏广告，一键直达支付宝小程序用水',
-                  onTap: () => LaunchService.openQuzhiAlipay(context),
+                  title: '宿舍热水（塔内生活 / 趣智校园）',
+                  subtitle: '绑定宿舍水表一键开停，支持余额与供水时段实时查询',
+                  onTap: () => context.push('/water'),
                 ),
                 const Divider(height: 0.5, indent: 68),
                 _ToolListRow(

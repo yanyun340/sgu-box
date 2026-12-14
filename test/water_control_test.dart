@@ -1,0 +1,460 @@
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sgu_box/core/theme/app_theme.dart';
+import 'package:sgu_box/features/water/data/quzhi_water_client.dart';
+import 'package:sgu_box/features/water/data/tanei_water_client.dart';
+import 'package:sgu_box/features/water/data/water_secure_store.dart';
+import 'package:sgu_box/features/water/domain/water_models.dart';
+import 'package:sgu_box/features/water/domain/water_provider_client.dart';
+import 'package:sgu_box/features/water/presentation/water_controller.dart';
+import 'package:sgu_box/features/water/presentation/water_page.dart';
+
+class _MemoryWaterStore implements WaterStore {
+  WaterVendor preferred = WaterVendor.tanei;
+  final Map<WaterVendor, WaterCredentials> creds = {};
+  final Map<WaterVendor, WaterDevice> devices = {};
+  final Map<WaterVendor, String> boundIds = {};
+  final Map<WaterVendor, WaterActiveOrder> orders = {};
+  final Map<WaterVendor, int> cooldowns = {};
+
+  @override
+  Future<WaterVendor> loadPreferredVendor() async => preferred;
+
+  @override
+  Future<void> savePreferredVendor(WaterVendor vendor) async =>
+      preferred = vendor;
+
+  @override
+  Future<WaterCredentials?> loadCredentials(WaterVendor vendor) async =>
+      creds[vendor];
+
+  @override
+  Future<void> saveCredentials(WaterCredentials c) async => creds[c.vendor] = c;
+
+  @override
+  Future<void> clearCredentials(WaterVendor vendor) async =>
+      creds.remove(vendor);
+
+  @override
+  Future<WaterDevice?> loadCachedDevice(WaterVendor vendor) async =>
+      devices[vendor];
+
+  @override
+  Future<void> saveCachedDevice(WaterDevice device) async =>
+      devices[device.vendor] = device;
+
+  @override
+  Future<void> clearCachedDevice(WaterVendor vendor) async =>
+      devices.remove(vendor);
+
+  @override
+  Future<String?> loadBoundIdentifier(WaterVendor vendor) async =>
+      boundIds[vendor];
+
+  @override
+  Future<void> saveBoundIdentifier(
+    WaterVendor vendor,
+    String identifier,
+  ) async =>
+      boundIds[vendor] = identifier;
+
+  @override
+  Future<void> clearBoundIdentifier(WaterVendor vendor) async =>
+      boundIds.remove(vendor);
+
+  @override
+  Future<WaterActiveOrder?> loadActiveOrder(WaterVendor vendor) async =>
+      orders[vendor];
+
+  @override
+  Future<void> saveActiveOrder(WaterActiveOrder order) async =>
+      orders[order.vendor] = order;
+
+  @override
+  Future<void> clearActiveOrder(WaterVendor vendor) async =>
+      orders.remove(vendor);
+
+  @override
+  Future<int> loadLastStartAttemptMs(WaterVendor vendor) async =>
+      cooldowns[vendor] ?? 0;
+
+  @override
+  Future<void> saveLastStartAttemptMs(
+    WaterVendor vendor,
+    int timestampMs,
+  ) async =>
+      cooldowns[vendor] = timestampMs;
+}
+
+class _FakeWaterClient implements WaterProviderClient {
+  _FakeWaterClient(this.vendor);
+
+  @override
+  final WaterVendor vendor;
+
+  @override
+  bool get requiresCaptcha => vendor == WaterVendor.tanei;
+
+  @override
+  bool get supportsPasswordLogin => vendor == WaterVendor.quzhi;
+
+  WaterDevice? device;
+  WaterActiveOrder? serverActiveOrder;
+  WaterActiveOrder? pollResult;
+  double? balanceAfterStop = 18.5;
+  bool throwTimeoutOnStart = false;
+  bool throwExpiredOnRefresh = false;
+  int startCalls = 0;
+  int stopCalls = 0;
+
+  @override
+  Future<WaterCaptcha?> fetchCaptcha(String phone) async =>
+      WaterCaptcha(uuid: 'u1', imageBytes: Uint8List.fromList([1, 2, 3]));
+
+  @override
+  Future<void> sendSmsCode({
+    required String phone,
+    String? captchaUuid,
+    String? captchaCode,
+  }) async {}
+
+  @override
+  Future<WaterCredentials> loginWithSms({
+    required String phone,
+    required String smsCode,
+  }) async =>
+      WaterCredentials(vendor: vendor, phone: phone, token: 'tok_123');
+
+  @override
+  Future<WaterCredentials> loginWithPassword({
+    required String phone,
+    required String password,
+  }) async =>
+      WaterCredentials(vendor: vendor, phone: phone, token: 'tok_pwd');
+
+  @override
+  Future<WaterDevice?> fetchDeviceStatus(
+    WaterCredentials creds, {
+    String? boundIdentifier,
+  }) async {
+    if (throwExpiredOnRefresh) {
+      throw const WaterSessionExpiredException();
+    }
+    return device;
+  }
+
+  @override
+  Future<WaterDevice> resolveDevice(
+    WaterCredentials creds,
+    String rawInput,
+  ) async =>
+      device!;
+
+  @override
+  Future<WaterActiveOrder?> queryActiveOrder(
+    WaterCredentials creds, {
+    WaterDevice? device,
+  }) async =>
+      serverActiveOrder;
+
+  @override
+  Future<WaterActiveOrder> startWater(
+    WaterCredentials creds,
+    WaterDevice device,
+  ) async {
+    startCalls++;
+    if (throwTimeoutOnStart) {
+      throw const WaterApiException('请求超时', isTimeout: true);
+    }
+    final order = WaterActiveOrder(
+      vendor: vendor,
+      orderNo: 'ORD_001',
+      imeiOrSn: device.imeiOrSn,
+      startedAt: DateTime(2026, 12, 14, 19, 40),
+      deviceName: device.shortLabel,
+    );
+    serverActiveOrder = order;
+    return order;
+  }
+
+  @override
+  Future<WaterActiveOrder> queryOrderStatus(
+    WaterCredentials creds,
+    WaterActiveOrder order,
+  ) async =>
+      pollResult ?? order;
+
+  @override
+  Future<void> stopWater(
+    WaterCredentials creds,
+    WaterActiveOrder order,
+  ) async {
+    stopCalls++;
+    serverActiveOrder = null;
+  }
+
+  @override
+  Future<double?> fetchBalance(WaterCredentials creds) async =>
+      balanceAfterStop;
+}
+
+void main() {
+  group('TaneiWaterClient JSON 解析', () {
+    test('parseAccountWcm & mergeWcmConfig 正确解析宿舍水表、供水时段与预扣配置', () {
+      final wcmResp = {
+        'code': 0,
+        'msg': '查询成功',
+        'data': {
+          'wcmObj': {
+            'id': 'WCM-UUID-001',
+            'imei': '860000000000001',
+            'schoolName': '韶关学院（韶乐园校区）',
+            'dormitoryName': '丁香苑A',
+            'roomName': '606',
+            'status': 0,
+            'statusDesc': '在线',
+            'balance': 22.5,
+            'hotWaterSupplyTime': ['06:30 - 08:00', '17:00 - 00:00'],
+            'hotWaterSupplyOpen': true,
+            'supportBle': false,
+          },
+          'isBind': true,
+        },
+      };
+      final cfgResp = {
+        'code': 0,
+        'data': {
+          'wcmConfig': {
+            'rate': 24.0,
+            'turnoffTime': 300,
+            'withholdFee': 5.0,
+          },
+        },
+      };
+
+      final parsed = TaneiWaterClient.parseAccountWcm(wcmResp);
+      expect(parsed, isNotNull);
+      final merged = TaneiWaterClient.mergeWcmConfig(parsed!, cfgResp);
+      expect(merged.shortLabel, '丁香苑A 606');
+      expect(merged.isOnline, isTrue);
+      expect(merged.isBleOnly, isFalse);
+      expect(merged.balance, 22.5);
+      expect(merged.withholdFee, 5.0);
+      expect(merged.autoOffSeconds, 300);
+      expect(merged.isBalanceInsufficient, isFalse);
+      expect(merged.supplyTimes, hasLength(2));
+    });
+
+    test('parseOrderInfo 区分开启中与自动结束状态', () {
+      final cur = WaterActiveOrder(
+        vendor: WaterVendor.tanei,
+        orderNo: '20261214001',
+        imeiOrSn: '860000000000001',
+        startedAt: DateTime(2026, 12, 14, 19, 40),
+      );
+      final active = TaneiWaterClient.parseOrderInfo({
+        'code': 0,
+        'data': {
+          'wcmConsumptionOrder': {
+            'status': '1',
+            'statusDesc': '已开启',
+            'completeTime': null,
+          },
+        },
+      }, cur);
+      expect(active.isActive, isTrue);
+
+      final ended = TaneiWaterClient.parseOrderInfo({
+        'code': 0,
+        'data': {
+          'wcmConsumptionOrder': {
+            'status': '2',
+            'statusDesc': '已结束',
+            'monetary': 1.25,
+            'completeTime': '2026-12-14 19:45:00',
+          },
+        },
+      }, cur);
+      expect(ended.isActive, isFalse);
+      expect(ended.monetary, 1.25);
+    });
+  });
+
+  group('QuzhiWaterClient 工具方法', () {
+    test('smsSecret 与官方算法一致', () {
+      expect(
+        QuzhiWaterClient.smsSecret('13800138000'),
+        'f000554d9cb90c44bd0ae2ded9a847aa',
+      );
+    });
+
+    test('encodePassword 返回 MD5 后 10 位大写', () {
+      final encoded = QuzhiWaterClient.encodePassword('123456');
+      expect(encoded.length, 10);
+      expect(encoded, encoded.toUpperCase());
+    });
+
+    test('normalizeDeviceInput 支持提取 MAC 与 URL 参数', () {
+      expect(
+        QuzhiWaterClient.normalizeDeviceInput('ed-6b-08-11-e8-9b'),
+        'ED:6B:08:11:E8:9B',
+      );
+      expect(
+        QuzhiWaterClient.normalizeDeviceInput(
+          'https://example.com/qr?snCode=SN889900&x=1',
+        ),
+        'SN889900',
+      );
+    });
+  });
+
+  group('WaterController 状态机与防呆', () {
+    late _MemoryWaterStore store;
+    late _FakeWaterClient tanei;
+    late _FakeWaterClient quzhi;
+    late DateTime fakeNow;
+    late WaterController controller;
+
+    WaterDevice sampleDevice({double balance = 20.0}) => WaterDevice(
+          vendor: WaterVendor.tanei,
+          deviceId: 'dev1',
+          imeiOrSn: '860000000000001',
+          displayName: '丁香苑A 606',
+          dormitoryName: '丁香苑A',
+          roomName: '606',
+          balance: balance,
+          withholdFee: 5.0,
+          autoOffSeconds: 300,
+          supplyTimes: const ['17:00 - 00:00'],
+        );
+
+    setUp(() async {
+      store = _MemoryWaterStore();
+      tanei = _FakeWaterClient(WaterVendor.tanei)..device = sampleDevice();
+      quzhi = _FakeWaterClient(WaterVendor.quzhi);
+      fakeNow = DateTime(2026, 12, 14, 19, 40, 0);
+      await store.saveCredentials(
+        const WaterCredentials(
+          vendor: WaterVendor.tanei,
+          phone: '13800138000',
+          token: 'valid_jwt',
+        ),
+      );
+      controller = WaterController(
+        store: store,
+        clients: {WaterVendor.tanei: tanei, WaterVendor.quzhi: quzhi},
+        clock: () => fakeNow,
+        pollInterval: const Duration(hours: 1),
+        autoInit: false,
+      );
+      await controller.init();
+    });
+
+    tearDown(() => controller.dispose());
+
+    test('开水后进入用水中，8 秒内禁止重复开水，但停止按钮不受冷却限制', () async {
+      final started = await controller.startWater(WaterVendor.tanei);
+      expect(started, isTrue);
+      expect(controller.state.isAnyWaterActive, isTrue);
+      expect(controller.state.homeTitleText, '正在用水');
+      expect(controller.state.homeSummaryText, '点击立即停水');
+
+      // 立即停水必须成功（不受 8 秒启动冷却限制）
+      final stopped = await controller.stopWater(WaterVendor.tanei);
+      expect(stopped, isTrue);
+      expect(controller.state.isAnyWaterActive, isFalse);
+      expect(controller.state.stateFor(WaterVendor.tanei).device?.balance, 18.5);
+
+      // 仍在 8 秒冷却期内，再次开水应被拦截
+      fakeNow = fakeNow.add(const Duration(seconds: 3));
+      final blocked = await controller.startWater(WaterVendor.tanei);
+      expect(blocked, isFalse);
+      expect(tanei.startCalls, 1);
+
+      // 超过 8 秒后允许重新开水
+      fakeNow = fakeNow.add(const Duration(seconds: 6));
+      final restarted = await controller.startWater(WaterVendor.tanei);
+      expect(restarted, isTrue);
+      expect(tanei.startCalls, 2);
+    });
+
+    test('开水超时后自动查询服务端进行中订单并恢复为用水中', () async {
+      tanei.throwTimeoutOnStart = true;
+      tanei.serverActiveOrder = WaterActiveOrder(
+        vendor: WaterVendor.tanei,
+        orderNo: 'ORD_RECOVERED',
+        imeiOrSn: '860000000000001',
+        startedAt: fakeNow,
+      );
+
+      final ok = await controller.startWater(WaterVendor.tanei);
+      expect(ok, isTrue);
+      expect(
+        controller.state.stateFor(WaterVendor.tanei).activeOrder?.orderNo,
+        'ORD_RECOVERED',
+      );
+    });
+
+    test('轮询检测到服务端 300 秒自动停水后自动回归空闲并刷新余额', () async {
+      await controller.startWater(WaterVendor.tanei);
+      expect(controller.state.isAnyWaterActive, isTrue);
+
+      tanei.pollResult = controller.state
+          .stateFor(WaterVendor.tanei)
+          .activeOrder!
+          .copyWith(isActive: false, statusDesc: '已结束', monetary: 1.5);
+      await controller.pollActiveOrdersOnce();
+
+      expect(controller.state.isAnyWaterActive, isFalse);
+      expect(
+        controller.state.stateFor(WaterVendor.tanei).message,
+        contains('1.50'),
+      );
+    });
+
+    test('登录态过期时清理本地凭据并回退未登录状态', () async {
+      tanei.throwExpiredOnRefresh = true;
+      await controller.refreshVendor(WaterVendor.tanei);
+
+      expect(controller.state.stateFor(WaterVendor.tanei).loggedIn, isFalse);
+      expect(await store.loadCredentials(WaterVendor.tanei), isNull);
+    });
+  });
+
+  group('WaterPage 组件渲染', () {
+    testWidgets('未登录与已登录用水中状态正常渲染双厂商切换', (tester) async {
+      final store = _MemoryWaterStore();
+      final tanei = _FakeWaterClient(WaterVendor.tanei);
+      final quzhi = _FakeWaterClient(WaterVendor.quzhi);
+      final ctrl = WaterController(
+        store: store,
+        clients: {WaterVendor.tanei: tanei, WaterVendor.quzhi: quzhi},
+        pollInterval: const Duration(hours: 1),
+        autoInit: false,
+      );
+      await ctrl.init();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [waterProvider.overrideWith((_) => ctrl)],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: const WaterPage(),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('宿舍热水'), findsOneWidget);
+      expect(find.text('登录塔内生活'), findsOneWidget);
+
+      // 切换到趣智校园标签
+      await tester.tap(find.text('趣智校园'));
+      await tester.pumpAndSettle();
+      expect(find.text('登录趣智校园'), findsOneWidget);
+      expect(find.text('改用密码登录'), findsOneWidget);
+    });
+  });
+}

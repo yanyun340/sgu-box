@@ -1,0 +1,1032 @@
+import 'dart:async';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/services/launch_service.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/ios_segmented_control.dart';
+import '../../../core/widgets/tactile_card.dart';
+import '../domain/water_models.dart';
+import 'water_controller.dart';
+
+class WaterPage extends ConsumerStatefulWidget {
+  const WaterPage({super.key});
+
+  @override
+  ConsumerState<WaterPage> createState() => _WaterPageState();
+}
+
+class _WaterPageState extends ConsumerState<WaterPage>
+    with WidgetsBindingObserver {
+  final _phoneCtrl = TextEditingController();
+  final _captchaCtrl = TextEditingController();
+  final _smsCtrl = TextEditingController();
+  final _passwordCtrl = TextEditingController();
+  final _bindCtrl = TextEditingController();
+
+  bool _quzhiUsePassword = false;
+  bool _obscurePassword = true;
+  Timer? _elapsedTicker;
+  DateTime _now = DateTime.now();
+
+  static const _vendors = [WaterVendor.tanei, WaterVendor.quzhi];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _elapsedTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      if (ref.read(waterProvider).isAnyWaterActive) {
+        setState(() => _now = DateTime.now());
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final st = ref.read(waterProvider);
+      if (st.current.phone.isNotEmpty && _phoneCtrl.text.isEmpty) {
+        _phoneCtrl.text = st.current.phone;
+      }
+      if (st.current.loggedIn) {
+        ref
+            .read(waterProvider.notifier)
+            .refreshVendor(st.selectedVendor, silent: true);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _elapsedTicker?.cancel();
+    _phoneCtrl.dispose();
+    _captchaCtrl.dispose();
+    _smsCtrl.dispose();
+    _passwordCtrl.dispose();
+    _bindCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      final st = ref.read(waterProvider);
+      if (st.current.loggedIn) {
+        ref
+            .read(waterProvider.notifier)
+            .refreshVendor(st.selectedVendor, silent: true);
+      }
+    }
+  }
+
+  String _formatElapsed(DateTime startedAt) {
+    final diff = _now.difference(startedAt);
+    final secs = diff.inSeconds < 0 ? 0 : diff.inSeconds;
+    final m = (secs ~/ 60).toString().padLeft(2, '0');
+    final s = (secs % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  void _syncPhoneFieldForVendor(VendorWaterState next) {
+    if (next.phone.isNotEmpty) {
+      _phoneCtrl.text = next.phone;
+    }
+    _captchaCtrl.clear();
+    _smsCtrl.clear();
+    _passwordCtrl.clear();
+  }
+
+  Future<void> _confirmLogout(WaterVendor vendor) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('退出${vendor.displayName}'),
+        content: const Text('仅清除本机保存的该水控账号登录态，不会影响其他服务。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('退出'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      await ref.read(waterProvider.notifier).logout(vendor);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isDark = context.isDark;
+    final water = ref.watch(waterProvider);
+    final notifier = ref.read(waterProvider.notifier);
+    final vendor = water.selectedVendor;
+    final vState = water.stateFor(vendor);
+    final isPreferred = water.preferredVendor == vendor;
+    final selectedIdx = _vendors.indexOf(vendor).clamp(0, 1);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('宿舍热水'),
+        actions: [
+          if (vState.loggedIn)
+            IconButton(
+              tooltip: '刷新状态',
+              onPressed: vState.isRefreshing
+                  ? null
+                  : () {
+                      HapticFeedback.selectionClick();
+                      notifier.refreshVendor(vendor);
+                    },
+              icon: vState.isRefreshing
+                  ? SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: p.primary,
+                      ),
+                    )
+                  : const Icon(CupertinoIcons.refresh),
+            ),
+          if (vState.loggedIn)
+            PopupMenuButton<String>(
+              onSelected: (val) {
+                if (val == 'default') {
+                  HapticFeedback.selectionClick();
+                  notifier.setPreferredVendor(vendor);
+                } else if (val == 'logout') {
+                  _confirmLogout(vendor);
+                }
+              },
+              itemBuilder: (ctx) => [
+                if (!isPreferred)
+                  PopupMenuItem(
+                    value: 'default',
+                    child: Text('设「${vendor.displayName}」为首页默认'),
+                  ),
+                const PopupMenuItem(
+                  value: 'logout',
+                  child: Text('退出当前账号'),
+                ),
+              ],
+            ),
+        ],
+      ),
+      body: SafeArea(
+        top: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+          children: [
+            // 顶部双厂商切换
+            IosSlidingSegmentedControl(
+              labels: const ['塔内生活', '趣智校园'],
+              selectedIndex: selectedIdx,
+              onSelected: (idx) {
+                final next = _vendors[idx];
+                notifier.selectVendor(next);
+                _syncPhoneFieldForVendor(water.stateFor(next));
+              },
+            ),
+            const SizedBox(height: 10),
+
+            // 首页默认服务商状态栏
+            Row(
+              children: [
+                Text(
+                  vendor.shortDesc,
+                  style: TextStyle(fontSize: 12.5, color: p.textSecondary),
+                ),
+                const Spacer(),
+                if (isPreferred)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? const Color(0xFF123434)
+                          : AppColors.accentSoft,
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                    child: Text(
+                      '首页默认',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: isDark
+                            ? const Color(0xFF5EEAD4)
+                            : AppColors.accent,
+                      ),
+                    ),
+                  )
+                else
+                  GestureDetector(
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      notifier.setPreferredVendor(vendor);
+                    },
+                    child: Text(
+                      '设为首页默认',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: p.primary,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+
+            // 状态反馈提示条
+            if (vState.message != null && vState.message!.isNotEmpty) ...[
+              _StatusBanner(
+                message: vState.message!,
+                isError: vState.isError,
+              ),
+              const SizedBox(height: 12),
+            ],
+
+            // 主内容区：未登录 -> 登录卡；已登录 -> 一键控水主卡
+            if (!vState.loggedIn)
+              _buildLoginCard(context, vendor, vState, notifier)
+            else ...[
+              _buildControlHeroCard(context, vendor, vState, notifier),
+              if (vendor == WaterVendor.quzhi) ...[
+                const SizedBox(height: 12),
+                _buildQuzhiBindCard(context, vState, notifier),
+              ],
+            ],
+
+            const SizedBox(height: 14),
+            _buildFallbackCard(context, vendor),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLoginCard(
+    BuildContext context,
+    WaterVendor vendor,
+    VendorWaterState vState,
+    WaterController notifier,
+  ) {
+    final p = context.palette;
+    final isTanei = vendor == WaterVendor.tanei;
+
+    return TactileCard(
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                '登录${vendor.displayName}',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  color: p.textPrimary,
+                ),
+              ),
+              const Spacer(),
+              if (!isTanei)
+                TextButton(
+                  onPressed: () {
+                    setState(() => _quzhiUsePassword = !_quzhiUsePassword);
+                  },
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Text(
+                    _quzhiUsePassword ? '改用短信登录' : '改用密码登录',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            isTanei
+                ? '登录一次自动同步已绑定的宿舍水表，支持 365 天免重登'
+                : '登录趣智校园账号后可查看余额并控制已绑定的云端水表',
+            style: TextStyle(fontSize: 12.5, color: p.textSecondary),
+          ),
+          const SizedBox(height: 16),
+
+          // 手机号输入
+          TextField(
+            controller: _phoneCtrl,
+            keyboardType: TextInputType.phone,
+            maxLength: 11,
+            decoration: const InputDecoration(
+              labelText: '手机号',
+              hintText: '输入绑定的 11 位手机号',
+              counterText: '',
+              prefixIcon: Icon(CupertinoIcons.phone, size: 18),
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // 塔内生活：图形验证码行
+          if (isTanei) ...[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _captchaCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '图形验证码',
+                      hintText: '点击右侧获取',
+                      prefixIcon: Icon(CupertinoIcons.shield, size: 18),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                GestureDetector(
+                  onTap: vState.isBusy
+                      ? null
+                      : () => notifier.loadCaptcha(vendor, _phoneCtrl.text),
+                  child: Container(
+                    width: 112,
+                    height: 48,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: p.surfaceMuted,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: p.border, width: 0.5),
+                    ),
+                    child: vState.captcha != null
+                        ? ClipRRect(
+                            borderRadius: BorderRadius.circular(11),
+                            child: Image.memory(
+                              vState.captcha!.imageBytes,
+                              width: 112,
+                              height: 48,
+                              fit: BoxFit.cover,
+                            ),
+                          )
+                        : Text(
+                            '获取图形码',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: p.primary,
+                            ),
+                          ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+          ],
+
+          // 密码登录或短信验证码登录
+          if (!isTanei && _quzhiUsePassword) ...[
+            TextField(
+              controller: _passwordCtrl,
+              obscureText: _obscurePassword,
+              decoration: InputDecoration(
+                labelText: '登录密码',
+                hintText: '输入趣智校园密码',
+                prefixIcon: const Icon(CupertinoIcons.lock, size: 18),
+                suffixIcon: IconButton(
+                  onPressed: () =>
+                      setState(() => _obscurePassword = !_obscurePassword),
+                  icon: Icon(
+                    _obscurePassword
+                        ? CupertinoIcons.eye
+                        : CupertinoIcons.eye_slash,
+                    size: 18,
+                  ),
+                ),
+              ),
+            ),
+          ] else ...[
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _smsCtrl,
+                    keyboardType: TextInputType.number,
+                    maxLength: 8,
+                    decoration: const InputDecoration(
+                      labelText: '短信验证码',
+                      hintText: '输入收到的验证码',
+                      counterText: '',
+                      prefixIcon: Icon(CupertinoIcons.mail, size: 18),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                SizedBox(
+                  height: 48,
+                  child: OutlinedButton(
+                    onPressed: (vState.isBusy || vState.smsCooldownSec > 0)
+                        ? null
+                        : () => notifier.sendSmsCode(
+                              vendor,
+                              phone: _phoneCtrl.text,
+                              captchaCode: _captchaCtrl.text,
+                            ),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: Text(
+                      vState.smsCooldownSec > 0
+                          ? '${vState.smsCooldownSec}s'
+                          : '获取短信',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+
+          const SizedBox(height: 18),
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: FilledButton(
+              onPressed: vState.isBusy
+                  ? null
+                  : () {
+                      FocusScope.of(context).unfocus();
+                      HapticFeedback.lightImpact();
+                      if (!isTanei && _quzhiUsePassword) {
+                        notifier.loginWithPassword(
+                          vendor,
+                          phone: _phoneCtrl.text,
+                          password: _passwordCtrl.text,
+                        );
+                      } else {
+                        notifier.loginWithSms(
+                          vendor,
+                          phone: _phoneCtrl.text,
+                          smsCode: _smsCtrl.text,
+                        );
+                      }
+                    },
+              style: FilledButton.styleFrom(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              child: vState.isBusy
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text(
+                      '登录并同步水表',
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '凭据仅通过系统安全存储加密保存在本机，不会上传至任何第三方服务器。',
+            style: TextStyle(fontSize: 11.5, color: p.textTertiary),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildControlHeroCard(
+    BuildContext context,
+    WaterVendor vendor,
+    VendorWaterState vState,
+    WaterController notifier,
+  ) {
+    final p = context.palette;
+    final isDark = context.isDark;
+    final device = vState.device;
+    final order = vState.activeOrder;
+    final isInUse = vState.isInUse;
+    final blockedReason = vState.startBlockedReason;
+
+    final accentColor = isDark ? const Color(0xFF2DD4BF) : AppColors.accent;
+    final onlineColor = isInUse
+        ? AppColors.danger
+        : (device?.isOnline == true ? const Color(0xFF10B981) : p.textTertiary);
+
+    return TactileCard(
+      padding: const EdgeInsets.all(20),
+      borderColor: isInUse ? AppColors.danger.withValues(alpha: 0.45) : null,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // 顶部房号与在线状态
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: onlineColor,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          isInUse
+                              ? '水表已开启 · 持续计费中'
+                              : (device?.statusDesc ?? '已登录'),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: isInUse ? AppColors.danger : p.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      device != null && device.imeiOrSn.isNotEmpty
+                          ? device.shortLabel
+                          : '尚未绑定水表',
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.5,
+                        color: p.textPrimary,
+                      ),
+                    ),
+                    if (device != null && device.schoolName.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        device.schoolName,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: p.textTertiary,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (device?.balance != null)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: p.surfaceMuted.withValues(alpha: isDark ? 0.6 : 0.7),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        '账户余额',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: p.textTertiary,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        '¥${device!.balance!.toStringAsFixed(2)}',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                          color: device.isBalanceInsufficient
+                              ? AppColors.danger
+                              : p.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+
+          // 供水时段与自动关阀信息
+          if (device != null &&
+              (device.supplyTimes.isNotEmpty ||
+                  device.autoOffSeconds != null)) ...[
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                if (device.supplyTimes.isNotEmpty)
+                  _InfoPill(
+                    icon: CupertinoIcons.clock,
+                    label: device.isSupplyOpen
+                        ? '供水中 · ${device.supplyTimes.join(' / ')}'
+                        : '非供水时段 · ${device.supplyTimes.join(' / ')}',
+                    highlight: device.isSupplyOpen,
+                  ),
+                if (device.autoOffSeconds != null)
+                  _InfoPill(
+                    icon: CupertinoIcons.timer,
+                    label: '${device.autoOffSeconds! ~/ 60} 分钟不出水自动关阀',
+                  ),
+              ],
+            ),
+          ],
+
+          const SizedBox(height: 20),
+
+          // 用水中计时卡片
+          if (isInUse && order != null) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: AppColors.danger.withValues(alpha: isDark ? 0.16 : 0.08),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.water_drop_rounded,
+                    color: AppColors.danger,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '本次已开启 ${_formatElapsed(order.startedAt)}',
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '订单号 ${order.orderNo} · 每 4 秒自动同步状态',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: p.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
+
+          // 核心大号一键触感按钮
+          _WaterActionButton(
+            label: isInUse
+                ? '停止用水'
+                : (vState.startCooldownSec > 0
+                    ? '请确认出水状态 (${vState.startCooldownSec}s)'
+                    : '一键开始用水'),
+            icon: isInUse ? Icons.stop_rounded : Icons.power_settings_new_rounded,
+            color: isInUse ? AppColors.danger : accentColor,
+            busy: vState.isBusy,
+            enabled: isInUse ? !vState.isBusy : vState.canStartWater,
+            onTap: () {
+              HapticFeedback.mediumImpact();
+              if (isInUse) {
+                notifier.stopWater(vendor);
+              } else {
+                notifier.startWater(vendor);
+              }
+            },
+          ),
+
+          // 无法启动时的清晰引导文案
+          if (!isInUse && blockedReason != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              blockedReason,
+              style: TextStyle(
+                fontSize: 12.5,
+                color: p.textSecondary,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuzhiBindCard(
+    BuildContext context,
+    VendorWaterState vState,
+    WaterController notifier,
+  ) {
+    final p = context.palette;
+    final hasBound = vState.device != null && vState.device!.imeiOrSn.isNotEmpty;
+    return TactileCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            hasBound ? '更换趣智设备' : '绑定趣智水表',
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w700,
+              color: p.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '输入水表 MAC 地址（如 AA:BB:CC:DD:EE:FF）或二维码内容即可绑定为默认设备',
+            style: TextStyle(fontSize: 12, color: p.textSecondary),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _bindCtrl,
+                  decoration: const InputDecoration(
+                    hintText: '设备 MAC 地址或编号',
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              FilledButton.tonal(
+                onPressed: vState.isBusy
+                    ? null
+                    : () async {
+                        FocusScope.of(context).unfocus();
+                        final ok = await notifier.bindDevice(
+                          WaterVendor.quzhi,
+                          _bindCtrl.text,
+                        );
+                        if (ok) _bindCtrl.clear();
+                      },
+                child: const Text('绑定'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFallbackCard(BuildContext context, WaterVendor vendor) {
+    final p = context.palette;
+    final isTanei = vendor == WaterVendor.tanei;
+    return TactileCard(
+      onTap: () {
+        if (isTanei) {
+          LaunchService.openWeChatScan(context, sceneHint: '塔内生活');
+        } else {
+          LaunchService.openQuzhiAlipay(context);
+        }
+      },
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      child: Row(
+        children: [
+          Icon(
+            isTanei ? Icons.qr_code_scanner_rounded : Icons.bolt_rounded,
+            size: 20,
+            color: p.textSecondary,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  isTanei ? '应急兜底：微信扫一扫（塔内生活）' : '应急兜底：支付宝免广告直达（趣智校园）',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: p.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  isTanei
+                      ? '需要充值、换绑宿舍或网络波动时可一键扫码'
+                      : '蓝牙水表、充值或官方异常时一键直达支付宝小程序',
+                  style: TextStyle(fontSize: 11.5, color: p.textTertiary),
+                ),
+              ],
+            ),
+          ),
+          Icon(
+            CupertinoIcons.chevron_forward,
+            size: 15,
+            color: p.textTertiary,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _WaterActionButton extends StatefulWidget {
+  const _WaterActionButton({
+    required this.label,
+    required this.icon,
+    required this.color,
+    required this.busy,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final Color color;
+  final bool busy;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  State<_WaterActionButton> createState() => _WaterActionButtonState();
+}
+
+class _WaterActionButtonState extends State<_WaterActionButton> {
+  static const Curve _easeOut = Cubic(0.23, 1.0, 0.32, 1.0);
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    final active = widget.enabled && !widget.busy;
+
+    return GestureDetector(
+      onTapDown: active ? (_) => setState(() => _pressed = true) : null,
+      onTapUp: active ? (_) => setState(() => _pressed = false) : null,
+      onTapCancel: active ? () => setState(() => _pressed = false) : null,
+      onTap: active ? widget.onTap : null,
+      child: AnimatedScale(
+        scale: (_pressed && !reduceMotion) ? 0.97 : 1.0,
+        duration: Duration(milliseconds: _pressed ? 100 : 170),
+        curve: _easeOut,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          curve: _easeOut,
+          width: double.infinity,
+          height: 54,
+          decoration: BoxDecoration(
+            color: active ? widget.color : p.surfaceMuted,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Center(
+            child: widget.busy
+                ? const SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: Colors.white,
+                    ),
+                  )
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        widget.icon,
+                        size: 20,
+                        color: active ? Colors.white : p.textTertiary,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        widget.label,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: active ? Colors.white : p.textTertiary,
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusBanner extends StatelessWidget {
+  const _StatusBanner({required this.message, required this.isError});
+
+  final String message;
+  final bool isError;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = context.isDark;
+    final fg = isError
+        ? AppColors.danger
+        : (isDark ? const Color(0xFF5EEAD4) : AppColors.accent);
+    final bg = fg.withValues(alpha: isDark ? 0.16 : 0.10);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            isError
+                ? CupertinoIcons.exclamationmark_circle
+                : CupertinoIcons.checkmark_circle,
+            size: 16,
+            color: fg,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: fg,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InfoPill extends StatelessWidget {
+  const _InfoPill({
+    required this.icon,
+    required this.label,
+    this.highlight = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool highlight;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isDark = context.isDark;
+    final fg = highlight
+        ? (isDark ? const Color(0xFF5EEAD4) : AppColors.accent)
+        : p.textSecondary;
+    final bg = highlight
+        ? (isDark ? const Color(0xFF123434) : AppColors.accentSoft)
+        : p.surfaceMuted.withValues(alpha: isDark ? 0.55 : 0.7);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(99),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12.5, color: fg),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: fg,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

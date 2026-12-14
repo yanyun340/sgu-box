@@ -3,7 +3,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tactile_card.dart';
@@ -12,53 +11,18 @@ import '../../chaoxing/presentation/chaoxing_dashboard_card.dart';
 import '../../laundry/presentation/laundry_controller.dart';
 import '../../timetable/domain/course_model.dart';
 import '../../timetable/presentation/timetable_controller.dart';
-
-/// 宿舍热水服务商偏好（长按首页「洗澡」卡片可随时切换）
-enum ShowerMode {
-  tanei('洗澡扫码', '塔内生活 · 长按切换'),
-  quzhi('趣智洗澡', '支付宝免广告');
-
-  const ShowerMode(this.title, this.subtitle);
-  final String title;
-  final String subtitle;
-}
-
-class ShowerModeNotifier extends StateNotifier<ShowerMode> {
-  ShowerModeNotifier() : super(ShowerMode.tanei) {
-    _load();
-  }
-
-  static const _prefsKey = 'sgu_box_shower_mode_v1';
-
-  Future<void> _load() async {
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(_prefsKey);
-    if (saved == ShowerMode.quzhi.name && mounted) {
-      state = ShowerMode.quzhi;
-    }
-  }
-
-  Future<void> setMode(ShowerMode mode) async {
-    state = mode;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefsKey, mode.name);
-  }
-}
-
-final showerModeProvider =
-    StateNotifierProvider<ShowerModeNotifier, ShowerMode>(
-  (ref) => ShowerModeNotifier(),
-);
+import '../../water/domain/water_models.dart';
+import '../../water/presentation/water_controller.dart';
 
 class HomePage extends ConsumerWidget {
   const HomePage({super.key});
 
   static const _weekDayNames = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
-  Future<void> _showShowerModeSheet(
+  Future<void> _showWaterQuickSheet(
     BuildContext context,
     WidgetRef ref,
-    ShowerMode current,
+    WaterVendor current,
   ) async {
     HapticFeedback.mediumImpact();
     final p = context.palette;
@@ -73,55 +37,81 @@ class HomePage extends ConsumerWidget {
         top: false,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '切换首页默认洗澡入口',
-              style: TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w800,
-                color: p.textPrimary,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '切换默认宿舍热水服务商',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  color: p.textPrimary,
+                ),
               ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '根据你所在宿舍苑区选择，后续点击首页即可一键直达',
-              style: TextStyle(fontSize: 12.5, color: p.textSecondary),
-            ),
-            const SizedBox(height: 14),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.water_drop_outlined, color: p.primary),
-              title: const Text('趣智校园（支付宝免广告直达）'),
-              subtitle: const Text('跳过趣智校园 App 开屏广告，直达支付宝小程序'),
-              trailing: current == ShowerMode.quzhi
-                  ? Icon(Icons.check_circle_rounded, color: p.primary)
-                  : null,
-              onTap: () {
-                ref.read(showerModeProvider.notifier).setMode(ShowerMode.quzhi);
-                Navigator.pop(ctx);
-                LaunchService.openQuzhiAlipay(context);
-              },
-            ),
-            const Divider(height: 1),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.qr_code_scanner_rounded, color: p.primary),
-              title: const Text('塔内生活（微信扫一扫）'),
-              subtitle: const Text('一键拉起微信扫一扫，扫码开启水控器'),
-              trailing: current == ShowerMode.tanei
-                  ? Icon(Icons.check_circle_rounded, color: p.primary)
-                  : null,
-              onTap: () {
-                ref.read(showerModeProvider.notifier).setMode(ShowerMode.tanei);
-                Navigator.pop(ctx);
-                LaunchService.openWeChatScan(context, sceneHint: '塔内生活');
-              },
-            ),
-          ],
-        ),
+              const SizedBox(height: 4),
+              Text(
+                '按你所在宿舍苑区切换首页默认显示，或直接使用应急扫码/直达',
+                style: TextStyle(fontSize: 12.5, color: p.textSecondary),
+              ),
+              const SizedBox(height: 14),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.water_drop_outlined, color: p.primary),
+                title: const Text('塔内生活（设为首页默认）'),
+                subtitle: const Text('纯云端控水，登录后一键开停'),
+                trailing: current == WaterVendor.tanei
+                    ? Icon(Icons.check_circle_rounded, color: p.primary)
+                    : null,
+                onTap: () {
+                  ref
+                      .read(waterProvider.notifier)
+                      .setPreferredVendor(WaterVendor.tanei);
+                  Navigator.pop(ctx);
+                  context.push('/water');
+                },
+              ),
+              const Divider(height: 1),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.shower_outlined, color: p.primary),
+                title: const Text('趣智校园（设为首页默认）'),
+                subtitle: const Text('支持云端控水，蓝牙水表可直达支付宝'),
+                trailing: current == WaterVendor.quzhi
+                    ? Icon(Icons.check_circle_rounded, color: p.primary)
+                    : null,
+                onTap: () {
+                  ref
+                      .read(waterProvider.notifier)
+                      .setPreferredVendor(WaterVendor.quzhi);
+                  Navigator.pop(ctx);
+                  context.push('/water');
+                },
+              ),
+              const Divider(height: 1),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  Icons.qr_code_scanner_rounded,
+                  color: p.textSecondary,
+                ),
+                title: const Text('应急兜底：微信扫一扫（塔内生活）'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  LaunchService.openWeChatScan(context, sceneHint: '塔内生活');
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.bolt_rounded, color: p.textSecondary),
+                title: const Text('应急兜底：支付宝免广告直达（趣智校园）'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  LaunchService.openQuzhiAlipay(context);
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -133,7 +123,8 @@ class HomePage extends ConsumerWidget {
     final isDark = context.isDark;
     final timetable = ref.watch(timetableProvider);
     final laundry = ref.watch(laundryProvider);
-    final showerMode = ref.watch(showerModeProvider);
+    final water = ref.watch(waterProvider);
+    final waterActive = water.isAnyWaterActive;
     final now = DateTime.now();
     final todayCourses = timetable.coursesForDay(now.weekday);
     final dateStr = DateFormat('M月d日').format(now);
@@ -206,25 +197,33 @@ class HomePage extends ConsumerWidget {
               children: [
                 Expanded(
                   child: GestureDetector(
-                    onLongPress: () =>
-                        _showShowerModeSheet(context, ref, showerMode),
+                    onLongPress: () => _showWaterQuickSheet(
+                      context,
+                      ref,
+                      water.preferredVendor,
+                    ),
                     child: _QuickActionTile(
-                      icon: Icons.shower_outlined,
-                      label: showerMode.title,
-                      sublabel: showerMode.subtitle,
-                      bg: isDark
-                          ? const Color(0xFF123434)
-                          : AppColors.accentSoft,
-                      fg: isDark ? const Color(0xFF5EEAD4) : AppColors.accent,
+                      icon: waterActive
+                          ? Icons.water_drop_rounded
+                          : Icons.shower_outlined,
+                      label: water.homeTitleText,
+                      sublabel: water.homeSummaryText,
+                      bg: waterActive
+                          ? AppColors.danger
+                              .withValues(alpha: isDark ? 0.22 : 0.12)
+                          : (isDark
+                              ? const Color(0xFF123434)
+                              : AppColors.accentSoft),
+                      fg: waterActive
+                          ? AppColors.danger
+                          : (isDark
+                              ? const Color(0xFF5EEAD4)
+                              : AppColors.accent),
                       onTap: () {
-                        if (showerMode == ShowerMode.quzhi) {
-                          LaunchService.openQuzhiAlipay(context);
-                        } else {
-                          LaunchService.openWeChatScan(
-                            context,
-                            sceneHint: '塔内生活',
-                          );
-                        }
+                        final target =
+                            water.activeVendor ?? water.preferredVendor;
+                        ref.read(waterProvider.notifier).selectVendor(target);
+                        context.push('/water');
                       },
                     ),
                   ),
