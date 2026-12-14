@@ -258,7 +258,14 @@ class WaterCredentials {
   final String accountId;
   final String projectId;
 
-  bool get isValid => token.isNotEmpty;
+  bool get isValid {
+    if (token.isEmpty) return false;
+    // 趣智校园接口强依赖 accountId 与 projectId，缺项视为无效凭据以便重新登录补齐
+    if (vendor == WaterVendor.quzhi) {
+      return accountId.isNotEmpty && projectId.isNotEmpty;
+    }
+    return true;
+  }
 
   Map<String, dynamic> toJson() => {
         'vendor': vendor.name,

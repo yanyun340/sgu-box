@@ -159,17 +159,29 @@ class QuzhiWaterClient implements WaterProviderClient {
     }
   }
 
-  WaterCredentials _parseLoginResponse(Map<String, dynamic> map, String phone) {
+  @visibleForTesting
+  static WaterCredentials parseLoginResponse(
+    Map<String, dynamic> map,
+    String phone,
+  ) {
     final data = map['data'];
     if (data is! Map<String, dynamic>) {
       throw const WaterApiException('登录响应缺少凭据数据');
     }
+    final userAccount = data['userAccount'];
+    final accountMap =
+        userAccount is Map<String, dynamic> ? userAccount : const <String, dynamic>{};
+
     final loginCode = data['loginCode']?.toString() ?? '';
     final userId = data['userId']?.toString() ?? '';
-    final accountId = data['accountId']?.toString() ?? '';
-    final projectId = data['projectId']?.toString() ?? '';
+    final accountId = (accountMap['accountId'] ?? data['accountId'])?.toString() ?? '';
+    final projectId = (accountMap['projectId'] ?? data['projectId'])?.toString() ?? '';
+
     if (loginCode.isEmpty) {
       throw const WaterApiException('登录未返回有效凭证，请重试');
+    }
+    if (accountId.isEmpty || projectId.isEmpty) {
+      throw const WaterApiException('未获取到趣智校园账户信息，请先在趣智校园完成学校绑定');
     }
     return WaterCredentials(
       vendor: WaterVendor.quzhi,
@@ -179,6 +191,23 @@ class QuzhiWaterClient implements WaterProviderClient {
       accountId: accountId,
       projectId: projectId,
     );
+  }
+
+  /// 解析 `/account/wallet` 响应（兼容 `money` 为字符串及 `accountRealMoney` 数值）
+  @visibleForTesting
+  static double? parseWalletBalance(Map<String, dynamic> map) {
+    final data = map['data'];
+    if (data is! Map<String, dynamic>) return null;
+    double? toDouble(dynamic v) {
+      if (v is num) return v.toDouble();
+      if (v is String && v.trim().isNotEmpty) return double.tryParse(v.trim());
+      return null;
+    }
+
+    return toDouble(data['accountRealMoney']) ??
+        toDouble(data['money']) ??
+        toDouble(data['balance']) ??
+        toDouble(data['totalMoney']);
   }
 
   @override
@@ -225,7 +254,7 @@ class QuzhiWaterClient implements WaterProviderClient {
         options: _options(null),
       ),
     );
-    return _parseLoginResponse(map, cleanPhone);
+    return parseLoginResponse(map, cleanPhone);
   }
 
   @override
@@ -247,7 +276,7 @@ class QuzhiWaterClient implements WaterProviderClient {
         options: _options(null),
       ),
     );
-    return _parseLoginResponse(map, cleanPhone);
+    return parseLoginResponse(map, cleanPhone);
   }
 
   @override
@@ -259,12 +288,7 @@ class QuzhiWaterClient implements WaterProviderClient {
         options: _options(creds),
       ),
     );
-    final data = map['data'];
-    if (data is! Map<String, dynamic>) return null;
-    final money = (data['money'] as num?)?.toDouble() ??
-        (data['balance'] as num?)?.toDouble() ??
-        (data['totalMoney'] as num?)?.toDouble();
-    return money;
+    return parseWalletBalance(map);
   }
 
   @override
@@ -295,11 +319,10 @@ class QuzhiWaterClient implements WaterProviderClient {
     final name = data['deviceName']?.toString() ??
         data['name']?.toString() ??
         '趣智热水设备';
-    final isBle = (data['isBle'] == true) ||
-        (data['isBle'] == 1) ||
-        (data['connectType'] == 1);
-    final onlineStatus = data['onlineStatus'];
-    final isOnline = onlineStatus != null ? onlineStatus == 1 : true;
+    final isBle = (data['isBle'] == true) || (data['isBle'] == 1);
+    final onlineStatusId = data['onlineStatusId'] ?? data['onlineStatus'];
+    final isOnline = onlineStatusId != null ? onlineStatusId == 1 : true;
+    final withholdMoney = (data['withholdMoney'] as num?)?.toDouble();
 
     return WaterDevice(
       vendor: WaterVendor.quzhi,
@@ -309,6 +332,7 @@ class QuzhiWaterClient implements WaterProviderClient {
       isOnline: isOnline,
       statusDesc: isBle ? '蓝牙水表' : (isOnline ? '在线' : '离线'),
       isBleOnly: isBle,
+      withholdFee: withholdMoney,
     );
   }
 

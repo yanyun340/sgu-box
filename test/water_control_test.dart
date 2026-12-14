@@ -308,6 +308,46 @@ void main() {
         'SN889900',
       );
     });
+
+    test('parseLoginResponse 正确解析嵌套在 userAccount 中的 accountId 与 projectId', () {
+      final creds = QuzhiWaterClient.parseLoginResponse({
+        'success': true,
+        'errorCode': 0,
+        'data': {
+          'userId': 10001,
+          'loginCode': 'qz_login_code_abc',
+          'userAccount': {
+            'accountId': 20002,
+            'name': '测试同学',
+            'projectId': 905,
+            'accountRealMoney': 16.76,
+          },
+        },
+      }, '13800138000');
+
+      expect(creds.token, 'qz_login_code_abc');
+      expect(creds.userId, '10001');
+      expect(creds.accountId, '20002');
+      expect(creds.projectId, '905');
+      expect(creds.isValid, isTrue);
+    });
+
+    test('parseWalletBalance 兼容 money 为字符串和 accountRealMoney 为数值', () {
+      expect(
+        QuzhiWaterClient.parseWalletBalance({
+          'success': true,
+          'data': {'accountRealMoney': 16.76, 'money': '16.76'},
+        }),
+        16.76,
+      );
+      expect(
+        QuzhiWaterClient.parseWalletBalance({
+          'success': true,
+          'data': {'money': '8.50'},
+        }),
+        8.50,
+      );
+    });
   });
 
   group('WaterController 状态机与防呆', () {
