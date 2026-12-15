@@ -15,6 +15,7 @@ import '../../features/timetable/presentation/import_hub_page.dart';
 import '../../features/timetable/presentation/jw_import_webview_page.dart';
 import '../../features/timetable/presentation/timetable_page.dart';
 import '../../features/toolbox/presentation/toolbox_page.dart';
+import '../../features/water/presentation/quzhi_qr_scan_page.dart';
 import '../../features/water/presentation/water_page.dart';
 import '../widgets/telegram_floating_nav_bar.dart';
 
@@ -106,6 +107,10 @@ final appRouter = GoRouter(
     GoRoute(
       path: '/water',
       builder: (context, state) => const WaterPage(),
+    ),
+    GoRoute(
+      path: '/quzhi-scan',
+      builder: (context, state) => const QuzhiQrScanPage(),
     ),
   ],
 );

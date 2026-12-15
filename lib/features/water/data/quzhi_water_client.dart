@@ -57,22 +57,59 @@ class QuzhiWaterClient implements WaterProviderClient {
     return digest.substring(digest.length - 10).toUpperCase();
   }
 
-  /// 从用户输入或二维码文本中提取 MAC 地址或设备 SN 编号
-  @visibleForTesting
+  /// 判断字符串是否为合法的 `AA:BB:CC:DD:EE:FF` 格式 MAC 地址
+  static bool isFormattedMac(String value) =>
+      RegExp(r'^[0-9A-F]{2}(?::[0-9A-F]{2}){5}$').hasMatch(value.trim());
+
+  static String _format12HexMac(String hex12) {
+    final upper = hex12.toUpperCase();
+    final parts = <String>[];
+    for (var i = 0; i < 12; i += 2) {
+      parts.add(upper.substring(i, i + 2));
+    }
+    return parts.join(':');
+  }
+
+  /// 从用户输入或水表二维码文本中提取 12 位 MAC 地址并格式化为 `AA:BB:CC:DD:EE:FF`：
+  /// 1. 兼容带冒号/横杠的 MAC（如 `ed-6b-08-11-e8-9b`）
+  /// 2. 兼容趣智水表贴纸二维码 `KLCXKJ-Water,W,AABBCCDDEEFF`
+  /// 3. 兼容纯 12 位十六进制 MAC（如 `AABBCCDDEEFF`）
+  /// 4. 兼容 URL 参数 `mac=` / `macAddress=` / `snCode=`
   static String normalizeDeviceInput(String raw) {
     final input = raw.trim();
     if (input.isEmpty) return '';
+
     final macWithColons =
         RegExp(r'([0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5})').firstMatch(input);
     if (macWithColons != null) {
       return macWithColons.group(1)!.replaceAll('-', ':').toUpperCase();
     }
+
+    // 趣智贴纸二维码格式：`KLCXKJ-Water,W,<12位MAC>`（逗号末尾为 12 位十六进制）
+    if (input.contains(',')) {
+      final tail = input.split(',').last.trim().replaceAll(':', '').replaceAll('-', '');
+      if (RegExp(r'^[0-9A-Fa-f]{12}$').hasMatch(tail)) {
+        return _format12HexMac(tail);
+      }
+    }
+
     final paramMatch =
         RegExp(r'(?:mac|macAddress|snCode|sn|did)=([^&#\s]+)', caseSensitive: false)
             .firstMatch(input);
     if (paramMatch != null) {
-      return Uri.decodeComponent(paramMatch.group(1)!).trim();
+      final extracted = Uri.decodeComponent(paramMatch.group(1)!).trim();
+      final compact = extracted.replaceAll(':', '').replaceAll('-', '');
+      if (RegExp(r'^[0-9A-Fa-f]{12}$').hasMatch(compact)) {
+        return _format12HexMac(compact);
+      }
+      return extracted;
     }
+
+    final plain12Hex = input.replaceAll(' ', '');
+    if (RegExp(r'^[0-9A-Fa-f]{12}$').hasMatch(plain12Hex)) {
+      return _format12HexMac(plain12Hex);
+    }
+
     return input;
   }
 
@@ -305,7 +342,12 @@ class QuzhiWaterClient implements WaterProviderClient {
   ) async {
     final normalized = normalizeDeviceInput(rawInput);
     if (normalized.isEmpty) {
-      throw const WaterApiException('请输入有效的设备 MAC 地址或编号');
+      throw const WaterApiException('请扫描水表二维码或输入 12 位 MAC 地址');
+    }
+    if (!isFormattedMac(normalized)) {
+      throw WaterApiException(
+        '「${rawInput.trim()}」不是 12 位 MAC 地址（可能是水表外壳短编号），请点击「扫水表二维码」直接识别',
+      );
     }
     final map = await _unwrap(
       _dio.get<dynamic>(
@@ -343,57 +385,107 @@ class QuzhiWaterClient implements WaterProviderClient {
     );
   }
 
-  /// 从最近消费账单自动识别用户常用水表的 `deviceSnCode` 与名称（免手输 MAC）
+  /// 查询用户已关联的所有项目账户（默认项目 + 跨项目），供账单检索使用
+  Future<List<({WaterCredentials creds, int billRequestType})>>
+      _loadProjectContexts(WaterCredentials baseCreds) async {
+    final result = <({WaterCredentials creds, int billRequestType})>[
+      (creds: baseCreds, billRequestType: 2),
+    ];
+    final seenProjects = <String>{baseCreds.projectId};
+    try {
+      final map = await _unwrap(
+        _dio.get<dynamic>(
+          '/user/project/list',
+          queryParameters: _authFields(baseCreds),
+          options: _options(baseCreds),
+        ),
+      );
+      final data = map['data'];
+      if (data is List) {
+        for (final item in data) {
+          if (item is! Map<String, dynamic>) continue;
+          final pid = item['projectId']?.toString().trim() ?? '';
+          final aid = item['accountId']?.toString().trim() ?? '';
+          if (pid.isEmpty || aid.isEmpty || seenProjects.contains(pid)) {
+            continue;
+          }
+          seenProjects.add(pid);
+          result.add((
+            creds: WaterCredentials(
+              vendor: WaterVendor.quzhi,
+              phone: baseCreds.phone,
+              token: baseCreds.token,
+              userId: baseCreds.userId,
+              accountId: aid,
+              projectId: pid,
+            ),
+            billRequestType: 0,
+          ));
+        }
+      }
+    } on WaterSessionExpiredException {
+      rethrow;
+    } catch (_) {
+      // 关联项目查询失败时退回仅查默认项目
+    }
+    return result;
+  }
+
+  /// 从最近 3 个月跨项目消费账单自动识别用户常用水表的 `deviceSnCode` / MAC 与名称
   Future<WaterDevice?> _discoverRecentDeviceFromBills(
     WaterCredentials creds, {
     double? balance,
   }) async {
     final now = DateTime.now();
     final months = <String>[
-      '${now.year}-${now.month.toString().padLeft(2, '0')}',
-      () {
-        final prev = DateTime(now.year, now.month - 1, 1);
-        return '${prev.year}-${prev.month.toString().padLeft(2, '0')}';
-      }(),
+      for (var i = 0; i < 3; i++)
+        () {
+          final dt = DateTime(now.year, now.month - i, 1);
+          return '${dt.year}-${dt.month.toString().padLeft(2, '0')}';
+        }(),
     ];
 
-    for (final month in months) {
-      try {
-        final listMap = await _unwrap(
-          _dio.get<dynamic>(
-            '/order/query/account/bill/list',
-            queryParameters: {
-              ..._authFields(creds),
-              'month': month,
-              'billRequestType': 2,
-            },
-            options: _options(creds),
-          ),
-        );
-        final candidate = parseLatestBillSummary(listMap);
-        if (candidate == null) continue;
+    final contexts = await _loadProjectContexts(creds);
 
-        final detailMap = await _unwrap(
-          _dio.get<dynamic>(
-            '/order/query/account/bill/detail',
-            queryParameters: {
-              ..._authFields(creds),
-              'orderId': candidate.orderId,
-              'consumeDate': candidate.consumeDate,
-            },
-            options: _options(creds),
-          ),
-        );
-        final device = parseBillDetailDevice(
-          detailMap,
-          fallbackName: candidate.description,
-          balance: balance,
-        );
-        if (device != null) return device;
-      } on WaterSessionExpiredException {
-        rethrow;
-      } catch (_) {
-        // 账单为空或网络抖动时继续尝试上月
+    for (final ctx in contexts) {
+      for (final month in months) {
+        try {
+          final listMap = await _unwrap(
+            _dio.get<dynamic>(
+              '/order/query/account/bill/list',
+              queryParameters: {
+                ..._authFields(ctx.creds),
+                'month': month,
+                'billRequestType': ctx.billRequestType,
+              },
+              options: _options(ctx.creds),
+            ),
+          );
+          final candidate = parseLatestBillSummary(listMap);
+          if (candidate == null) continue;
+
+          final detailMap = await _unwrap(
+            _dio.get<dynamic>(
+              '/order/query/account/bill/detail',
+              queryParameters: {
+                ..._authFields(ctx.creds),
+                'orderId': candidate.orderId,
+                'consumeDate': candidate.consumeDate,
+              },
+              options: _options(ctx.creds),
+            ),
+          );
+          final device = parseBillDetailDevice(
+            detailMap,
+            fallbackName: candidate.description,
+            balance: balance,
+          );
+          if (device != null) return device;
+        } on WaterSessionExpiredException {
+          rethrow;
+        } catch (_) {
+          // 账单为空或网络抖动时继续尝试下一月/下一项目
+        }
       }
     }
     return null;
@@ -424,7 +516,7 @@ class QuzhiWaterClient implements WaterProviderClient {
     return null;
   }
 
-  /// 从账单详情中解析 `deviceSnCode` 构建默认设备
+  /// 从账单详情中解析 `deviceSnCode` / `snCode` / `macAddress` 构建默认设备
   @visibleForTesting
   static WaterDevice? parseBillDetailDevice(
     Map<String, dynamic> map, {
@@ -433,16 +525,24 @@ class QuzhiWaterClient implements WaterProviderClient {
   }) {
     final data = map['data'];
     if (data is! Map<String, dynamic>) return null;
-    final snCode = data['deviceSnCode']?.toString().trim() ?? '';
-    if (snCode.isEmpty) return null;
+    final rawCode = (data['deviceSnCode'] ??
+            data['snCode'] ??
+            data['macAddress'] ??
+            data['deviceMac'] ??
+            data['deviceCode'])
+        ?.toString()
+        .trim() ??
+        '';
+    if (rawCode.isEmpty) return null;
+    final normalized = normalizeDeviceInput(rawCode);
     final rawDesc = (data['description']?.toString() ?? fallbackName).trim();
     final cleanName = rawDesc.contains(':')
         ? rawDesc.substring(rawDesc.indexOf(':') + 1).trim()
         : rawDesc;
     return WaterDevice(
       vendor: WaterVendor.quzhi,
-      deviceId: snCode,
-      imeiOrSn: snCode,
+      deviceId: normalized,
+      imeiOrSn: normalized,
       displayName: cleanName.isNotEmpty ? cleanName : '趣智常用水表',
       isOnline: true,
       statusDesc: '已从账单自动识别',

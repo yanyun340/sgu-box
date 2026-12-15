@@ -8,6 +8,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/ios_segmented_control.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../domain/water_models.dart';
+import 'quzhi_qr_scan_page.dart';
 import 'water_controller.dart';
 
 class WaterPage extends ConsumerStatefulWidget {
@@ -27,6 +28,7 @@ class _WaterPageState extends ConsumerState<WaterPage>
 
   bool _quzhiUsePassword = false;
   bool _obscurePassword = true;
+  bool _showManualQuzhiBind = false;
   Timer? _elapsedTicker;
   DateTime _now = DateTime.now();
 
@@ -778,6 +780,21 @@ class _WaterPageState extends ConsumerState<WaterPage>
     );
   }
 
+  Future<void> _openQuzhiScanner(WaterController notifier) async {
+    FocusScope.of(context).unfocus();
+    final scannedMac = await Navigator.of(context).push<String>(
+      MaterialPageRoute<String>(
+        builder: (_) => const QuzhiQrScanPage(),
+      ),
+    );
+    if (!mounted || scannedMac == null || scannedMac.isEmpty) return;
+    final ok = await notifier.bindDevice(WaterVendor.quzhi, scannedMac);
+    if (ok && mounted) {
+      _bindCtrl.clear();
+      setState(() => _showManualQuzhiBind = false);
+    }
+  }
+
   Widget _buildQuzhiBindCard(
     BuildContext context,
     VendorWaterState vState,
@@ -791,46 +808,95 @@ class _WaterPageState extends ConsumerState<WaterPage>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            hasBound ? '更换趣智设备' : '绑定趣智水表',
+            hasBound ? '更换趣智水表' : '绑定趣智水表',
             style: TextStyle(
-              fontSize: 14.5,
+              fontSize: 15,
               fontWeight: FontWeight.w700,
               color: p.textPrimary,
             ),
           ),
           const SizedBox(height: 4),
           Text(
-            '输入水表 MAC 地址（如 AA:BB:CC:DD:EE:FF）或二维码内容即可绑定为默认设备',
-            style: TextStyle(fontSize: 12, color: p.textSecondary),
+            '直接扫水表贴纸上的二维码自动识别 MAC（不要输外壳短编号如 QEd9463），也支持从相册选二维码照片',
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.45,
+              color: p.textSecondary,
+            ),
           ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _bindCtrl,
-                  decoration: const InputDecoration(
-                    hintText: '设备 MAC 地址或编号',
-                    isDense: true,
-                  ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            height: 46,
+            child: FilledButton.icon(
+              onPressed: vState.isBusy
+                  ? null
+                  : () => _openQuzhiScanner(notifier),
+              icon: const Icon(Icons.qr_code_scanner_rounded, size: 19),
+              label: const Text('扫水表二维码 / 相册选图'),
+              style: FilledButton.styleFrom(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
                 ),
               ),
-              const SizedBox(width: 10),
-              FilledButton.tonal(
-                onPressed: vState.isBusy
-                    ? null
-                    : () async {
-                        FocusScope.of(context).unfocus();
-                        final ok = await notifier.bindDevice(
-                          WaterVendor.quzhi,
-                          _bindCtrl.text,
-                        );
-                        if (ok) _bindCtrl.clear();
-                      },
-                child: const Text('绑定'),
-              ),
-            ],
+            ),
           ),
+          const SizedBox(height: 6),
+          Center(
+            child: TextButton.icon(
+              onPressed: () => setState(
+                () => _showManualQuzhiBind = !_showManualQuzhiBind,
+              ),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: Icon(
+                _showManualQuzhiBind
+                    ? Icons.keyboard_arrow_up_rounded
+                    : Icons.keyboard_arrow_down_rounded,
+                size: 17,
+              ),
+              label: const Text(
+                '手动输入 12 位 MAC 地址',
+                style: TextStyle(fontSize: 12.5),
+              ),
+            ),
+          ),
+          if (_showManualQuzhiBind) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _bindCtrl,
+                    decoration: const InputDecoration(
+                      hintText: '如 AA:BB:CC:DD:EE:FF 或粘贴二维码内容',
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                FilledButton.tonal(
+                  onPressed: vState.isBusy
+                      ? null
+                      : () async {
+                          FocusScope.of(context).unfocus();
+                          final ok = await notifier.bindDevice(
+                            WaterVendor.quzhi,
+                            _bindCtrl.text,
+                          );
+                          if (ok && mounted) {
+                            _bindCtrl.clear();
+                            setState(() => _showManualQuzhiBind = false);
+                          }
+                        },
+                  child: const Text('绑定'),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );

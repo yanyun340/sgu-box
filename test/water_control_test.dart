@@ -312,16 +312,47 @@ void main() {
       expect(encoded, encoded.toUpperCase());
     });
 
-    test('normalizeDeviceInput 支持提取 MAC 与 URL 参数', () {
+    test('normalizeDeviceInput 支持提取 MAC、趣智贴纸二维码与 URL 参数', () {
       expect(
         QuzhiWaterClient.normalizeDeviceInput('ed-6b-08-11-e8-9b'),
         'ED:6B:08:11:E8:9B',
+      );
+      expect(
+        QuzhiWaterClient.normalizeDeviceInput('KLCXKJ-Water,W,a4c1386f229b'),
+        'A4:C1:38:6F:22:9B',
+      );
+      expect(
+        QuzhiWaterClient.normalizeDeviceInput('a4c1386f229b'),
+        'A4:C1:38:6F:22:9B',
       );
       expect(
         QuzhiWaterClient.normalizeDeviceInput(
           'https://example.com/qr?snCode=SN889900&x=1',
         ),
         'SN889900',
+      );
+      expect(QuzhiWaterClient.isFormattedMac('A4:C1:38:6F:22:9B'), isTrue);
+      expect(QuzhiWaterClient.isFormattedMac('QEd9463'), isFalse);
+    });
+
+    test('resolveDevice 在本地拦截外壳短编号（如 QEd9463）并提示扫码', () async {
+      final client = QuzhiWaterClient();
+      const creds = WaterCredentials(
+        vendor: WaterVendor.quzhi,
+        phone: '13800138000',
+        token: 'tok',
+        accountId: '1',
+        projectId: '2',
+      );
+      await expectLater(
+        () => client.resolveDevice(creds, 'QEd9463'),
+        throwsA(
+          isA<WaterApiException>().having(
+            (e) => e.message,
+            'message',
+            contains('扫水表二维码'),
+          ),
+        ),
       );
     });
 
