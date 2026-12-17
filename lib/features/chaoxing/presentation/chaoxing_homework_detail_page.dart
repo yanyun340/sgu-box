@@ -71,9 +71,11 @@ class _ChaoxingHomeworkDetailPageState
   }
 
   Future<void> _openInWebView() async {
-    final targetUrl = widget.item.buildMobileWebUrl(
-      cpiFallback: _detail?.cpi ?? '',
-    );
+    // 手机端 phone/doHomeWork 强依赖官方学习通 App 原生 JSBridge，普通 WebView 内按钮无响应；
+    // 这里直达纯 Web 端可完整交互的 mooc2/work/task，并由 ChaoxingWebViewPage 自动注入手机单列自适应排版。
+    final targetUrl = (_detail?.pageUrl.isNotEmpty ?? false)
+        ? _detail!.pageUrl
+        : widget.item.buildWebUrl(cpiFallback: _detail?.cpi ?? '');
     await context.push(
       '/chaoxing?url=${Uri.encodeQueryComponent(targetUrl)}',
     );

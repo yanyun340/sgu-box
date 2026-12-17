@@ -8,7 +8,6 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
-import '../../../core/motion/app_page_transitions.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../timetable/data/importers/timetable_file_picker.dart';
@@ -30,6 +29,7 @@ class ChaoxingWebViewPage extends ConsumerStatefulWidget {
 
 enum _ChaoxingMenuAction {
   nativeHomework,
+  toggleMobileLayout,
   syncCurrentPage,
   workList,
   courses,
@@ -53,6 +53,7 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
   bool _syncing = false;
   bool _autoSyncedOnce = false;
   bool _nativeSyncedOnce = false;
+  bool _mobileReflowEnabled = true;
   String? _pageErrorTitle;
   String? _pageErrorSubtitle;
 
@@ -336,12 +337,13 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
     }
   }
 
-  /// 注入单窗口导航与移动端视口兼容脚本：
-  /// 1. `webview_flutter_android` 默认开启多窗口，`window.open` / `target="_blank"`
-  ///    会静默失效导致学习通页面「按什么都没反应」，此处统一改写为当前窗口跳转；
-  /// 2. 仅当页面缺少 viewport meta 时补齐移动端视口，不干扰原有 fixed 按钮热区。
+  /// 注入单窗口导航与移动端单列自适应排版脚本：
+  /// 1. 覆写 `window.open` 与 `target="_blank"`，防止 `webview_flutter_android` 多窗口丢弃点击；
+  /// 2. 针对超星纯 Web 作答页（`mooc2/work/task` / `dowork`），将 PC 固定 1200px 宽容器
+  ///    重排为手机单列大字大热区布局，兼顾 100% 标准 Web 交互与手机单手操作手感。
   Future<void> _injectWebViewCompat() async {
-    const js = r'''
+    final enableReflow = _mobileReflowEnabled ? 'true' : 'false';
+    final js = '''
       (function() {
         try {
           if (!window.__sguCxSingleWindow) {
@@ -373,21 +375,57 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
           }
 
           var head = document.head || document.documentElement;
-          if (head && !document.querySelector('meta[name="viewport"]')) {
-            var vp = document.createElement('meta');
-            vp.name = 'viewport';
-            vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes';
-            head.appendChild(vp);
+          var isPcWorkPage = /\\/mooc2\\/work\\/(task|dowork)|doHomeWorkNew/i.test(location.pathname + location.search);
+
+          if (head) {
+            var vp = document.querySelector('meta[name="viewport"]');
+            if ($enableReflow && isPcWorkPage) {
+              if (!vp) {
+                vp = document.createElement('meta');
+                vp.name = 'viewport';
+                head.appendChild(vp);
+              }
+              vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes';
+            } else if (!vp) {
+              vp = document.createElement('meta');
+              vp.name = 'viewport';
+              vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes';
+              head.appendChild(vp);
+            }
           }
-          if (head && !document.getElementById('sgu-box-mobile-img-fit')) {
+
+          var oldReflow = document.getElementById('sgu-box-mobile-work-reflow');
+          if (!$enableReflow && oldReflow) {
+            oldReflow.remove();
+          }
+
+          if (head && $enableReflow && isPcWorkPage && !document.getElementById('sgu-box-mobile-work-reflow')) {
             var st = document.createElement('style');
-            st.id = 'sgu-box-mobile-img-fit';
+            st.id = 'sgu-box-mobile-work-reflow';
             st.textContent = [
-              'img { max-width: 100%; height: auto; }',
-              '.edui-editor, .edui-editor-iframeholder, .edui-editor iframe, iframe.edui-body-frame { height: auto !important; min-height: 110px !important; }',
-              '.edui-body-container, .answerBg, .stuAnswerContent, .mark_answer, .answerCon { height: auto !important; max-height: none !important; overflow: visible !important; }'
-            ].join('\n');
+              'html, body { width: 100% !important; min-width: 0 !important; margin: 0 !important; padding: 0 !important; background: #F4F5F7 !important; -webkit-text-size-adjust: 100%; }',
+              '.subNav, .header, .top_nav { width: 100% !important; min-width: 0 !important; padding: 10px 12px !important; height: auto !important; box-sizing: border-box !important; }',
+              '.fanyaMarking, .marking_content, .mark_table, .padBom50, .fanyaMarking_left, .fanyaMarking_right, .borderBom, .width1200, .main, .container, .workContent, .Cy_TItle, .TiMu { width: 100% !important; min-width: 0 !important; max-width: 100% !important; float: none !important; position: static !important; margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box !important; }',
+              '.fanyaMarking { padding: 10px 10px 88px 10px !important; }',
+              '.fanyaMarking_left { padding: 14px 12px !important; border-radius: 14px !important; background: #fff !important; }',
+              '.fanyaMarking_right { margin-top: 14px !important; padding: 12px !important; border-radius: 14px !important; background: #fff !important; }',
+              '.mark_title { font-size: 18px !important; line-height: 1.4 !important; padding: 0 !important; }',
+              '.mark_name, .qtContent, .colorDeep, .stem_answer, .answerBg, .answer_p { font-size: 15.5px !important; line-height: 1.65 !important; word-break: break-word !important; }',
+              '.stem_answer .clearfix, .answerBg, .addChoice { padding: 10px 10px !important; margin: 6px 0 !important; border-radius: 10px !important; }',
+              '.num_option, .num_option_dx { width: 28px !important; height: 28px !important; line-height: 26px !important; font-size: 14px !important; }',
+              '.edui-editor, .edui-editor-iframeholder, .edui-editor iframe, iframe.edui-body-frame { width: 100% !important; max-width: 100% !important; height: auto !important; min-height: 120px !important; box-sizing: border-box !important; }',
+              '.edui-body-container, .stuAnswerContent, .mark_answer, .answerCon { width: 100% !important; height: auto !important; max-height: none !important; overflow: visible !important; box-sizing: border-box !important; }',
+              'textarea, input[type="text"] { width: 100% !important; max-width: 100% !important; box-sizing: border-box !important; font-size: 15px !important; }',
+              'img { max-width: 100% !important; height: auto !important; }',
+              'table { max-width: 100% !important; display: block !important; overflow-x: auto !important; }',
+              '.bottomBtn, .saveBt, .jb_btn, .btnBlue, .btnGray { min-height: 40px !important; font-size: 15px !important; border-radius: 10px !important; }'
+            ].join('\\n');
             head.appendChild(st);
+          } else if (head && !document.getElementById('sgu-box-mobile-img-fit')) {
+            var st2 = document.createElement('style');
+            st2.id = 'sgu-box-mobile-img-fit';
+            st2.textContent = 'img { max-width: 100%; height: auto; }';
+            head.appendChild(st2);
           }
         } catch (e) {}
       })();
@@ -501,6 +539,12 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
     switch (action) {
       case _ChaoxingMenuAction.nativeHomework:
         if (mounted) context.push('/chaoxing/homework');
+      case _ChaoxingMenuAction.toggleMobileLayout:
+        setState(() => _mobileReflowEnabled = !_mobileReflowEnabled);
+        await _injectWebViewCompat();
+        _showToast(
+          _mobileReflowEnabled ? '已切换为手机自适应排版' : '已切换为原版电脑排版（可双指缩放）',
+        );
       case _ChaoxingMenuAction.syncCurrentPage:
         await _syncTasksFromWebView(silent: false);
       case _ChaoxingMenuAction.workList:
@@ -739,8 +783,8 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                 reverseCurve: Cubic(0.23, 1.0, 0.32, 1.0),
               ),
               onSelected: _handleMenuSelected,
-              itemBuilder: (_) => const [
-                PopupMenuItem(
+              itemBuilder: (_) => [
+                const PopupMenuItem(
                   value: _ChaoxingMenuAction.nativeHomework,
                   child: ListTile(
                     dense: true,
@@ -750,6 +794,22 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                   ),
                 ),
                 PopupMenuItem(
+                  value: _ChaoxingMenuAction.toggleMobileLayout,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      _mobileReflowEnabled
+                          ? Icons.desktop_windows_outlined
+                          : Icons.phone_android_rounded,
+                      size: 20,
+                    ),
+                    title: Text(
+                      _mobileReflowEnabled ? '切换原版电脑排版' : '恢复手机自适应排版',
+                    ),
+                  ),
+                ),
+                const PopupMenuItem(
                   value: _ChaoxingMenuAction.syncCurrentPage,
                   child: ListTile(
                     dense: true,
@@ -758,8 +818,8 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                     title: Text('同步当前页待办'),
                   ),
                 ),
-                PopupMenuDivider(),
-                PopupMenuItem(
+                const PopupMenuDivider(),
+                const PopupMenuItem(
                   value: _ChaoxingMenuAction.workList,
                   child: ListTile(
                     dense: true,
@@ -768,7 +828,7 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                     title: Text('作业列表'),
                   ),
                 ),
-                PopupMenuItem(
+                const PopupMenuItem(
                   value: _ChaoxingMenuAction.courses,
                   child: ListTile(
                     dense: true,
@@ -777,7 +837,7 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                     title: Text('课程列表'),
                   ),
                 ),
-                PopupMenuItem(
+                const PopupMenuItem(
                   value: _ChaoxingMenuAction.home,
                   child: ListTile(
                     dense: true,
@@ -786,8 +846,8 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                     title: Text('返回主页'),
                   ),
                 ),
-                PopupMenuDivider(),
-                PopupMenuItem(
+                const PopupMenuDivider(),
+                const PopupMenuItem(
                   value: _ChaoxingMenuAction.openApp,
                   child: ListTile(
                     dense: true,
@@ -812,10 +872,9 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                   color: p.primary,
                 ),
               Expanded(
-                child: AppFullScreenBackExclusion(
-                  child: Stack(
-                    children: [
-                      WebViewWidget(controller: _controller),
+                child: Stack(
+                  children: [
+                    WebViewWidget(controller: _controller),
                       if (_pageErrorTitle != null)
                         Container(
                           color: p.canvas,
@@ -889,7 +948,6 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                     ],
                   ),
                 ),
-              ),
             ],
           ),
         ),
