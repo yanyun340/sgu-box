@@ -12,10 +12,12 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.webkit.CookieManager
 import java.io.ByteArrayOutputStream
+import java.io.File
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
@@ -24,6 +26,7 @@ class MainActivity : FlutterActivity() {
         private const val PICKUP_CHANNEL = "sgu_box/pickup_collector"
         private const val CLASS_AUTOMATION_CHANNEL = "sgu_box/class_automation"
         private const val FILE_PICKER_CHANNEL = "sgu_box/file_picker"
+        private const val WATER_QR_CHANNEL = "sgu_box/water_qr"
         private const val WECHAT_PKG = "com.tencent.mm"
         private const val REQ_SMS_PERMISSION = 4021
         private const val REQ_NOTIFICATION_PERMISSION = 4022
@@ -123,6 +126,53 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, WATER_QR_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "decodeQrImage" -> decodeQrImage(call, result)
+                    "hasCameraPermission" -> result.success(hasCameraPermission())
+                    "openAppSettings" -> result.success(openAppSettings())
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun decodeQrImage(call: MethodCall, result: MethodChannel.Result) {
+        val path = call.argument<String>("path").orEmpty()
+        if (path.isEmpty() || !File(path).isFile) {
+            result.error("QR_DECODE_FAILED", "找不到所选照片", null)
+            return
+        }
+        Thread {
+            try {
+                val texts = QuzhiQrDecoder.decodeFile(path)
+                runOnUiThread { result.success(texts) }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    result.error("QR_DECODE_FAILED", e.message ?: "照片解码失败", null)
+                }
+            }
+        }.start()
+    }
+
+    private fun hasCameraPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this, Manifest.permission.CAMERA,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun openAppSettings(): Boolean {
+        return try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName"),
+            )
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun isNotificationListenerEnabled(): Boolean {

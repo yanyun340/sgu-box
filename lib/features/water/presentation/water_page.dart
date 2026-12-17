@@ -934,7 +934,7 @@ class _WaterPageState extends ConsumerState<WaterPage>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  isTanei ? '余额充值 / 换绑宿舍（跳转塔内生活）' : '余额充值 / 蓝牙用水（跳转趣智小程序）',
+                  isTanei ? '余额充值 / 换绑宿舍（跳转塔内生活）' : '余额充值 / 官方小程序（跳转趣智校园）',
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
@@ -945,7 +945,7 @@ class _WaterPageState extends ConsumerState<WaterPage>
                 Text(
                   isTanei
                       ? '一键直达「塔内生活」微信小程序，支持充值与绑定宿舍'
-                      : '一键直达支付宝「趣智校园」免广告小程序，支持充值与蓝牙开阀',
+                      : '云端水表可直接在本页控水；一键直达支付宝「趣智校园」官方小程序充值，蓝牙款也可在小程序开阀',
                   style: TextStyle(fontSize: 11.5, color: p.textTertiary),
                 ),
               ],

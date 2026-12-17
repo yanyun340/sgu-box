@@ -46,7 +46,8 @@ class QuzhiWaterClient implements WaterProviderClient {
     if (phone.length != 11) {
       throw const WaterApiException('请输入 11 位手机号');
     }
-    final raw = '${phone.substring(0, 3)}${phone.substring(phone.length - 4)}klcx';
+    final raw =
+        '${phone.substring(0, 3)}${phone.substring(phone.length - 4)}klcx';
     return md5.convert(utf8.encode(raw)).toString();
   }
 
@@ -61,6 +62,31 @@ class QuzhiWaterClient implements WaterProviderClient {
   static bool isFormattedMac(String value) =>
       RegExp(r'^[0-9A-F]{2}(?::[0-9A-F]{2}){5}$').hasMatch(value.trim());
 
+  static int? _asInt(dynamic v) {
+    if (v == null) return null;
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v.trim());
+    return null;
+  }
+
+  static double? _asDouble(dynamic v) {
+    if (v == null) return null;
+    if (v is num) return v.toDouble();
+    if (v is String) return double.tryParse(v.trim());
+    return null;
+  }
+
+  static bool _asBool(dynamic v) {
+    if (v is bool) return v;
+    if (v is num) return v != 0;
+    if (v is String) {
+      final s = v.trim().toLowerCase();
+      return s == '1' || s == 'true';
+    }
+    return false;
+  }
+
   static String _format12HexMac(String hex12) {
     final upper = hex12.toUpperCase();
     final parts = <String>[];
@@ -72,11 +98,12 @@ class QuzhiWaterClient implements WaterProviderClient {
 
   /// 从用户输入或水表二维码文本中提取 12 位 MAC 地址并格式化为 `AA:BB:CC:DD:EE:FF`：
   /// 1. 兼容带冒号/横杠的 MAC（如 `ed-6b-08-11-e8-9b`）
-  /// 2. 兼容趣智水表贴纸二维码 `KLCXKJ-Water,W,AABBCCDDEEFF`
+  /// 2. 兼容趣智水表贴纸二维码 `KLCXKJ-Water,M,AABBCCDDEEFF`
+  ///    （吹风机等少数设备为 `KLCXKJ-Water,W,...`，两种都按末尾 12 位十六进制提取）
   /// 3. 兼容纯 12 位十六进制 MAC（如 `AABBCCDDEEFF`）
   /// 4. 兼容 URL 参数 `mac=` / `macAddress=` / `snCode=`
   static String normalizeDeviceInput(String raw) {
-    final input = raw.trim();
+    final input = raw.replaceAll(RegExp(r'[\u200B-\u200D\uFEFF]'), '').trim();
     if (input.isEmpty) return '';
 
     final macWithColons =
@@ -85,17 +112,23 @@ class QuzhiWaterClient implements WaterProviderClient {
       return macWithColons.group(1)!.replaceAll('-', ':').toUpperCase();
     }
 
-    // 趣智贴纸二维码格式：`KLCXKJ-Water,W,<12位MAC>`（逗号末尾为 12 位十六进制）
+    // 趣智贴纸二维码格式：`KLCXKJ-Water,M,<12位MAC>`（逗号末尾为 12 位十六进制）
     if (input.contains(',')) {
-      final tail = input.split(',').last.trim().replaceAll(':', '').replaceAll('-', '');
+      final tail = input
+          .split(',')
+          .last
+          .trim()
+          .replaceAll(':', '')
+          .replaceAll('-', '')
+          .replaceAll(RegExp(r'\s'), '');
       if (RegExp(r'^[0-9A-Fa-f]{12}$').hasMatch(tail)) {
         return _format12HexMac(tail);
       }
     }
 
-    final paramMatch =
-        RegExp(r'(?:mac|macAddress|snCode|sn|did)=([^&#\s]+)', caseSensitive: false)
-            .firstMatch(input);
+    final paramMatch = RegExp(r'(?:mac|macAddress|snCode|sn|did)=([^&#\s]+)',
+            caseSensitive: false)
+        .firstMatch(input);
     if (paramMatch != null) {
       final extracted = Uri.decodeComponent(paramMatch.group(1)!).trim();
       final compact = extracted.replaceAll(':', '').replaceAll('-', '');
@@ -105,7 +138,7 @@ class QuzhiWaterClient implements WaterProviderClient {
       return extracted;
     }
 
-    final plain12Hex = input.replaceAll(' ', '');
+    final plain12Hex = input.replaceAll(RegExp(r'\s'), '');
     if (RegExp(r'^[0-9A-Fa-f]{12}$').hasMatch(plain12Hex)) {
       return _format12HexMac(plain12Hex);
     }
@@ -136,7 +169,10 @@ class QuzhiWaterClient implements WaterProviderClient {
     );
   }
 
-  Future<Map<String, dynamic>> _unwrap(Future<Response<dynamic>> future) async {
+  Future<Map<String, dynamic>> _unwrap(
+    Future<Response<dynamic>> future, {
+    Set<int> allowedErrorCodes = const {},
+  }) async {
     try {
       final resp = await future;
       if (resp.statusCode == 401) {
@@ -158,7 +194,9 @@ class QuzhiWaterClient implements WaterProviderClient {
 
       final success = map['success'] as bool?;
       final errorCode = (map['errorCode'] as num?)?.toInt();
-      final msg = (map['errorMessage']?.toString() ?? map['msg']?.toString() ?? '').trim();
+      final msg =
+          (map['errorMessage']?.toString() ?? map['msg']?.toString() ?? '')
+              .trim();
 
       if (errorCode == 401 ||
           errorCode == 1001 ||
@@ -171,7 +209,12 @@ class QuzhiWaterClient implements WaterProviderClient {
         );
       }
 
-      if (success == false || (errorCode != null && errorCode != 0 && success != true)) {
+      // 307（设备使用中）等业务码需要调用方读取 data.isOwner / orderNo，单独放行。
+      if (errorCode != null && allowedErrorCodes.contains(errorCode)) {
+        return map;
+      }
+
+      if (success == false || (errorCode != null && errorCode != 0)) {
         throw WaterApiException(
           msg.isEmpty ? '请求失败（${errorCode ?? -1}）' : msg,
           code: errorCode,
@@ -206,13 +249,16 @@ class QuzhiWaterClient implements WaterProviderClient {
       throw const WaterApiException('登录响应缺少凭据数据');
     }
     final userAccount = data['userAccount'];
-    final accountMap =
-        userAccount is Map<String, dynamic> ? userAccount : const <String, dynamic>{};
+    final accountMap = userAccount is Map<String, dynamic>
+        ? userAccount
+        : const <String, dynamic>{};
 
     final loginCode = data['loginCode']?.toString() ?? '';
     final userId = data['userId']?.toString() ?? '';
-    final accountId = (accountMap['accountId'] ?? data['accountId'])?.toString() ?? '';
-    final projectId = (accountMap['projectId'] ?? data['projectId'])?.toString() ?? '';
+    final accountId =
+        (accountMap['accountId'] ?? data['accountId'])?.toString() ?? '';
+    final projectId =
+        (accountMap['projectId'] ?? data['projectId'])?.toString() ?? '';
 
     if (loginCode.isEmpty) {
       throw const WaterApiException('登录未返回有效凭证，请重试');
@@ -363,20 +409,30 @@ class QuzhiWaterClient implements WaterProviderClient {
     if (data is! Map<String, dynamic>) {
       throw const WaterApiException('未查询到该趣智设备，请核对编号');
     }
-    final snCode = data['snCode']?.toString() ?? normalized;
-    final deviceId = data['deviceId']?.toString() ?? snCode;
-    final name = data['deviceName']?.toString() ??
-        data['name']?.toString() ??
-        '趣智热水设备';
-    final isBle = (data['isBle'] == true) || (data['isBle'] == 1);
-    final onlineStatusId = data['onlineStatusId'] ?? data['onlineStatus'];
-    final isOnline = onlineStatusId != null ? onlineStatusId == 1 : true;
-    final withholdMoney = (data['withholdMoney'] as num?)?.toDouble();
+    final snCode = data['snCode']?.toString().trim();
+    final String resolvedSn =
+        (snCode == null || snCode.isEmpty) ? normalized : snCode;
+    final rawDeviceId = data['deviceId']?.toString().trim();
+    final deviceId =
+        (rawDeviceId == null || rawDeviceId.isEmpty) ? resolvedSn : rawDeviceId;
+    final rawName = data['deviceName']?.toString().trim();
+    final fallbackName = data['name']?.toString().trim();
+    final name = (rawName != null && rawName.isNotEmpty)
+        ? rawName
+        : ((fallbackName != null && fallbackName.isNotEmpty)
+            ? fallbackName
+            : '趣智热水设备');
+    // 只认服务端明确的 isBle 标记；切勿按 smallTypeId 或名称推断，4G 云端表也会是热水类型。
+    final isBle = _asBool(data['isBle']);
+    final onlineStatusId =
+        _asInt(data['onlineStatusId'] ?? data['onlineStatus']);
+    final isOnline = onlineStatusId == null ? true : onlineStatusId == 1;
+    final withholdMoney = _asDouble(data['withholdMoney']);
 
     return WaterDevice(
       vendor: WaterVendor.quzhi,
       deviceId: deviceId,
-      imeiOrSn: snCode,
+      imeiOrSn: resolvedSn,
       displayName: name,
       isOnline: isOnline,
       statusDesc: isBle ? '蓝牙水表' : (isOnline ? '在线' : '离线'),
@@ -526,12 +582,12 @@ class QuzhiWaterClient implements WaterProviderClient {
     final data = map['data'];
     if (data is! Map<String, dynamic>) return null;
     final rawCode = (data['deviceSnCode'] ??
-            data['snCode'] ??
-            data['macAddress'] ??
-            data['deviceMac'] ??
-            data['deviceCode'])
-        ?.toString()
-        .trim() ??
+                data['snCode'] ??
+                data['macAddress'] ??
+                data['deviceMac'] ??
+                data['deviceCode'])
+            ?.toString()
+            .trim() ??
         '';
     if (rawCode.isEmpty) return null;
     final normalized = normalizeDeviceInput(rawCode);
@@ -596,31 +652,120 @@ class QuzhiWaterClient implements WaterProviderClient {
   }) async {
     final snCode = device?.imeiOrSn ?? '';
     if (snCode.isEmpty) return null;
+    final snapshot = await _queryUsingState(creds, snCode);
+    if (!snapshot.inUse) return null;
+    if (snapshot.isOwner == false) return null;
+    if (snapshot.snCode.isNotEmpty && !_sameSn(snapshot.snCode, snCode)) {
+      throw const WaterApiException('设备返回的序列号与当前绑定不一致，请稍后刷新重试');
+    }
+    if (snapshot.isOwner != true || snapshot.orderNo.isEmpty) {
+      // 设备确实被占用，但归属/订单号不明确：不能把它当成“空闲”进而清掉本地未结束订单。
+      throw WaterApiException(
+        snapshot.message.isNotEmpty
+            ? '设备正在使用中（${snapshot.message}），暂未确认订单归属，请稍后刷新'
+            : '设备正在使用中，暂未确认订单归属，请稍后刷新',
+      );
+    }
+    return WaterActiveOrder(
+      vendor: WaterVendor.quzhi,
+      orderNo: snapshot.orderNo,
+      imeiOrSn: snCode,
+      startedAt: DateTime.now(),
+      deviceName: device?.shortLabel ?? '趣智水表',
+      statusDesc: '使用中',
+    );
+  }
+
+  static String _compactSn(String value) =>
+      value.trim().replaceAll(':', '').replaceAll('-', '').toUpperCase();
+
+  static bool _sameSn(String a, String b) {
+    final ca = _compactSn(a);
+    final cb = _compactSn(b);
+    return ca.isNotEmpty && ca == cb;
+  }
+
+  static bool _isAlreadyClosedMessage(String message) {
+    const keys = ['已在', '已结束', '已关闭', '不存在', '已完成', '未在使用', '无订单', '已结算'];
+    return keys.any(message.contains);
+  }
+
+  /// 查询设备当前的云端占用情况。
+  ///
+  /// `/order/tcpDevice/query/rateOrder/using` 的约定：
+  /// - 空闲：`success=true` 且 `data.orderNo=null`（`isOwner=true` 不代表在用）；
+  /// - 使用中：`errorCode=307` 或 `data.orderNo` 非空，归属看 `data.isOwner`；
+  /// - 不能只按 `success` 或 `orderNo` 判断“空闲”，否则会把未结束订单清掉。
+  Future<
+      ({
+        bool inUse,
+        bool? isOwner,
+        String orderNo,
+        String snCode,
+        String message,
+      })> _queryUsingState(
+    WaterCredentials creds,
+    String snCode,
+  ) async {
+    final map = await _unwrap(
+      _dio.post<dynamic>(
+        '/order/tcpDevice/query/rateOrder/using',
+        data: {
+          ..._authFields(creds),
+          'xfModel': 0,
+          'snCode': snCode,
+        },
+        options: _options(creds),
+      ),
+      allowedErrorCodes: const {307},
+    );
+    final code = _asInt(map['errorCode']);
+    final success = map['success'] == true;
+    final rawData = map['data'];
+    final data =
+        rawData is Map<String, dynamic> ? rawData : const <String, dynamic>{};
+    final orderNo = (data['orderNo']?.toString() ?? '').trim();
+    final ownerRaw = data['isOwner'];
+    final isOwner = ownerRaw == null ? null : _asBool(ownerRaw);
+    final responseSn = (data['snCode']?.toString() ?? '').trim();
+    final state = _asInt(data['state']);
+    final inUse =
+        code == 307 || (success && (orderNo.isNotEmpty || state == 1));
+    final message =
+        (map['errorMessage']?.toString() ?? map['msg']?.toString() ?? '')
+            .trim();
+    return (
+      inUse: inUse,
+      isOwner: isOwner,
+      orderNo: orderNo,
+      snCode: responseSn,
+      message: message,
+    );
+  }
+
+  /// `/order/consumeOrder/result/query` 的 `consumeMoney` 单位是厘（数字），
+  /// 与账单列表里单位为元的字符串同名字段不同。
+  Future<double?> _fetchConsumedYuan(
+    WaterCredentials creds,
+    WaterActiveOrder order,
+  ) async {
     try {
       final map = await _unwrap(
         _dio.post<dynamic>(
-          '/order/tcpDevice/query/rateOrder/using',
+          '/order/consumeOrder/result/query',
           data: {
             ..._authFields(creds),
-            'xfModel': 0,
-            'snCode': snCode,
+            'snCode': order.imeiOrSn,
+            'orderNo': order.orderNo,
           },
           options: _options(creds),
         ),
       );
       final data = map['data'];
       if (data is! Map<String, dynamic>) return null;
-      final orderNo = data['orderNo']?.toString() ?? '';
-      if (orderNo.isEmpty) return null;
-      return WaterActiveOrder(
-        vendor: WaterVendor.quzhi,
-        orderNo: orderNo,
-        imeiOrSn: snCode,
-        startedAt: DateTime.now(),
-        deviceName: device?.shortLabel ?? '趣智水表',
-        statusDesc: '使用中',
-        monetary: (data['consumeMoney'] as num?)?.toDouble(),
-      );
+      final li = _asDouble(data['consumeMoney']);
+      if (li == null || li <= 0) return null;
+      return li / 1000.0;
     } on WaterSessionExpiredException {
       rethrow;
     } catch (_) {
@@ -651,35 +796,65 @@ class QuzhiWaterClient implements WaterProviderClient {
       ),
     );
     final data = map['data'];
-    var orderNo =
-        data is Map<String, dynamic> ? data['orderNo']?.toString() ?? '' : '';
+    var orderNo = data is Map<String, dynamic>
+        ? (data['orderNo']?.toString() ?? '').trim()
+        : '';
+    var lastPendingMessage = '';
 
-    // 云端下发后复核一次开阀状态以补齐 orderNo
+    // rateOrder 的 data 通常为 null；orderNo 要紧接着查 downRateResult。
+    // 设备联网下发需要时间，第一次查询常常返回 errorCode=1“网络通讯慢”，
+    // 只查一次就判失败会导致水已流出但 App 没有“停止用水”入口。
     if (orderNo.isEmpty) {
-      try {
-        final check = await _unwrap(
-          _dio.post<dynamic>(
-            '/order/tcpDevice/query/downRateResult',
-            data: {
-              ..._authFields(creds),
-              'snCode': device.imeiOrSn,
-            },
-            options: _options(creds),
-          ),
-        );
-        final checkData = check['data'];
-        if (checkData is Map<String, dynamic>) {
-          orderNo = checkData['orderNo']?.toString() ?? '';
+      for (var attempt = 0; attempt < 9 && orderNo.isEmpty; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+        try {
+          final check = await _unwrap(
+            _dio.post<dynamic>(
+              '/order/tcpDevice/query/downRateResult',
+              data: {
+                ..._authFields(creds),
+                'snCode': device.imeiOrSn,
+              },
+              options: _options(creds),
+            ),
+          );
+          final checkData = check['data'];
+          if (checkData is Map<String, dynamic>) {
+            final candidate = (checkData['orderNo']?.toString() ?? '').trim();
+            final state = _asInt(checkData['state']);
+            final result = _asInt(checkData['result']);
+            final confirmed = candidate.isNotEmpty || state == 1 || result == 0;
+            if (confirmed && candidate.isNotEmpty) {
+              orderNo = candidate;
+              break;
+            }
+            if (confirmed) {
+              // 已经确认开阀但这一轮还没带订单号，再等一轮拿到 orderNo 才能可靠关阀。
+              lastPendingMessage = '正在获取订单号';
+            }
+          }
+        } on WaterSessionExpiredException {
+          rethrow;
+        } on WaterApiException catch (e) {
+          lastPendingMessage = e.message;
+        } catch (_) {
+          // 单次网络抖动继续下一轮确认
         }
-      } catch (_) {
-        // 交由外层订单恢复兜底
       }
     }
 
     if (orderNo.isEmpty) {
-      final active = await queryActiveOrder(creds, device: device);
-      if (active != null) return active;
-      throw const WaterApiException('开阀结果未确认，请刷新查看设备状态');
+      try {
+        final active = await queryActiveOrder(creds, device: device);
+        if (active != null) return active;
+      } on WaterSessionExpiredException {
+        rethrow;
+      } catch (_) {}
+      throw WaterApiException(
+        lastPendingMessage.isNotEmpty && lastPendingMessage != '正在获取订单号'
+            ? '开阀结果未确认（$lastPendingMessage）：水表可能已开启，请稍后刷新查看，勿重复开阀'
+            : '开阀结果未确认：水表可能已开启，请稍后刷新查看，勿重复开阀',
+      );
     }
 
     return WaterActiveOrder(
@@ -697,26 +872,26 @@ class QuzhiWaterClient implements WaterProviderClient {
     WaterCredentials creds,
     WaterActiveOrder order,
   ) async {
-    final map = await _unwrap(
-      _dio.post<dynamic>(
-        '/order/consumeOrder/result/query',
-        data: {
-          ..._authFields(creds),
-          'snCode': order.imeiOrSn,
-          'orderNo': order.orderNo,
-        },
-        options: _options(creds),
-      ),
-    );
-    final data = map['data'];
-    if (data is! Map<String, dynamic>) return order;
-    final state = (data['orderStatus'] as num?)?.toInt() ??
-        (data['status'] as num?)?.toInt();
-    final isEnded = state != null && state != 1 && state != 0;
+    // 用“进行中订单”接口判断是否仍在用水。consumeOrder/result/query 只有结算金额，
+    // 没有 state/status 字段，拿它轮询会永远判定“使用中”。
+    final snapshot = await _queryUsingState(creds, order.imeiOrSn);
+    if (snapshot.snCode.isNotEmpty &&
+        !_sameSn(snapshot.snCode, order.imeiOrSn)) {
+      return order.copyWith(statusDesc: '状态核对中');
+    }
+    final ended = !snapshot.inUse ||
+        snapshot.isOwner == false ||
+        (snapshot.orderNo.isNotEmpty &&
+            order.orderNo.isNotEmpty &&
+            snapshot.orderNo != order.orderNo);
+    if (!ended) {
+      return order.copyWith(statusDesc: '使用中', isActive: true);
+    }
+    final consumedYuan = await _fetchConsumedYuan(creds, order);
     return order.copyWith(
-      statusDesc: isEnded ? '已结束' : '使用中',
-      monetary: (data['consumeMoney'] as num?)?.toDouble() ?? order.monetary,
-      isActive: !isEnded,
+      statusDesc: '已结束',
+      monetary: consumedYuan,
+      isActive: false,
     );
   }
 
@@ -725,18 +900,27 @@ class QuzhiWaterClient implements WaterProviderClient {
     WaterCredentials creds,
     WaterActiveOrder order,
   ) async {
-    await _unwrap(
-      _dio.post<dynamic>(
-        '/order/tcpDevice/closeOrder',
-        data: {
-          ..._authFields(creds),
-          'snCode': order.imeiOrSn,
-          'orderNo': order.orderNo,
-        },
-        options: _options(creds),
-      ),
-    );
-    // 尽力查询一次关阀结果，不阻塞主返回
+    try {
+      await _unwrap(
+        _dio.post<dynamic>(
+          '/order/tcpDevice/closeOrder',
+          data: {
+            ..._authFields(creds),
+            'snCode': order.imeiOrSn,
+            'orderNo': order.orderNo,
+          },
+          options: _options(creds),
+        ),
+      );
+    } on WaterSessionExpiredException {
+      rethrow;
+    } on WaterApiException catch (e) {
+      // 307 或“已在/已结束”等文案说明订单可能已经收口，继续走状态确认；
+      // 其余明确失败（如设备离线）交给控制器保留“停止用水”入口。
+      if (e.code != 307 && !_isAlreadyClosedMessage(e.message)) rethrow;
+    }
+
+    // 关阀历史结果接口可能返回 data=null，只作为辅助调用，不能当作“已关闭”的证据。
     try {
       await _unwrap(
         _dio.post<dynamic>(
@@ -750,5 +934,31 @@ class QuzhiWaterClient implements WaterProviderClient {
         ),
       );
     } catch (_) {}
+
+    // 以同一设备的进行中订单为准：明确空闲、已换成别人的订单、或已换成新的订单号
+    // 才算原订单结束。受理成功不等于设备已经停止出水。
+    for (var attempt = 0; attempt < 9; attempt++) {
+      if (attempt > 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+      }
+      try {
+        final snapshot = await _queryUsingState(creds, order.imeiOrSn);
+        if (snapshot.snCode.isNotEmpty &&
+            !_sameSn(snapshot.snCode, order.imeiOrSn)) {
+          continue;
+        }
+        final ended = !snapshot.inUse ||
+            snapshot.isOwner == false ||
+            (snapshot.orderNo.isNotEmpty &&
+                order.orderNo.isNotEmpty &&
+                snapshot.orderNo != order.orderNo);
+        if (ended) return;
+      } on WaterSessionExpiredException {
+        rethrow;
+      } catch (_) {
+        // 单次复核失败继续下一轮
+      }
+    }
+    throw const WaterApiException('关阀结果未确认，设备可能仍在出水，请稍后重试');
   }
 }
