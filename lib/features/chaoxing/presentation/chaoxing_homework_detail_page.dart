@@ -11,7 +11,7 @@ import '../domain/chaoxing_homework_models.dart';
 
 /// 学习通原生只读作业详情页：
 /// 展示题目、题干配图、选项、附件、我的作答与批阅得分；
-/// 需要作答或遇人脸/验证码校验时，一键直达内置学习通 WebView 对应页面。
+/// 需要作答时一键跳转手机端学习通 App（未安装时自动回退内置网页）。
 class ChaoxingHomeworkDetailPage extends ConsumerStatefulWidget {
   const ChaoxingHomeworkDetailPage({
     super.key,
@@ -70,9 +70,22 @@ class _ChaoxingHomeworkDetailPageState
     }
   }
 
+  Future<void> _openChaoxingApp() async {
+    final opened = await LaunchService.openChaoxingApp();
+    if (opened || !mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('未检测到学习通 App，已改为在内置网页打开'),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 2),
+        ),
+      );
+    await _openInWebView();
+  }
+
   Future<void> _openInWebView() async {
-    // 手机端 phone/doHomeWork 强依赖官方学习通 App 原生 JSBridge，普通 WebView 内按钮无响应；
-    // 这里直达纯 Web 端可完整交互的 mooc2/work/task，并由 ChaoxingWebViewPage 自动注入手机单列自适应排版。
     final targetUrl = (_detail?.pageUrl.isNotEmpty ?? false)
         ? _detail!.pageUrl
         : widget.item.buildWebUrl(cpiFallback: _detail?.cpi ?? '');
@@ -98,9 +111,9 @@ class _ChaoxingHomeworkDetailPageState
             icon: const Icon(Icons.refresh_rounded),
           ),
           TextButton.icon(
-            onPressed: _openInWebView,
-            icon: const Icon(Icons.open_in_browser_rounded, size: 17),
-            label: Text(widget.item.isDone ? '看原页' : '去作答'),
+            onPressed: _openChaoxingApp,
+            icon: const Icon(Icons.open_in_new_rounded, size: 17),
+            label: Text(widget.item.isDone ? '打开学习通' : '去作答'),
           ),
           const SizedBox(width: 4),
         ],
@@ -112,6 +125,7 @@ class _ChaoxingHomeworkDetailPageState
                   message: _errorMessage!,
                   errorKind: _errorKind,
                   onRetry: _load,
+                  onOpenApp: _openChaoxingApp,
                   onOpenWebView: _openInWebView,
                 )
               : detail == null
@@ -127,7 +141,7 @@ class _ChaoxingHomeworkDetailPageState
                               _DetailHeaderCard(
                                 item: widget.item,
                                 detail: detail,
-                                onOpenWebView: _openInWebView,
+                                onOpenApp: _openChaoxingApp,
                               ),
                               if (detail.attachments.isNotEmpty) ...[
                                 const SizedBox(height: 12),
@@ -157,7 +171,7 @@ class _ChaoxingHomeworkDetailPageState
                                       Text(
                                         detail.fallbackText.isNotEmpty
                                             ? detail.fallbackText
-                                            : '未能识别题目结构，请点击右上角在内置学习通网页查看。',
+                                            : '未能识别题目结构，请点击右上角跳转学习通 App 查看。',
                                         style: TextStyle(
                                           fontSize: 13,
                                           height: 1.55,
@@ -210,12 +224,12 @@ class _DetailHeaderCard extends StatelessWidget {
   const _DetailHeaderCard({
     required this.item,
     required this.detail,
-    required this.onOpenWebView,
+    required this.onOpenApp,
   });
 
   final ChaoxingHomeworkItem item;
   final ChaoxingHomeworkDetail detail;
-  final VoidCallback onOpenWebView;
+  final VoidCallback onOpenApp;
 
   @override
   Widget build(BuildContext context) {
@@ -292,9 +306,9 @@ class _DetailHeaderCard extends StatelessWidget {
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
-                onPressed: onOpenWebView,
-                icon: const Icon(Icons.edit_note_rounded, size: 18),
-                label: const Text('前往内置学习通网页作答 / 交卷'),
+                onPressed: onOpenApp,
+                icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                label: const Text('前往学习通 App 作答'),
               ),
             ),
           ],
@@ -772,17 +786,22 @@ class _ErrorView extends StatelessWidget {
     required this.message,
     required this.errorKind,
     required this.onRetry,
+    required this.onOpenApp,
     required this.onOpenWebView,
   });
 
   final String message;
   final ChaoxingHomeworkError errorKind;
   final VoidCallback onRetry;
+  final VoidCallback onOpenApp;
   final VoidCallback onOpenWebView;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final needsWebAuth = errorKind == ChaoxingHomeworkError.needLogin ||
+        errorKind == ChaoxingHomeworkError.captcha ||
+        errorKind == ChaoxingHomeworkError.forbidden;
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 28),
@@ -813,9 +832,14 @@ class _ErrorView extends StatelessWidget {
               alignment: WrapAlignment.center,
               children: [
                 FilledButton.icon(
-                  onPressed: onOpenWebView,
-                  icon: const Icon(Icons.open_in_browser_rounded, size: 18),
-                  label: const Text('在内置学习通网页打开'),
+                  onPressed: needsWebAuth ? onOpenWebView : onOpenApp,
+                  icon: Icon(
+                    needsWebAuth
+                        ? Icons.open_in_browser_rounded
+                        : Icons.open_in_new_rounded,
+                    size: 18,
+                  ),
+                  label: Text(needsWebAuth ? '前往内置学习通验证' : '打开学习通 App'),
                 ),
                 OutlinedButton.icon(
                   onPressed: onRetry,
