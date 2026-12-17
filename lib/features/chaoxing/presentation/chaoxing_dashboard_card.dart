@@ -6,35 +6,58 @@ import 'package:intl/intl.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_bottom_sheet.dart';
 import '../../../core/widgets/tactile_card.dart';
+import '../data/chaoxing_homework_repository.dart';
 import '../data/chaoxing_repository.dart';
 import '../domain/chaoxing_models.dart';
 
 /// 首页学习通只读 DDL 与课程通知看板卡片（未登录引导态与已登录真实态完全隔离）
-class ChaoxingDashboardCard extends ConsumerWidget {
+class ChaoxingDashboardCard extends ConsumerStatefulWidget {
   const ChaoxingDashboardCard({
     super.key,
     this.onOpenChaoxing,
     this.maxVisibleTasks = 3,
   });
 
-  /// 自定义跳转回调；默认导航至 `/chaoxing`
+  /// 自定义跳转回调；已连接时默认导航至 `/chaoxing/homework`，未登录时跳转 `/chaoxing`
   final VoidCallback? onOpenChaoxing;
   final int maxVisibleTasks;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ChaoxingDashboardCard> createState() =>
+      _ChaoxingDashboardCardState();
+}
+
+class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
+  bool _silentSyncAttempted = false;
+
+  void _maybeSilentSync(bool hasSession) {
+    if (_silentSyncAttempted || !hasSession) return;
+    _silentSyncAttempted = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(chaoxingHomeworkProvider.notifier).refresh(force: false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final p = context.palette;
     final isDark = context.isDark;
     final dashboard = ref.watch(chaoxingDashboardProvider);
+    final homeworkState = ref.watch(chaoxingHomeworkProvider);
     final pending = dashboard.pendingTasks;
     final latestNotice = dashboard.latestNotice;
     final hasSession = dashboard.hasActiveSession;
 
-    void handleOpen() {
-      if (onOpenChaoxing != null) {
-        onOpenChaoxing!();
-      } else {
+    _maybeSilentSync(hasSession);
+
+    void handleOpen({bool forceWebView = false}) {
+      if (widget.onOpenChaoxing != null) {
+        widget.onOpenChaoxing!();
+      } else if (forceWebView || !hasSession) {
         context.push('/chaoxing');
+      } else {
+        context.push('/chaoxing/homework');
       }
     }
 
@@ -150,8 +173,10 @@ class ChaoxingDashboardCard extends ConsumerWidget {
                     const SizedBox(height: 1),
                     Text(
                       pending.isEmpty
-                          ? '近期作业与考试均已完成'
-                          : '${pending.length} 项待提交 · 只读聚合',
+                          ? (dashboard.lastSyncedAt != null
+                              ? '近期作业均已完成 · ${DateFormat('HH:mm').format(dashboard.lastSyncedAt!)} 同步'
+                              : '近期作业与考试均已完成')
+                          : '${pending.length} 项待提交 · 原生只读聚合',
                       style: TextStyle(
                         fontSize: 12,
                         color: p.textSecondary,
@@ -159,6 +184,32 @@ class ChaoxingDashboardCard extends ConsumerWidget {
                     ),
                   ],
                 ),
+              ),
+              IconButton(
+                tooltip: '刷新学习通作业',
+                visualDensity: VisualDensity.compact,
+                onPressed: homeworkState.isLoading
+                    ? null
+                    : () {
+                        HapticFeedback.selectionClick();
+                        ref
+                            .read(chaoxingHomeworkProvider.notifier)
+                            .refresh(force: true);
+                      },
+                icon: homeworkState.isLoading
+                    ? SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: p.primary,
+                        ),
+                      )
+                    : Icon(
+                        Icons.refresh_rounded,
+                        size: 20,
+                        color: p.primary,
+                      ),
               ),
               IconButton(
                 tooltip: '添加或导入 DDL',
@@ -208,7 +259,7 @@ class ChaoxingDashboardCard extends ConsumerWidget {
                 ],
               ),
             )
-          else if (pending.length <= maxVisibleTasks)
+          else if (pending.length <= widget.maxVisibleTasks)
             Column(
               children: [
                 for (var i = 0; i < pending.length; i++) ...[

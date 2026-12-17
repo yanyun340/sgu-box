@@ -1,15 +1,20 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../data/chaoxing_homework_repository.dart';
 import '../data/chaoxing_repository.dart';
 
 /// 学习通内置移动端页面（严格只读聚合，不含自动签到等违规功能）
 /// 登录后可自动或一键提取未交作业/考试 DDL 与课程通知同步到首页看板
 class ChaoxingWebViewPage extends ConsumerStatefulWidget {
-  const ChaoxingWebViewPage({super.key});
+  const ChaoxingWebViewPage({super.key, this.initialUrl});
+
+  /// 可选初始打开的学习通页面地址（例如从原生作业详情一键直达作答页）
+  final String? initialUrl;
 
   @override
   ConsumerState<ChaoxingWebViewPage> createState() =>
@@ -17,6 +22,7 @@ class ChaoxingWebViewPage extends ConsumerStatefulWidget {
 }
 
 enum _ChaoxingMenuAction {
+  nativeHomework,
   workList,
   courses,
   home,
@@ -25,7 +31,8 @@ enum _ChaoxingMenuAction {
 
 class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
   static const _homeUrl = 'https://i.chaoxing.com/';
-  static const _todoWorkUrl = 'https://mooc1-api.chaoxing.com/work/stu-work';
+  static const _todoWorkUrl =
+      'https://mooc1-api.chaoxing.com/mooc-ans/work/stu-work';
   static const _courseListUrl =
       'https://mooc2-ans.chaoxing.com/mooc2-ans/visit/interaction';
 
@@ -33,9 +40,21 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
   double _progress = 0;
   bool _syncing = false;
   bool _autoSyncedOnce = false;
+  bool _nativeSyncedOnce = false;
   String? _pageErrorTitle;
   String? _pageErrorSubtitle;
-  String _statusBanner = '登录后点「作业列表」，再点「同步待办」更新首页';
+  String _statusBanner = '登录后自动同步原生作业，也可点「同步待办」更新首页';
+
+  String _resolveInitialUrl() {
+    final raw = widget.initialUrl?.trim() ?? '';
+    final uri = Uri.tryParse(raw);
+    if (uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.toLowerCase().endsWith('chaoxing.com')) {
+      return raw;
+    }
+    return _homeUrl;
+  }
 
   @override
   void initState() {
@@ -99,10 +118,12 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
             }
 
             final isWorkListPage = url.contains('mooc1-api.chaoxing.com/work') ||
+                url.contains('mooc1-api.chaoxing.com/mooc-ans/work') ||
                 url.contains('mooc2-ans.chaoxing.com/mooc2-ans/work');
             final isLoggedInArea = url.contains('i.chaoxing.com/base') ||
                 isWorkListPage ||
-                url.contains('mooc2-ans.chaoxing.com');
+                url.contains('mooc2-ans.chaoxing.com') ||
+                url.contains('mooc1.chaoxing.com/mooc-ans');
             if (url.contains('i.chaoxing.com') &&
                 !url.contains('passport2.chaoxing.com')) {
               await _polishMobileHomeLayout();
@@ -111,6 +132,13 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
               await ref
                   .read(chaoxingDashboardProvider.notifier)
                   .markConnectedAndClearDemo();
+              if (!_nativeSyncedOnce) {
+                _nativeSyncedOnce = true;
+                // 静默复用 WebView 登录态 Cookie 刷新原生作业列表
+                ref
+                    .read(chaoxingHomeworkProvider.notifier)
+                    .refresh(force: true);
+              }
               if (isWorkListPage) {
                 Future<void>.delayed(const Duration(milliseconds: 900), () {
                   if (mounted && !_syncing) {
@@ -125,7 +153,7 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
           },
         ),
       )
-      ..loadRequest(Uri.parse(_homeUrl));
+      ..loadRequest(Uri.parse(_resolveInitialUrl()));
   }
 
   /// 修正学习通手机主页在 Android WebView 下的两处官方样式瑕疵：
@@ -219,6 +247,8 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
 
   Future<void> _handleMenuSelected(_ChaoxingMenuAction action) async {
     switch (action) {
+      case _ChaoxingMenuAction.nativeHomework:
+        if (mounted) context.push('/chaoxing/homework');
       case _ChaoxingMenuAction.workList:
         _navigate(_todoWorkUrl);
       case _ChaoxingMenuAction.courses:
@@ -437,6 +467,16 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
             ),
             onSelected: _handleMenuSelected,
             itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: _ChaoxingMenuAction.nativeHomework,
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.view_list_rounded, size: 20),
+                  title: Text('原生作业中心'),
+                ),
+              ),
+              PopupMenuDivider(),
               PopupMenuItem(
                 value: _ChaoxingMenuAction.workList,
                 child: ListTile(

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../domain/chaoxing_homework_models.dart';
 import '../domain/chaoxing_models.dart';
 
 /// 从学习通 WebView 导出的只读 JSON 解析结果
@@ -327,6 +328,53 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     } catch (_) {
       return const ChaoxingImportResult(error: 'JSON 格式无效，请检查粘贴内容');
     }
+  }
+
+  /// 将原生只读作业列表同步合并到首页 DDL 看板：
+  /// - 保留用户手动添加的自定义 DDL；
+  /// - 以稳定 ID `cx_hw_<key>` 更新或新增原生同步的未交/已交作业状态与截止倒计时。
+  Future<void> syncFromNativeHomework(
+    List<ChaoxingHomeworkItem> items, {
+    DateTime? now,
+  }) async {
+    final refNow = now ?? DateTime.now();
+    // 保留非 demo 且非旧版原生同步的任务（手动添加或 WebView 提取）
+    final manualTasks = state.tasks
+        .where((t) => !t.isDemo && !t.id.startsWith('cx_hw_'))
+        .toList();
+    final manualKeys =
+        manualTasks.map((t) => '${t.courseName}::${t.title}').toSet();
+
+    final syncedTasks = <ChaoxingTask>[];
+    for (final item in items) {
+      if (item.key.isEmpty) continue;
+      // 已截止且未交的历史实训作业若没有有效剩余时间，避免刷屏污染首页待办
+      if (item.isExpired && item.leftText.isEmpty) continue;
+      final course = item.courseName.isNotEmpty ? item.courseName : '学习通课程';
+      final title = item.name.isNotEmpty ? item.name : '学习通作业';
+      final pairKey = '$course::$title';
+      if (manualKeys.contains(pairKey)) continue;
+
+      syncedTasks.add(
+        ChaoxingTask(
+          id: 'cx_hw_${item.key}',
+          title: title,
+          courseName: course,
+          deadline: item.estimatedDeadline(now: refNow),
+          isCompleted: item.isDone,
+          isExam: item.kind == ChaoxingHomeworkKind.exam,
+          isDemo: false,
+        ),
+      );
+    }
+
+    state = state.copyWith(
+      tasks: [...manualTasks, ...syncedTasks],
+      notices: state.notices.where((n) => !n.isDemo).toList(),
+      lastSyncedAt: refNow,
+      isConnected: true,
+    );
+    await _persist();
   }
 }
 
