@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,6 +11,7 @@ import 'package:sgu_box/features/chaoxing/data/chaoxing_homework_session.dart';
 import 'package:sgu_box/features/chaoxing/data/chaoxing_repository.dart';
 import 'package:sgu_box/features/chaoxing/domain/chaoxing_homework_models.dart';
 import 'package:sgu_box/features/chaoxing/domain/chaoxing_models.dart';
+import 'package:sgu_box/features/chaoxing/presentation/chaoxing_homework_detail_page.dart';
 
 class _MockAdapter implements HttpClientAdapter {
   _MockAdapter(this.handler);
@@ -115,6 +117,36 @@ void main() {
         ChaoxingHomeworkParser.leftMinutesOf(''),
         ChaoxingHomeworkItem.maxLeftMinutes,
       );
+    });
+
+    test('buildMobileWebUrl prefers mobile href or constructs phone doHomeWork',
+        () {
+      const fromMobileList = ChaoxingHomeworkItem(
+        courseId: '101',
+        classId: '202',
+        workId: '303',
+        encTask: 'ENC1',
+        href:
+            'https://mooc1-api.chaoxing.com/work/phone/doHomeWork?courseId=101&workId=303',
+      );
+      final url1 = fromMobileList.buildMobileWebUrl(cpiFallback: '88888');
+      expect(url1, contains('/work/phone/doHomeWork'));
+      expect(url1, contains('cpi=88888'));
+
+      const fromPcList = ChaoxingHomeworkItem(
+        courseId: '101',
+        classId: '202',
+        cpi: '99999',
+        workId: '303',
+        answerId: '404',
+        encTask: 'ENC2',
+        href: 'https://mooc1.chaoxing.com/mooc-ans/mooc2/work/task?workId=303',
+      );
+      final url2 = fromPcList.buildMobileWebUrl();
+      expect(url2, startsWith('https://mooc1-api.chaoxing.com/mooc-ans/work/phone/doHomeWork'));
+      expect(url2, contains('cpi=99999'));
+      expect(url2, contains('workAnswerId=404'));
+      expect(url2, contains('enc=ENC2'));
     });
   });
 
@@ -418,5 +450,100 @@ void main() {
       expect(state.completedTasks.map((t) => t.id), contains('cx_hw_502'));
       expect(state.tasks.any((t) => t.id == 'cx_hw_503'), isFalse);
     });
+  });
+
+  group('ChaoxingHomeworkDetailPage scrolling', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+    });
+
+    testWidgets(
+      'scrolls smoothly back to top when a long question card fills the viewport',
+      (tester) async {
+        final longLines = List<String>.generate(
+          60,
+          (i) => '(${i + 1}) 实验要求与函数设计说明：请完成第 ${i + 1} 项模块化分析与代码实现。',
+        ).join('\n');
+
+        final dio = Dio()
+          ..httpClientAdapter = _MockAdapter((options) {
+            return _textResponse('''
+              <html>
+                <head><title>作业详情-学习通</title></head>
+                <body>
+                  <h2 class="mark_title">实验六、函数的应用</h2>
+                  <div id="question801">
+                    <input type="hidden" name="answertype801" value="4" />
+                    <div class="mark_name">$longLines</div>
+                  </div>
+                </body>
+              </html>
+            ''');
+          });
+
+        final repo = ChaoxingHomeworkRepository(
+          session: ChaoxingHomeworkSession(
+            cookieStore: ChaoxingCookieStore(
+              webViewCookieReader: (_) async => 'UID=999; vc3=tok',
+            ),
+            dio: dio,
+          ),
+          delayFn: (_) async {},
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              chaoxingHomeworkRepositoryProvider.overrideWithValue(repo),
+            ],
+            child: const MaterialApp(
+              home: ChaoxingHomeworkDetailPage(
+                item: ChaoxingHomeworkItem(
+                  key: '801',
+                  name: '实验六、函数的应用',
+                  courseName: 'C程序设计',
+                  courseId: '101',
+                  classId: '202',
+                  cpi: '303',
+                  workId: '801',
+                  encTask: 'ENC_OK',
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final listFinder = find.byType(ListView);
+        expect(listFinder, findsOneWidget);
+        expect(find.text('实验六、函数的应用'), findsOneWidget);
+
+        // 向下滚动，使长题干白色卡片完全占满整个视口
+        await tester.drag(listFinder, const Offset(0, -600));
+        await tester.pumpAndSettle();
+        await tester.drag(listFinder, const Offset(0, -600));
+        await tester.pumpAndSettle();
+
+        final scrollable = tester.state<ScrollableState>(
+          find.descendant(of: listFinder, matching: find.byType(Scrollable)),
+        );
+        expect(scrollable.position.pixels, greaterThan(500));
+
+        // 直接在占满屏幕的长题干区域向上滑回顶部（模拟手指下滑手势）
+        await tester.dragFrom(
+          tester.getCenter(listFinder),
+          const Offset(0, 700),
+        );
+        await tester.pumpAndSettle();
+        await tester.dragFrom(
+          tester.getCenter(listFinder),
+          const Offset(0, 700),
+        );
+        await tester.pumpAndSettle();
+
+        expect(scrollable.position.pixels, equals(0.0));
+        expect(find.text('实验六、函数的应用'), findsOneWidget);
+      },
+    );
   });
 }

@@ -106,7 +106,7 @@ class ChaoxingHomeworkItem {
     return ref.add(const Duration(days: 90));
   }
 
-  /// 构造内置学习通 WebView 可直接打开的页面链接
+  /// 构造协议解析层使用的 PC 端作业详情/作答页 URL（用于稳定解析题目与只读答案）
   String buildWebUrl({String cpiFallback = ''}) {
     final effectiveCpi = cpi.isNotEmpty ? cpi : cpiFallback;
     if (workId.isNotEmpty && courseId.isNotEmpty && classId.isNotEmpty) {
@@ -121,6 +121,50 @@ class ChaoxingHomeworkItem {
     }
     if (href.startsWith('http')) return href;
     if (href.startsWith('/')) return 'https://mooc1.chaoxing.com$href';
+    return 'https://mooc1-api.chaoxing.com/mooc-ans/work/stu-work';
+  }
+
+  /// 构造适合手机触屏操作的移动端 H5 作答/查看 URL：
+  /// 1. 优先复用 `stu-work` 返回的原生移动端链接（非 PC `/mooc2/work/task`），并补齐缺失的 `cpi`；
+  /// 2. 否则构造超星手机版 `/mooc-ans/work/phone/doHomeWork` 自适应页面。
+  String buildMobileWebUrl({String cpiFallback = ''}) {
+    final effectiveCpi = cpi.isNotEmpty ? cpi : cpiFallback;
+    final rawHref = href.trim();
+    if (rawHref.isNotEmpty && !rawHref.contains('/mooc2/work/task')) {
+      final resolved = rawHref.startsWith('http')
+          ? rawHref
+          : (rawHref.startsWith('//')
+              ? 'https:$rawHref'
+              : (rawHref.startsWith('/')
+                  ? 'https://mooc1-api.chaoxing.com$rawHref'
+                  : ''));
+      final uri = Uri.tryParse(resolved);
+      if (uri != null &&
+          (uri.scheme == 'http' || uri.scheme == 'https') &&
+          uri.host.toLowerCase().endsWith('chaoxing.com')) {
+        if (effectiveCpi.isNotEmpty &&
+            !uri.queryParameters.containsKey('cpi')) {
+          return uri.replace(
+            queryParameters: {
+              ...uri.queryParameters,
+              'cpi': effectiveCpi,
+            },
+          ).toString();
+        }
+        return resolved;
+      }
+    }
+
+    if (workId.isNotEmpty && courseId.isNotEmpty && classId.isNotEmpty) {
+      return 'https://mooc1-api.chaoxing.com/mooc-ans/work/phone/doHomeWork'
+          '?courseId=${Uri.encodeQueryComponent(courseId)}'
+          '&classId=${Uri.encodeQueryComponent(classId)}'
+          '&cpi=${Uri.encodeQueryComponent(effectiveCpi)}'
+          '&workId=${Uri.encodeQueryComponent(workId)}'
+          '&workAnswerId=${Uri.encodeQueryComponent(answerId)}'
+          '&enc=${Uri.encodeQueryComponent(encTask)}'
+          '&mooc=1';
+    }
     return 'https://mooc1-api.chaoxing.com/mooc-ans/work/stu-work';
   }
 

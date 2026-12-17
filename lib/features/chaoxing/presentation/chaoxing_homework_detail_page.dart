@@ -71,9 +71,9 @@ class _ChaoxingHomeworkDetailPageState
   }
 
   Future<void> _openInWebView() async {
-    final targetUrl = (_detail?.pageUrl.isNotEmpty ?? false)
-        ? _detail!.pageUrl
-        : widget.item.buildWebUrl();
+    final targetUrl = widget.item.buildMobileWebUrl(
+      cpiFallback: _detail?.cpi ?? '',
+    );
     await context.push(
       '/chaoxing?url=${Uri.encodeQueryComponent(targetUrl)}',
     );
@@ -114,50 +114,61 @@ class _ChaoxingHomeworkDetailPageState
                 )
               : detail == null
                   ? const SizedBox.shrink()
-                  : ListView(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
-                      children: [
-                        _DetailHeaderCard(
-                          item: widget.item,
-                          detail: detail,
-                          onOpenWebView: _openInWebView,
-                        ),
-                        if (detail.attachments.isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          _AttachmentsCard(attachments: detail.attachments),
-                        ],
-                        const SizedBox(height: 14),
-                        if (detail.hasStructure)
-                          ..._buildQuestionWidgets(context, detail)
-                        else
-                          TactileCard(
-                            padding: const EdgeInsets.all(16),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '页面原文预览',
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w700,
-                                    color: p.textPrimary,
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                SelectableText(
-                                  detail.fallbackText.isNotEmpty
-                                      ? detail.fallbackText
-                                      : '未能识别题目结构，请点击右上角在内置学习通网页查看。',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    height: 1.55,
-                                    color: p.textSecondary,
-                                  ),
+                  : SelectionArea(
+                      child: RefreshIndicator(
+                        onRefresh: _load,
+                        child: Scrollbar(
+                          child: ListView(
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+                            children: [
+                              _DetailHeaderCard(
+                                item: widget.item,
+                                detail: detail,
+                                onOpenWebView: _openInWebView,
+                              ),
+                              if (detail.attachments.isNotEmpty) ...[
+                                const SizedBox(height: 12),
+                                _AttachmentsCard(
+                                  attachments: detail.attachments,
                                 ),
                               ],
-                            ),
+                              const SizedBox(height: 14),
+                              if (detail.hasStructure)
+                                ..._buildQuestionWidgets(context, detail)
+                              else
+                                TactileCard(
+                                  padding: const EdgeInsets.all(16),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '页面原文预览',
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w700,
+                                          color: p.textPrimary,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        detail.fallbackText.isNotEmpty
+                                            ? detail.fallbackText
+                                            : '未能识别题目结构，请点击右上角在内置学习通网页查看。',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          height: 1.55,
+                                          color: p.textSecondary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
                           ),
-                      ],
+                        ),
+                      ),
                     ),
     );
   }
@@ -434,7 +445,7 @@ class _GroupStemCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 6),
-          SelectableText(
+          Text(
             stem,
             style: TextStyle(
               fontSize: 13.5,
@@ -498,7 +509,7 @@ class _QuestionCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 10),
-          SelectableText(
+          Text(
             question.stem,
             style: TextStyle(
               fontSize: 14,
@@ -548,7 +559,7 @@ class _QuestionCard extends StatelessWidget {
                   ),
                   if (question.existingAnswer.isNotEmpty) ...[
                     const SizedBox(height: 4),
-                    SelectableText(
+                    Text(
                       question.existingAnswer,
                       style: TextStyle(
                         fontSize: 13,

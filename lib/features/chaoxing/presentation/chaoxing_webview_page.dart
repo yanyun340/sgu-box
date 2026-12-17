@@ -3,9 +3,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import '../../../core/motion/app_page_transitions.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../data/chaoxing_homework_repository.dart';
+import '../data/chaoxing_homework_session.dart';
 import '../data/chaoxing_repository.dart';
 
 /// 学习通内置移动端页面（严格只读聚合，不含自动签到等违规功能）
@@ -61,6 +63,7 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
     super.initState();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setUserAgent(ChaoxingHomeworkSession.mobileUa)
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageStarted: (_) {
@@ -128,6 +131,7 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                 !url.contains('passport2.chaoxing.com')) {
               await _polishMobileHomeLayout();
             }
+            await _ensureMobileViewport();
             if (isLoggedInArea) {
               await ref
                   .read(chaoxingDashboardProvider.notifier)
@@ -214,6 +218,34 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
     ''';
     try {
       await _controller.runJavaScript(polishJs);
+    } catch (_) {}
+  }
+
+  /// 为缺少 viewport 的老版超星页面补齐移动端自适应视口，防止文字过小或横向溢出
+  Future<void> _ensureMobileViewport() async {
+    const js = r'''
+      (function() {
+        try {
+          var head = document.head || document.documentElement;
+          if (!head) return;
+          var vp = document.querySelector('meta[name="viewport"]');
+          if (!vp) {
+            vp = document.createElement('meta');
+            vp.name = 'viewport';
+            vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes';
+            head.appendChild(vp);
+          }
+          if (!document.getElementById('sgu-box-mobile-fit')) {
+            var st = document.createElement('style');
+            st.id = 'sgu-box-mobile-fit';
+            st.textContent = 'html, body { max-width: 100vw !important; overflow-x: auto; } img { max-width: 100% !important; height: auto !important; }';
+            head.appendChild(st);
+          }
+        } catch (e) {}
+      })();
+    ''';
+    try {
+      await _controller.runJavaScript(js);
     } catch (_) {}
   }
 
@@ -442,12 +474,44 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('学习通'),
-        actions: [
-          IconButton(
-            tooltip: '刷新',
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        try {
+          if (await _controller.canGoBack()) {
+            await _controller.goBack();
+            return;
+          }
+        } catch (_) {}
+        if (context.mounted) {
+          Navigator.of(context).pop();
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+            tooltip: '返回上一页',
+            icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
+            onPressed: () async {
+              try {
+                if (await _controller.canGoBack()) {
+                  await _controller.goBack();
+                  return;
+                }
+              } catch (_) {}
+              if (context.mounted) Navigator.of(context).pop();
+            },
+          ),
+          title: const Text('学习通'),
+          actions: [
+            IconButton(
+              tooltip: '关闭学习通',
+              icon: const Icon(Icons.close_rounded),
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+            IconButton(
+              tooltip: '刷新',
             icon: const Icon(Icons.refresh_rounded),
             onPressed: () {
               setState(() {
@@ -528,9 +592,10 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
               color: p.primary,
             ),
           Expanded(
-            child: Stack(
-              children: [
-                WebViewWidget(controller: _controller),
+            child: AppFullScreenBackExclusion(
+              child: Stack(
+                children: [
+                  WebViewWidget(controller: _controller),
                 if (_pageErrorTitle != null)
                   Container(
                     color: p.canvas,
@@ -595,7 +660,8 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                       ],
                     ),
                   ),
-              ],
+                ],
+              ),
             ),
           ),
           // 底部两行布局：提示条 + 操作按钮，杜绝按钮压字与双文案重叠
@@ -675,6 +741,7 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
           ),
         ],
       ),
+    ),
     );
   }
 }
