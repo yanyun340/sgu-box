@@ -14,6 +14,7 @@ import '../../timetable/data/importers/timetable_file_picker.dart';
 import '../data/chaoxing_homework_repository.dart';
 import '../data/chaoxing_homework_session.dart';
 import '../data/chaoxing_repository.dart';
+import '../domain/chaoxing_homework_models.dart';
 
 /// 学习通内置移动端页面（严格只读聚合 + 便捷作答承载，不含自动签到等违规功能）
 class ChaoxingWebViewPage extends ConsumerStatefulWidget {
@@ -51,7 +52,6 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
 
   double _progress = 0;
   bool _syncing = false;
-  bool _autoSyncedOnce = false;
   bool _nativeSyncedOnce = false;
   bool _mobileReflowEnabled = true;
   String? _pageErrorTitle;
@@ -171,18 +171,10 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                   .markConnectedAndClearDemo();
               if (!_nativeSyncedOnce) {
                 _nativeSyncedOnce = true;
-                // 静默复用 WebView 登录态 Cookie 刷新原生作业列表
+                // 静默复用 WebView 登录态 Cookie 刷新原生作业列表（不再混入旧版 DOM 抓取条目）
                 ref
                     .read(chaoxingHomeworkProvider.notifier)
                     .refresh(force: true);
-              }
-              if (isWorkListPage && !_autoSyncedOnce) {
-                _autoSyncedOnce = true;
-                Future<void>.delayed(const Duration(milliseconds: 900), () {
-                  if (mounted && !_syncing) {
-                    _syncTasksFromWebView(silent: true);
-                  }
-                });
               }
             }
           },
@@ -546,7 +538,15 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
           _mobileReflowEnabled ? '已切换为手机自适应排版' : '已切换为原版电脑排版（可双指缩放）',
         );
       case _ChaoxingMenuAction.syncCurrentPage:
-        await _syncTasksFromWebView(silent: false);
+        final snap = await ref
+            .read(chaoxingHomeworkProvider.notifier)
+            .refresh(force: true);
+        if (!mounted) return;
+        if (snap.hasItems && snap.error == ChaoxingHomeworkError.none) {
+          _showToast('已刷新原生学习通作业（待交 ${snap.summary.todoCount} 项）');
+        } else {
+          await _syncTasksFromWebView(silent: false);
+        }
       case _ChaoxingMenuAction.workList:
         _navigate(_todoWorkUrl);
       case _ChaoxingMenuAction.courses:

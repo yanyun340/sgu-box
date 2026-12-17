@@ -169,13 +169,81 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     final isConnected =
         savedConnected || syncedAt != null || tasks.isNotEmpty || notices.isNotEmpty;
 
+    final cleaned = _cleanupLegacyDuplicates(tasks, overrides);
+
     state = state.copyWith(
-      tasks: tasks,
+      tasks: cleaned.tasks,
       notices: notices,
-      manualStatusOverrides: Map.unmodifiable(overrides),
+      manualStatusOverrides: Map.unmodifiable(cleaned.overrides),
       lastSyncedAt: syncedAt,
       isLoaded: true,
       isConnected: isConnected,
+    );
+    if (cleaned.changed) {
+      await _persist();
+    }
+  }
+
+  /// 判断某条任务是否为旧版 WebView DOM 抓取产生的遗留任务（已被原生聚合同步 `cx_hw_` 取代）
+  static bool _isLegacyWebViewSyncedTask(ChaoxingTask task) {
+    if (task.id.startsWith('cx_sync_')) return true;
+    final course = task.courseName.trim();
+    if (!task.id.startsWith('cx_hw_') &&
+        (course.startsWith('开始时间:') || course.startsWith('开始时间：'))) {
+      return true;
+    }
+    return false;
+  }
+
+  /// 当原生同步作业存在时，自动清理旧版 WebView DOM 抓取遗留条目及其孤立覆盖记录，避免首页重复
+  static ({List<ChaoxingTask> tasks, Map<String, bool> overrides, bool changed})
+      _cleanupLegacyDuplicates(
+    List<ChaoxingTask> tasks,
+    Map<String, bool> overrides,
+  ) {
+    final hasNativeTasks = tasks.any((t) => t.id.startsWith('cx_hw_'));
+    if (!hasNativeTasks) {
+      return (tasks: tasks, overrides: overrides, changed: false);
+    }
+
+    final nativeTitles = tasks
+        .where((t) => t.id.startsWith('cx_hw_'))
+        .map((t) => t.title.trim())
+        .where((s) => s.isNotEmpty)
+        .toSet();
+
+    final cleanedTasks = <ChaoxingTask>[];
+    final removedIds = <String>{};
+    for (final t in tasks) {
+      final isLegacy = _isLegacyWebViewSyncedTask(t);
+      final course = t.courseName.trim();
+      final isShadowDuplicate = !t.id.startsWith('cx_hw_') &&
+          nativeTitles.contains(t.title.trim()) &&
+          (course.isEmpty || course == '学习通课程' || course.startsWith('截止'));
+      if (isLegacy || isShadowDuplicate) {
+        removedIds.add(t.id);
+        continue;
+      }
+      cleanedTasks.add(t);
+    }
+
+    final validIds = cleanedTasks.map((t) => t.id).toSet();
+    final cleanedOverrides = <String, bool>{};
+    var overridesChanged = false;
+    overrides.forEach((k, v) {
+      if (removedIds.contains(k) ||
+          k.startsWith('cx_sync_') ||
+          (!k.startsWith('cx_hw_') && !validIds.contains(k))) {
+        overridesChanged = true;
+      } else {
+        cleanedOverrides[k] = v;
+      }
+    });
+
+    return (
+      tasks: cleanedTasks,
+      overrides: cleanedOverrides,
+      changed: removedIds.isNotEmpty || overridesChanged,
     );
   }
 
@@ -236,10 +304,8 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     final nextTasks = state.tasks
         .map((t) => t.id == taskId ? t.copyWith(isCompleted: completed) : t)
         .toList();
-    final nextOverrides = Map<String, bool>.from(state.manualStatusOverrides);
-    if (taskId.startsWith('cx_hw_')) {
-      nextOverrides[taskId] = completed;
-    }
+    final nextOverrides = Map<String, bool>.from(state.manualStatusOverrides)
+      ..[taskId] = completed;
     state = state.copyWith(
       tasks: nextTasks,
       manualStatusOverrides: Map.unmodifiable(nextOverrides),
@@ -367,8 +433,17 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
       final existingTaskKeys = existingTasks
           .map((t) => '${t.courseName}::${t.title}')
           .toSet();
+      final nativeTaskTitles = existingTasks
+          .where((t) => t.id.startsWith('cx_hw_'))
+          .map((t) => t.title.trim())
+          .where((s) => s.isNotEmpty)
+          .toSet();
       var addedTasks = 0;
       for (final task in incomingTasks) {
+        if (nativeTaskTitles.isNotEmpty &&
+            nativeTaskTitles.contains(task.title.trim())) {
+          continue;
+        }
         final key = '${task.courseName}::${task.title}';
         if (!existingTaskKeys.contains(key)) {
           existingTasks.add(task);
@@ -418,14 +493,34 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     DateTime? now,
   }) async {
     final refNow = now ?? DateTime.now();
-    // 保留非 demo 且非旧版原生同步的任务（手动添加或 WebView 提取）
-    final manualTasks = state.tasks
-        .where((t) => !t.isDemo && !t.id.startsWith('cx_hw_'))
-        .toList();
+    final nativeTitles = items
+        .map((e) => e.name.trim())
+        .where((s) => s.isNotEmpty)
+        .toSet();
+    // 仅保留用户真正手动添加的任务，自动淘汰旧版 WebView DOM 抓取遗留条目（cx_sync_*）
+    final manualTasks = state.tasks.where((t) {
+      if (t.isDemo ||
+          t.id.startsWith('cx_hw_') ||
+          _isLegacyWebViewSyncedTask(t)) {
+        return false;
+      }
+      final course = t.courseName.trim();
+      if (nativeTitles.contains(t.title.trim()) &&
+          (course.isEmpty || course == '学习通课程' || course.startsWith('截止'))) {
+        return false;
+      }
+      return true;
+    }).toList();
     final manualKeys =
         manualTasks.map((t) => '${t.courseName}::${t.title}').toSet();
 
-    final overrides = state.manualStatusOverrides;
+    final manualIds = manualTasks.map((t) => t.id).toSet();
+    final overrides = <String, bool>{};
+    state.manualStatusOverrides.forEach((k, v) {
+      if (k.startsWith('cx_hw_') || manualIds.contains(k)) {
+        overrides[k] = v;
+      }
+    });
 
     final syncedTasks = <ChaoxingTask>[];
     for (final item in items) {
@@ -457,6 +552,7 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     state = state.copyWith(
       tasks: [...manualTasks, ...syncedTasks],
       notices: state.notices.where((n) => !n.isDemo).toList(),
+      manualStatusOverrides: Map.unmodifiable(overrides),
       lastSyncedAt: refNow,
       isConnected: true,
     );

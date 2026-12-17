@@ -491,6 +491,80 @@ void main() {
       expect(afterRevert.pendingTasks.map((t) => t.id), contains('cx_hw_501'));
       expect(afterRevert.completedTasks.map((t) => t.id), contains('cx_hw_502'));
     });
+
+    test(
+      'auto-cleans legacy WebView cx_sync duplicates on load, sync, and import',
+      () async {
+        final fixedNow = DateTime(2026, 12, 17, 18, 0);
+        final legacyTasks = [
+          ChaoxingTask(
+            id: 'cx_hw_1001_9001',
+            title: '实验六、函数的应用',
+            courseName: 'C语言程序设计',
+            deadline: fixedNow.add(const Duration(days: 19)),
+            isCompleted: false,
+          ),
+          ChaoxingTask(
+            id: 'cx_sync_1700000000_0',
+            title: '实验六、函数的应用',
+            courseName: '开始时间: 12-11 14:53',
+            deadline: fixedNow.add(const Duration(days: 19)),
+            isCompleted: true,
+          ),
+          ChaoxingTask(
+            id: 'cx_1700000099',
+            title: '自建复习计划',
+            courseName: '高等数学',
+            deadline: fixedNow.add(const Duration(days: 5)),
+            isCompleted: false,
+          ),
+        ];
+
+        SharedPreferences.setMockInitialValues({
+          'sgu_box_chaoxing_tasks_v1': ChaoxingTask.encodeList(legacyTasks),
+          'sgu_box_chaoxing_connected_v1': true,
+        });
+
+        final container = ProviderContainer();
+        addTearDown(container.dispose);
+
+        container.read(chaoxingDashboardProvider);
+        // 等待异步 _load 完成
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        final loaded = container.read(chaoxingDashboardProvider);
+        expect(loaded.tasks.any((t) => t.id.startsWith('cx_sync_')), isFalse);
+        expect(
+          loaded.tasks.where((t) => t.title == '实验六、函数的应用'),
+          hasLength(1),
+        );
+        expect(loaded.tasks.any((t) => t.id == 'cx_1700000099'), isTrue);
+        expect(loaded.manualStatusOverrides, isEmpty);
+
+        // 即使再次从 WebView DOM 导入同名旧条目，也不应产生重复
+        final notifier = container.read(chaoxingDashboardProvider.notifier);
+        final importRes = await notifier.importFromWebViewJson(
+          jsonEncode({
+            'tasks': [
+              {
+                'id': 'cx_sync_1700000001_0',
+                'title': '实验六、函数的应用',
+                'courseName': '开始时间: 12-11 14:53',
+                'deadline': fixedNow.add(const Duration(days: 19)).toIso8601String(),
+              },
+            ],
+          }),
+        );
+        expect(importRes.addedTasks, 0);
+        expect(
+          container
+              .read(chaoxingDashboardProvider)
+              .tasks
+              .where((t) => t.title == '实验六、函数的应用'),
+          hasLength(1),
+        );
+      },
+    );
   });
 
   group('ChaoxingHomeworkDetailPage scrolling', () {

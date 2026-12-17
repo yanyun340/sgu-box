@@ -131,10 +131,10 @@ class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
           );
     }
 
-    // 筛选出可回退的条目：用户手动标记完成的（含手动添加与手动覆盖的学习通作业）
-    final revertibleTasks = dashboard.completedTasks.where((t) {
-      return !t.id.startsWith('cx_hw_') || dashboard.hasManualOverride(t.id);
-    }).toList();
+    // 仅展示真正被用户手动标记完成的条目，避免旧版遗留或云端已交条目误入回退栏
+    final revertibleTasks = dashboard.completedTasks
+        .where((t) => dashboard.hasManualOverride(t.id))
+        .toList();
 
     // 未登录且无任何真实 DDL/通知时，整卡替换为清晰的连接引导态（杜绝假示例混入）
     if (!hasSession) {
