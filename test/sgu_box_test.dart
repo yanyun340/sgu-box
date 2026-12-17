@@ -130,6 +130,80 @@ void main() {
       expect(UpdateService.compareVersions('1.0.0', '1.2.0'), lessThan(0));
       expect(UpdateService.compareVersions('v2.0.0', '1.9.9'), greaterThan(0));
     });
+
+    test('parses static latest.json string with remote mirrors and sha256', () {
+      const sampleJson = '''
+      {
+        "version": "1.6.0",
+        "tagName": "v1.6.0",
+        "apkName": "sgu-box-v1.6.0-arm64.apk",
+        "apkSizeBytes": 30492879,
+        "sha256": "A387F2B2F51ED2C2D71D92144632C9C6EFE73049958EE9FFBA1FC74470FF1E66",
+        "changelog": "新增学习通原生只读作业中心",
+        "downloadMirrorPrefixes": ["https://mirror.example.com", "https://gh-proxy.com/"]
+      }
+      ''';
+      final info = UpdateService.parseLatestMetaJson(sampleJson);
+      expect(info, isNotNull);
+      expect(info!.version, '1.6.0');
+      expect(info.tagName, 'v1.6.0');
+      expect(info.apkSizeBytes, 30492879);
+      expect(
+        info.apkUrl,
+        'https://github.com/yanyun340/sgu-box/releases/download/v1.6.0/sgu-box-v1.6.0-arm64.apk',
+      );
+      expect(
+        info.sha256,
+        'a387f2b2f51ed2c2d71d92144632c9c6efe73049958ee9ffba1fc74470ff1e66',
+      );
+      expect(info.mirrorPrefixes, hasLength(2));
+    });
+
+    test('extracts release tag from 302 Location header or HTML canonical', () {
+      expect(
+        UpdateService.extractReleaseTagFromRedirect(
+          locationHeader:
+              'https://github.com/yanyun340/sgu-box/releases/tag/v1.6.0',
+        ),
+        'v1.6.0',
+      );
+      expect(
+        UpdateService.extractReleaseTagFromRedirect(
+          body:
+              '<link rel="canonical" href="https://github.com/yanyun340/sgu-box/releases/tag/1.7.0" />',
+        ),
+        'v1.7.0',
+      );
+      expect(
+        UpdateService.extractReleaseTagFromRedirect(body: '<html>404</html>'),
+        isNull,
+      );
+    });
+
+    test('merges remote and fallback download mirrors safely without duplicates',
+        () {
+      const apkUrl =
+          'https://github.com/yanyun340/sgu-box/releases/download/v1.6.0/sgu-box-v1.6.0-arm64.apk';
+      final urls = UpdateService.buildDownloadCandidateUrls(
+        apkUrl: apkUrl,
+        remoteMirrorPrefixes: const [
+          'https://fast-mirror.example.com',
+          'http://insecure.example.com/',
+          'https://gh-proxy.com/',
+        ],
+        fallbackMirrorPrefixes: const [
+          'https://gh-proxy.com/',
+          'https://hk.gh-proxy.com/',
+          '',
+        ],
+      );
+      expect(urls, [
+        'https://fast-mirror.example.com/$apkUrl',
+        'https://gh-proxy.com/$apkUrl',
+        'https://hk.gh-proxy.com/$apkUrl',
+        apkUrl,
+      ]);
+    });
   });
 
   group('ChangelogService', () {
