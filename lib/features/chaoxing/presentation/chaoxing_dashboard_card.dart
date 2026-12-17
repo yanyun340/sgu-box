@@ -8,6 +8,7 @@ import '../../../core/widgets/app_bottom_sheet.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../data/chaoxing_homework_repository.dart';
 import '../data/chaoxing_repository.dart';
+import '../domain/chaoxing_homework_models.dart';
 import '../domain/chaoxing_models.dart';
 
 /// 首页学习通只读 DDL 与课程通知看板卡片（未登录引导态与已登录真实态完全隔离）
@@ -58,6 +59,37 @@ class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
         context.push('/chaoxing');
       } else {
         context.push('/chaoxing/homework');
+      }
+    }
+
+    ChaoxingHomeworkItem? findMatchingHomework(ChaoxingTask task) {
+      final items = homeworkState.snapshot.items;
+      if (items.isEmpty) return null;
+      if (task.id.startsWith('cx_hw_')) {
+        final key = task.id.substring('cx_hw_'.length);
+        for (final item in items) {
+          if (item.key == key) return item;
+        }
+      }
+      final titleNorm = task.title.trim();
+      final courseNorm = task.courseName.trim();
+      for (final item in items) {
+        if (item.name.trim() == titleNorm &&
+            (item.courseName.trim().isEmpty ||
+                item.courseName.trim() == courseNorm)) {
+          return item;
+        }
+      }
+      return null;
+    }
+
+    void handleTaskTap(ChaoxingTask task) {
+      HapticFeedback.selectionClick();
+      final matched = findMatchingHomework(task);
+      if (matched != null && matched.canOpen) {
+        context.push('/chaoxing/homework/detail', extra: matched);
+      } else {
+        handleOpen();
       }
     }
 
@@ -266,6 +298,7 @@ class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
                   if (i > 0) const SizedBox(height: 8),
                   _TaskRow(
                     task: pending[i],
+                    onTap: () => handleTaskTap(pending[i]),
                     onToggle: () {
                       HapticFeedback.selectionClick();
                       ref
@@ -282,6 +315,7 @@ class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
               children: [
                 _ScrollableTaskList(
                   tasks: pending,
+                  onTapTask: handleTaskTap,
                   onToggleTask: (taskId) {
                     HapticFeedback.selectionClick();
                     ref
@@ -359,10 +393,12 @@ class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
 class _ScrollableTaskList extends StatefulWidget {
   const _ScrollableTaskList({
     required this.tasks,
+    required this.onTapTask,
     required this.onToggleTask,
   });
 
   final List<ChaoxingTask> tasks;
+  final ValueChanged<ChaoxingTask> onTapTask;
   final ValueChanged<String> onToggleTask;
 
   @override
@@ -404,6 +440,7 @@ class _ScrollableTaskListState extends State<_ScrollableTaskList> {
             final task = widget.tasks[index];
             return _TaskRow(
               task: task,
+              onTap: () => widget.onTapTask(task),
               onToggle: () => widget.onToggleTask(task.id),
             );
           },
@@ -416,10 +453,12 @@ class _ScrollableTaskListState extends State<_ScrollableTaskList> {
 class _TaskRow extends StatelessWidget {
   const _TaskRow({
     required this.task,
+    required this.onTap,
     required this.onToggle,
   });
 
   final ChaoxingTask task;
+  final VoidCallback onTap;
   final VoidCallback onToggle;
 
   @override
@@ -474,76 +513,86 @@ class _TaskRow extends StatelessWidget {
             ),
           ),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    if (task.isExam) ...[
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1,
+            child: GestureDetector(
+              onTap: onTap,
+              behavior: HitTestBehavior.opaque,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            if (task.isExam) ...[
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5,
+                                  vertical: 1,
+                                ),
+                                margin: const EdgeInsets.only(right: 5),
+                                decoration: BoxDecoration(
+                                  color: isDark
+                                      ? const Color(0xFF2B204A)
+                                      : AppColors.purpleSoft,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  '考试',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: isDark
+                                        ? const Color(0xFFC4B5FD)
+                                        : AppColors.purple,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            Expanded(
+                              child: Text(
+                                task.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: p.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                        margin: const EdgeInsets.only(right: 5),
-                        decoration: BoxDecoration(
-                          color: isDark
-                              ? const Color(0xFF2B204A)
-                              : AppColors.purpleSoft,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          '考试',
+                        const SizedBox(height: 2),
+                        Text(
+                          '${task.courseName} · 截止 ${DateFormat('M/d HH:mm').format(task.deadline)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: isDark
-                                ? const Color(0xFFC4B5FD)
-                                : AppColors.purple,
+                            fontSize: 11.5,
+                            color: p.textSecondary,
                           ),
                         ),
-                      ),
-                    ],
-                    Expanded(
-                      child: Text(
-                        task.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: p.textPrimary,
-                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      task.remainingLabel(),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: badgeFg,
                       ),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '${task.courseName} · 截止 ${DateFormat('M/d HH:mm').format(task.deadline)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: p.textSecondary,
                   ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: badgeBg,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Text(
-              task.remainingLabel(),
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color: badgeFg,
+                ],
               ),
             ),
           ),
