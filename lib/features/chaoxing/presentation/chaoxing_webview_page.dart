@@ -1,21 +1,26 @@
 import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../../../core/motion/app_page_transitions.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../timetable/data/importers/timetable_file_picker.dart';
 import '../data/chaoxing_homework_repository.dart';
 import '../data/chaoxing_homework_session.dart';
 import '../data/chaoxing_repository.dart';
 
-/// 学习通内置移动端页面（严格只读聚合，不含自动签到等违规功能）
-/// 登录后可自动或一键提取未交作业/考试 DDL 与课程通知同步到首页看板
+/// 学习通内置移动端页面（严格只读聚合 + 便捷作答承载，不含自动签到等违规功能）
 class ChaoxingWebViewPage extends ConsumerStatefulWidget {
   const ChaoxingWebViewPage({super.key, this.initialUrl});
 
-  /// 可选初始打开的学习通页面地址（例如从原生作业详情一键直达作答页）
+  /// 可选初始打开的学习通页面地址（例如从原生作业详情一键直达手机版作答页）
   final String? initialUrl;
 
   @override
@@ -25,6 +30,7 @@ class ChaoxingWebViewPage extends ConsumerStatefulWidget {
 
 enum _ChaoxingMenuAction {
   nativeHomework,
+  syncCurrentPage,
   workList,
   courses,
   home,
@@ -39,13 +45,16 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
       'https://mooc2-ans.chaoxing.com/mooc2-ans/visit/interaction';
 
   late final WebViewController _controller;
+  final ImagePicker _imagePicker = ImagePicker();
+  final NativeTimetableFilePicker _filePicker =
+      const NativeTimetableFilePicker();
+
   double _progress = 0;
   bool _syncing = false;
   bool _autoSyncedOnce = false;
   bool _nativeSyncedOnce = false;
   String? _pageErrorTitle;
   String? _pageErrorSubtitle;
-  String _statusBanner = '登录后自动同步原生作业，也可点「同步待办」更新首页';
 
   String _resolveInitialUrl() {
     final raw = widget.initialUrl?.trim() ?? '';
@@ -66,6 +75,15 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
       ..setUserAgent(ChaoxingHomeworkSession.mobileUa)
       ..setNavigationDelegate(
         NavigationDelegate(
+          onNavigationRequest: (req) {
+            final uri = Uri.tryParse(req.url);
+            if (uri == null) return NavigationDecision.navigate;
+            // 仅在 WebView 内加载 http/https，拦截 chaoxing:// 等外链避免点击异常
+            if (uri.scheme != 'http' && uri.scheme != 'https') {
+              return NavigationDecision.prevent;
+            }
+            return NavigationDecision.navigate;
+          },
           onPageStarted: (_) {
             if (!mounted) return;
             setState(() {
@@ -73,6 +91,7 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
               _pageErrorTitle = null;
               _pageErrorSubtitle = null;
             });
+            _injectWebViewCompat();
           },
           onProgress: (p) {
             if (mounted) setState(() => _progress = (p / 100).clamp(0.0, 1.0));
@@ -81,15 +100,27 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
             final status = error.response?.statusCode ?? 0;
             final reqPath = error.request?.uri.path.toLowerCase() ?? '';
             const staticExts = [
-              '.ico', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp',
-              '.css', '.js', '.woff', '.woff2', '.ttf', '.eot', '.map',
+              '.ico',
+              '.png',
+              '.jpg',
+              '.jpeg',
+              '.gif',
+              '.svg',
+              '.webp',
+              '.css',
+              '.js',
+              '.woff',
+              '.woff2',
+              '.ttf',
+              '.eot',
+              '.map',
             ];
             if (staticExts.any(reqPath.endsWith)) return;
             if (status == 404 || status >= 500) {
               if (!mounted) return;
               setState(() {
                 _pageErrorTitle = status == 404
-                    ? '作业页地址已失效，请返回主页或更新版本'
+                    ? '作业页地址已失效，请返回主页或重试'
                     : '学习通页面暂时不可用（HTTP $status）';
                 _pageErrorSubtitle = '可先返回学习通主页重新进入对应课程查看作业，或稍后重试。';
               });
@@ -109,20 +140,22 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
             if (!mounted) return;
             setState(() => _progress = 1.0);
 
-            // 检测超星 404 页面正文（部分情况下返回 200 但页面内容为 404 提示）
+            await _injectWebViewCompat();
+
             final isNotFoundPage = await _detectNotFoundContent();
             if (isNotFoundPage) {
               if (!mounted) return;
               setState(() {
-                _pageErrorTitle = '作业页地址已失效，请更新版本';
+                _pageErrorTitle = '作业页地址已失效，请返回主页重试';
                 _pageErrorSubtitle = '检测到页面不存在（404），可先返回学习通主页进入具体课程查看作业。';
               });
               return;
             }
 
-            final isWorkListPage = url.contains('mooc1-api.chaoxing.com/work') ||
-                url.contains('mooc1-api.chaoxing.com/mooc-ans/work') ||
-                url.contains('mooc2-ans.chaoxing.com/mooc2-ans/work');
+            final isWorkListPage =
+                url.contains('mooc1-api.chaoxing.com/work') ||
+                    url.contains('mooc1-api.chaoxing.com/mooc-ans/work') ||
+                    url.contains('mooc2-ans.chaoxing.com/mooc2-ans/work');
             final isLoggedInArea = url.contains('i.chaoxing.com/base') ||
                 isWorkListPage ||
                 url.contains('mooc2-ans.chaoxing.com') ||
@@ -131,7 +164,6 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                 !url.contains('passport2.chaoxing.com')) {
               await _polishMobileHomeLayout();
             }
-            await _ensureMobileViewport();
             if (isLoggedInArea) {
               await ref
                   .read(chaoxingDashboardProvider.notifier)
@@ -143,21 +175,226 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                     .read(chaoxingHomeworkProvider.notifier)
                     .refresh(force: true);
               }
-              if (isWorkListPage) {
+              if (isWorkListPage && !_autoSyncedOnce) {
+                _autoSyncedOnce = true;
                 Future<void>.delayed(const Duration(milliseconds: 900), () {
                   if (mounted && !_syncing) {
                     _syncTasksFromWebView(silent: true);
                   }
                 });
-              } else if (!_autoSyncedOnce) {
-                _autoSyncedOnce = true;
-                await _syncTasksFromWebView(silent: true);
               }
             }
           },
         ),
-      )
-      ..loadRequest(Uri.parse(_resolveInitialUrl()));
+      );
+
+    _initControllerAndLoad();
+  }
+
+  /// 配置 Android WebView 必需能力（第三方 Cookie、WideViewPort、JS 弹窗与文件/图片上传），
+  /// 全部就绪后再发起首次页面加载，彻底解决页面按钮无反应问题。
+  Future<void> _initControllerAndLoad() async {
+    try {
+      await _controller.setOnJavaScriptAlertDialog(_handleJsAlert);
+      await _controller.setOnJavaScriptConfirmDialog(_handleJsConfirm);
+      await _controller.setOnJavaScriptTextInputDialog(_handleJsPrompt);
+
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        final platform = _controller.platform;
+        if (platform is AndroidWebViewController) {
+          final cookiePlatform = WebViewCookieManager().platform;
+          if (cookiePlatform is AndroidWebViewCookieManager) {
+            await cookiePlatform.setAcceptThirdPartyCookies(platform, true);
+          }
+          await platform.setUseWideViewPort(true);
+          await platform.setOnShowFileSelector(_handleAndroidFileSelector);
+        }
+      }
+    } catch (_) {}
+
+    if (!mounted) return;
+    await _controller.loadRequest(Uri.parse(_resolveInitialUrl()));
+  }
+
+  Future<void> _handleJsAlert(JavaScriptAlertDialogRequest req) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('提示'),
+        content: Text(req.message),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<bool> _handleJsConfirm(JavaScriptConfirmDialogRequest req) async {
+    if (!mounted) return false;
+    final res = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('请确认'),
+        content: Text(req.message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    return res ?? false;
+  }
+
+  Future<String> _handleJsPrompt(JavaScriptTextInputDialogRequest req) async {
+    if (!mounted) return '';
+    final textCtrl = TextEditingController(text: req.defaultText ?? '');
+    final res = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('请输入'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (req.message.isNotEmpty) ...[
+              Text(req.message),
+              const SizedBox(height: 10),
+            ],
+            TextField(controller: textCtrl, autofocus: true),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(''),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(textCtrl.text),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    textCtrl.dispose();
+    return res ?? '';
+  }
+
+  /// 处理学习通网页中的 `<input type="file">`（上传图片 / 附件）
+  Future<List<String>> _handleAndroidFileSelector(
+    FileSelectorParams params,
+  ) async {
+    try {
+      final acceptsImage = params.acceptTypes.isEmpty ||
+          params.acceptTypes.any(
+            (t) =>
+                t.toLowerCase().contains('image') ||
+                t.toLowerCase().endsWith('.jpg') ||
+                t.toLowerCase().endsWith('.png'),
+          );
+      final acceptsNonImage = params.acceptTypes.any(
+        (t) =>
+            t.trim().isNotEmpty &&
+            t.trim() != '*/*' &&
+            !t.toLowerCase().contains('image'),
+      );
+
+      if (acceptsImage && !acceptsNonImage) {
+        if (params.mode == FileSelectorMode.openMultiple) {
+          final files = await _imagePicker.pickMultiImage(imageQuality: 88);
+          return files.map((f) => Uri.file(f.path).toString()).toList();
+        }
+        final file = await _imagePicker.pickImage(
+          source: ImageSource.gallery,
+          imageQuality: 88,
+        );
+        if (file == null) return const [];
+        return [Uri.file(file.path).toString()];
+      }
+
+      // 通用附件/混合选择：走零权限 Android SAF 文件选择器并落到缓存文件供 WebView 读取
+      final picked = await _filePicker.pickFile();
+      if (picked == null || picked.bytes.isEmpty) return const [];
+      final tempDir = await getTemporaryDirectory();
+      final safeName = picked.name.replaceAll(RegExp(r'[^\w.\-\u4e00-\u9fa5]'), '_');
+      final outFile = File(
+        '${tempDir.path}/cx_upload_${DateTime.now().millisecondsSinceEpoch}_$safeName',
+      );
+      await outFile.writeAsBytes(picked.bytes, flush: true);
+      return [Uri.file(outFile.path).toString()];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 注入单窗口导航与移动端视口兼容脚本：
+  /// 1. `webview_flutter_android` 默认开启多窗口，`window.open` / `target="_blank"`
+  ///    会静默失效导致学习通页面「按什么都没反应」，此处统一改写为当前窗口跳转；
+  /// 2. 仅当页面缺少 viewport meta 时补齐移动端视口，不干扰原有 fixed 按钮热区。
+  Future<void> _injectWebViewCompat() async {
+    const js = r'''
+      (function() {
+        try {
+          if (!window.__sguCxSingleWindow) {
+            window.__sguCxSingleWindow = true;
+            window.open = function(url) {
+              if (url && typeof url === 'string' && url !== 'about:blank') {
+                window.location.href = url;
+              }
+              return window;
+            };
+            document.addEventListener('click', function(e) {
+              var el = e.target;
+              while (el && el.tagName !== 'A') {
+                el = el.parentElement;
+              }
+              if (el && el.tagName === 'A') {
+                var target = (el.getAttribute('target') || '').toLowerCase();
+                var href = el.getAttribute('href') || '';
+                if (target === '_blank' && href && href.indexOf('javascript:') !== 0 && href !== '#') {
+                  el.setAttribute('target', '_self');
+                }
+              }
+            }, true);
+          }
+
+          var links = document.querySelectorAll('a[target="_blank"], form[target="_blank"]');
+          for (var i = 0; i < links.length; i++) {
+            links[i].setAttribute('target', '_self');
+          }
+
+          var head = document.head || document.documentElement;
+          if (head && !document.querySelector('meta[name="viewport"]')) {
+            var vp = document.createElement('meta');
+            vp.name = 'viewport';
+            vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes';
+            head.appendChild(vp);
+          }
+          if (head && !document.getElementById('sgu-box-mobile-img-fit')) {
+            var st = document.createElement('style');
+            st.id = 'sgu-box-mobile-img-fit';
+            st.textContent = [
+              'img { max-width: 100%; height: auto; }',
+              '.edui-editor, .edui-editor-iframeholder, .edui-editor iframe, iframe.edui-body-frame { height: auto !important; min-height: 110px !important; }',
+              '.edui-body-container, .answerBg, .stuAnswerContent, .mark_answer, .answerCon { height: auto !important; max-height: none !important; overflow: visible !important; }'
+            ].join('\n');
+            head.appendChild(st);
+          }
+        } catch (e) {}
+      })();
+    ''';
+    try {
+      await _controller.runJavaScript(js);
+    } catch (_) {}
   }
 
   /// 修正学习通手机主页在 Android WebView 下的两处官方样式瑕疵：
@@ -183,7 +420,6 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
             (document.head || document.documentElement).appendChild(st);
           }
 
-          // 1. 修复白色功能卡片首项（如「日程表」）顶边被父容器裁半
           var candidates = document.querySelectorAll('ul, .funclist, .appList, [class*="list"]');
           for (var i = 0; i < candidates.length; i++) {
             var ul = candidates[i];
@@ -194,7 +430,6 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
             if (ulRect.height > 120 && firstRect.height > 20 && firstRect.top < ulRect.top + 4) {
               ul.style.paddingTop = '10px';
             }
-            // 2. 修复精灵图图标露出相邻图块（收紧为 22x22 裁切窗并居中对齐）
             for (var j = 0; j < items.length; j++) {
               var icons = items[j].querySelectorAll('i, span, em, b');
               for (var k = 0; k < icons.length; k++) {
@@ -218,34 +453,6 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
     ''';
     try {
       await _controller.runJavaScript(polishJs);
-    } catch (_) {}
-  }
-
-  /// 为缺少 viewport 的老版超星页面补齐移动端自适应视口，防止文字过小或横向溢出
-  Future<void> _ensureMobileViewport() async {
-    const js = r'''
-      (function() {
-        try {
-          var head = document.head || document.documentElement;
-          if (!head) return;
-          var vp = document.querySelector('meta[name="viewport"]');
-          if (!vp) {
-            vp = document.createElement('meta');
-            vp.name = 'viewport';
-            vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes';
-            head.appendChild(vp);
-          }
-          if (!document.getElementById('sgu-box-mobile-fit')) {
-            var st = document.createElement('style');
-            st.id = 'sgu-box-mobile-fit';
-            st.textContent = 'html, body { max-width: 100vw !important; overflow-x: auto; } img { max-width: 100% !important; height: auto !important; }';
-            head.appendChild(st);
-          }
-        } catch (e) {}
-      })();
-    ''';
-    try {
-      await _controller.runJavaScript(js);
     } catch (_) {}
   }
 
@@ -277,10 +484,25 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
     _controller.loadRequest(Uri.parse(url));
   }
 
+  void _showToast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+
   Future<void> _handleMenuSelected(_ChaoxingMenuAction action) async {
     switch (action) {
       case _ChaoxingMenuAction.nativeHomework:
         if (mounted) context.push('/chaoxing/homework');
+      case _ChaoxingMenuAction.syncCurrentPage:
+        await _syncTasksFromWebView(silent: false);
       case _ChaoxingMenuAction.workList:
         _navigate(_todoWorkUrl);
       case _ChaoxingMenuAction.courses:
@@ -290,7 +512,7 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
       case _ChaoxingMenuAction.openApp:
         final ok = await LaunchService.openChaoxingApp();
         if (!ok && mounted) {
-          setState(() => _statusBanner = '未检测到学习通客户端，可直接在当前页使用');
+          _showToast('未检测到学习通客户端，可直接在当前页使用');
         }
     }
   }
@@ -298,12 +520,7 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
   /// 只读提取当前页面及同源 iframe 中的未交作业/考试/通知，写入首页看板
   Future<void> _syncTasksFromWebView({bool silent = false}) async {
     if (_syncing) return;
-    setState(() {
-      _syncing = true;
-      if (!silent) {
-        _statusBanner = '正在读取当前页面的未交作业与通知…';
-      }
-    });
+    setState(() => _syncing = true);
 
     const extractJs = r'''
       (function() {
@@ -364,7 +581,6 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
           var primary = doc.querySelectorAll('.bottomList li, .ulDiv li, .work-list li, .task-item, .notice-item, tr');
           var candidates = [];
           primary.forEach(function(el) { candidates.push(el); });
-          // 兼容 mooc1-api 移动端作业列表（非传统 PC 类名）
           var fallbackEls = doc.querySelectorAll('li, [class*="work"], [class*="item"], [class*="list"] > div');
           fallbackEls.forEach(function(el) {
             if (el.querySelector && el.querySelector('li')) return;
@@ -445,26 +661,19 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
           .read(chaoxingDashboardProvider.notifier)
           .importFromWebViewJson(jsonStr);
 
-      if (!mounted) return;
+      if (!mounted || silent) return;
       if (result.isSuccess) {
-        setState(() {
-          _statusBanner =
-              '同步成功：新增 ${result.addedTasks} 条待办、${result.addedNotices} 条通知';
-        });
+        _showToast(
+          '同步成功：新增 ${result.addedTasks} 条待办、${result.addedNotices} 条通知',
+        );
       } else if (extractedCount > 0) {
-        setState(() {
-          _statusBanner = '已是最新（当前页共检测到 $extractedCount 条待办，均已同步到首页）';
-        });
-      } else if (!silent) {
-        setState(() {
-          _statusBanner = '当前页未检测到未交作业，请先进入「作业列表」后再点同步';
-        });
+        _showToast('已是最新（当前页检测到 $extractedCount 条待办，均已同步）');
+      } else {
+        _showToast('当前页未检测到未交作业，已改用原生作业中心自动同步');
       }
     } catch (e) {
       if (!silent && mounted) {
-        setState(() {
-          _statusBanner = '同步失败：$e';
-        });
+        _showToast('同步失败：$e');
       }
     } finally {
       if (mounted) setState(() => _syncing = false);
@@ -512,236 +721,179 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
             ),
             IconButton(
               tooltip: '刷新',
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: () {
-              setState(() {
-                _pageErrorTitle = null;
-                _pageErrorSubtitle = null;
-              });
-              _controller.reload();
-            },
-          ),
-          PopupMenuButton<_ChaoxingMenuAction>(
-            tooltip: '更多操作',
-            popUpAnimationStyle: const AnimationStyle(
-              duration: Duration(milliseconds: 180),
-              reverseDuration: Duration(milliseconds: 130),
-              curve: Cubic(0.23, 1.0, 0.32, 1.0),
-              reverseCurve: Cubic(0.23, 1.0, 0.32, 1.0),
+              icon: const Icon(Icons.refresh_rounded),
+              onPressed: () {
+                setState(() {
+                  _pageErrorTitle = null;
+                  _pageErrorSubtitle = null;
+                });
+                _controller.reload();
+              },
             ),
-            onSelected: _handleMenuSelected,
-            itemBuilder: (_) => const [
-              PopupMenuItem(
-                value: _ChaoxingMenuAction.nativeHomework,
-                child: ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.view_list_rounded, size: 20),
-                  title: Text('原生作业中心'),
-                ),
+            PopupMenuButton<_ChaoxingMenuAction>(
+              tooltip: '更多操作',
+              popUpAnimationStyle: const AnimationStyle(
+                duration: Duration(milliseconds: 180),
+                reverseDuration: Duration(milliseconds: 130),
+                curve: Cubic(0.23, 1.0, 0.32, 1.0),
+                reverseCurve: Cubic(0.23, 1.0, 0.32, 1.0),
               ),
-              PopupMenuDivider(),
-              PopupMenuItem(
-                value: _ChaoxingMenuAction.workList,
-                child: ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.assignment_outlined, size: 20),
-                  title: Text('作业列表'),
+              onSelected: _handleMenuSelected,
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: _ChaoxingMenuAction.nativeHomework,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.view_list_rounded, size: 20),
+                    title: Text('原生作业中心'),
+                  ),
                 ),
-              ),
-              PopupMenuItem(
-                value: _ChaoxingMenuAction.courses,
-                child: ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.menu_book_outlined, size: 20),
-                  title: Text('课程列表'),
+                PopupMenuItem(
+                  value: _ChaoxingMenuAction.syncCurrentPage,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.sync_rounded, size: 20),
+                    title: Text('同步当前页待办'),
+                  ),
                 ),
-              ),
-              PopupMenuItem(
-                value: _ChaoxingMenuAction.home,
-                child: ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.home_outlined, size: 20),
-                  title: Text('返回主页'),
+                PopupMenuDivider(),
+                PopupMenuItem(
+                  value: _ChaoxingMenuAction.workList,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.assignment_outlined, size: 20),
+                    title: Text('作业列表'),
+                  ),
                 ),
-              ),
-              PopupMenuDivider(),
-              PopupMenuItem(
-                value: _ChaoxingMenuAction.openApp,
-                child: ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.open_in_new_rounded, size: 20),
-                  title: Text('打开学习通 App'),
+                PopupMenuItem(
+                  value: _ChaoxingMenuAction.courses,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.menu_book_outlined, size: 20),
+                    title: Text('课程列表'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: _ChaoxingMenuAction.home,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.home_outlined, size: 20),
+                    title: Text('返回主页'),
+                  ),
+                ),
+                PopupMenuDivider(),
+                PopupMenuItem(
+                  value: _ChaoxingMenuAction.openApp,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.open_in_new_rounded, size: 20),
+                    title: Text('打开学习通 App'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        body: SafeArea(
+          top: false,
+          child: Column(
+            children: [
+              if (_progress < 1.0)
+                LinearProgressIndicator(
+                  value: _progress > 0.1 ? _progress : null,
+                  minHeight: 2.5,
+                  backgroundColor: p.surfaceMuted,
+                  color: p.primary,
+                ),
+              Expanded(
+                child: AppFullScreenBackExclusion(
+                  child: Stack(
+                    children: [
+                      WebViewWidget(controller: _controller),
+                      if (_pageErrorTitle != null)
+                        Container(
+                          color: p.canvas,
+                          alignment: Alignment.center,
+                          padding: const EdgeInsets.symmetric(horizontal: 28),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 56,
+                                height: 56,
+                                decoration: BoxDecoration(
+                                  color: p.surfaceMuted,
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                child: Icon(
+                                  Icons.link_off_rounded,
+                                  size: 28,
+                                  color: p.textSecondary,
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              Text(
+                                _pageErrorTitle!,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: p.textPrimary,
+                                ),
+                              ),
+                              if (_pageErrorSubtitle != null) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  _pageErrorSubtitle!,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    height: 1.45,
+                                    color: p.textSecondary,
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 18),
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 10,
+                                alignment: WrapAlignment.center,
+                                children: [
+                                  FilledButton.icon(
+                                    onPressed: () => _navigate(_homeUrl),
+                                    icon: const Icon(
+                                      Icons.home_outlined,
+                                      size: 18,
+                                    ),
+                                    label: const Text('返回学习通主页'),
+                                  ),
+                                  OutlinedButton.icon(
+                                    onPressed: () => _navigate(_courseListUrl),
+                                    icon: const Icon(
+                                      Icons.menu_book_outlined,
+                                      size: 18,
+                                    ),
+                                    label: const Text('打开课程列表'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ],
           ),
-        ],
+        ),
       ),
-      body: Column(
-        children: [
-          if (_progress < 1.0)
-            LinearProgressIndicator(
-              value: _progress > 0.1 ? _progress : null,
-              minHeight: 2.5,
-              backgroundColor: p.surfaceMuted,
-              color: p.primary,
-            ),
-          Expanded(
-            child: AppFullScreenBackExclusion(
-              child: Stack(
-                children: [
-                  WebViewWidget(controller: _controller),
-                if (_pageErrorTitle != null)
-                  Container(
-                    color: p.canvas,
-                    alignment: Alignment.center,
-                    padding: const EdgeInsets.symmetric(horizontal: 28),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 56,
-                          height: 56,
-                          decoration: BoxDecoration(
-                            color: p.surfaceMuted,
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: Icon(
-                            Icons.link_off_rounded,
-                            size: 28,
-                            color: p.textSecondary,
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        Text(
-                          _pageErrorTitle!,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w700,
-                            color: p.textPrimary,
-                          ),
-                        ),
-                        if (_pageErrorSubtitle != null) ...[
-                          const SizedBox(height: 6),
-                          Text(
-                            _pageErrorSubtitle!,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              height: 1.45,
-                              color: p.textSecondary,
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 18),
-                        Wrap(
-                          spacing: 10,
-                          runSpacing: 10,
-                          alignment: WrapAlignment.center,
-                          children: [
-                            FilledButton.icon(
-                              onPressed: () => _navigate(_homeUrl),
-                              icon: const Icon(Icons.home_outlined, size: 18),
-                              label: const Text('返回学习通主页'),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: () => _navigate(_courseListUrl),
-                              icon: const Icon(Icons.menu_book_outlined, size: 18),
-                              label: const Text('打开课程列表'),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          // 底部两行布局：提示条 + 操作按钮，杜绝按钮压字与双文案重叠
-          SafeArea(
-            top: false,
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-              decoration: BoxDecoration(
-                color: p.surface,
-                border: Border(top: BorderSide(color: p.border)),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 1.5),
-                        child: Icon(
-                          Icons.info_outline_rounded,
-                          size: 15,
-                          color: p.textSecondary,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          _statusBanner,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            height: 1.35,
-                            color: p.textSecondary,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () => _navigate(_todoWorkUrl),
-                          icon: const Icon(Icons.assignment_outlined, size: 17),
-                          label: const Text('作业列表'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: _syncing || _pageErrorTitle != null
-                              ? null
-                              : () => _syncTasksFromWebView(),
-                          icon: _syncing
-                              ? const SizedBox(
-                                  width: 15,
-                                  height: 15,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Icon(Icons.sync_rounded, size: 17),
-                          label: const Text('同步待办'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    ),
     );
   }
 }
