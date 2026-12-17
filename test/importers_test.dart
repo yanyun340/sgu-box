@@ -399,6 +399,86 @@ END:VCALENDAR
       expect(fromUtf16, hasLength(1));
       expect(fromUtf16.first.name, '离散数学');
     });
+
+    test('handles WakeUp exported .ics with nested VALARM, midnight UTC UNTIL, and teacher/location splitting', () {
+      const wakeupIcs = '''
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//YZune//WakeUpSchedule//EN
+BEGIN:VEVENT
+SUMMARY:思想道德与法治
+DTSTART;TZID=Asia/Shanghai:20261002T080000
+DTEND;TZID=Asia/Shanghai:20261002T094000
+RRULE:FREQ=WEEKLY;UNTIL=20261022T160000Z;INTERVAL=1
+LOCATION:科技楼-C306 黄艳芳未评定
+DESCRIPTION:第1 - 2节\\n科技楼-C306\\n黄艳芳未评定
+BEGIN:VALARM
+ACTION:DISPLAY
+TRIGGER;RELATED=START:-PT20M
+DESCRIPTION:思想道德与法治@科技楼-C306\\n
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+SUMMARY:高等数学A1
+DTSTART;TZID=Asia/Shanghai:20261002T144000
+DTEND;TZID=Asia/Shanghai:20261002T162000
+RRULE:FREQ=WEEKLY;UNTIL=20261008T160000Z;INTERVAL=1
+LOCATION:科技楼-A302 郭树敏副教授
+DESCRIPTION:第5 - 6节\\n科技楼-A302\\n郭树敏副教授
+BEGIN:VALARM
+ACTION:DISPLAY
+TRIGGER;RELATED=START:-PT20M
+DESCRIPTION:高等数学A1@科技楼-A302\\n
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+SUMMARY:军事理论
+DTSTART;TZID=Asia/Shanghai:20261016T164000
+DTEND;TZID=Asia/Shanghai:20261016T211000
+RRULE:FREQ=WEEKLY;UNTIL=20261217T160000Z;INTERVAL=1
+LOCATION:南2-D402 兰富元助教（高校）
+DESCRIPTION:第7 - 10节\\n南2-D402\\n兰富元助教（高校）
+BEGIN:VALARM
+ACTION:DISPLAY
+TRIGGER;RELATED=START:-PT20M
+DESCRIPTION:军事理论@南2-D402\\n
+END:VALARM
+END:VEVENT
+END:VCALENDAR
+''';
+      final courses = IcsParser.parse(
+        wakeupIcs,
+        semesterStart: DateTime(2026, 9, 7),
+      );
+      expect(courses, hasLength(3));
+
+      expect(courses[0].name, '思想道德与法治');
+      expect(courses[0].weekday, 5);
+      expect(courses[0].startSection, 1);
+      expect(courses[0].endSection, 2);
+      expect(courses[0].startWeek, 4);
+      expect(courses[0].endWeek, 6);
+      expect(courses[0].location, '科技楼-C306');
+      expect(courses[0].teacher, '黄艳芳');
+
+      expect(courses[1].name, '高等数学A1');
+      expect(courses[1].weekday, 5);
+      expect(courses[1].startSection, 5);
+      expect(courses[1].endSection, 6);
+      expect(courses[1].startWeek, 4);
+      expect(courses[1].endWeek, 4);
+      expect(courses[1].location, '科技楼-A302');
+      expect(courses[1].teacher, '郭树敏');
+
+      expect(courses[2].name, '军事理论');
+      expect(courses[2].weekday, 5);
+      expect(courses[2].startSection, 7);
+      expect(courses[2].endSection, 10);
+      expect(courses[2].startWeek, 6);
+      expect(courses[2].endWeek, 14);
+      expect(courses[2].location, '南2-D402');
+      expect(courses[2].teacher, '兰富元');
+    });
   });
 
   group('ExcelTimetableParser', () {

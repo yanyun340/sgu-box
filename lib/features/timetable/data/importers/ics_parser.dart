@@ -87,7 +87,7 @@ class IcsParser {
       final dtEnd = _parseIcsDateTime(props['DTEND'] ?? '') ??
           dtStart.add(const Duration(minutes: 95));
 
-      final location = _unescape(props['LOCATION'] ?? '').trim();
+      final rawLocation = _unescape(props['LOCATION'] ?? '').trim();
       final description = _unescape(props['DESCRIPTION'] ?? '').trim();
       final rrule = _parseRRule(props['RRULE'] ?? '');
 
@@ -97,11 +97,18 @@ class IcsParser {
       final endSection =
           rawEndSection < startSection ? startSection : rawEndSection;
 
-      final teacher = _extractTeacher(description, summary);
+      final teacherAndLoc = _extractTeacherAndLocation(
+        rawLocation: rawLocation,
+        description: description,
+        summary: summary,
+      );
+      final location = teacherAndLoc.location;
+      final teacher = teacherAndLoc.teacher;
 
       final interval = int.tryParse(rrule['INTERVAL'] ?? '') ?? 1;
       final count = int.tryParse(rrule['COUNT'] ?? '');
-      final until = _parseIcsDateTime(rrule['UNTIL'] ?? '');
+      final rawUntil = rrule['UNTIL'] ?? '';
+      final until = _parseIcsDateTime(rawUntil, isUntilDateOnlyEndOfDay: true);
 
       final weekInfo = _extractWeekInfo(
         description: description,
@@ -160,10 +167,11 @@ class IcsParser {
     return result;
   }
 
-  /// 提取所有 VEVENT 块中的键值对（忽略属性参数，如 DTSTART;TZID=... -> DTSTART）
+  /// 提取所有 VEVENT 块中的顶层键值对（忽略属性参数，并跳过 VALARM 等嵌套子组件以免覆盖外层字段）
   static List<Map<String, String>> _extractEvents(List<String> lines) {
     final events = <Map<String, String>>[];
     Map<String, String>? current;
+    var nestedDepth = 0;
 
     for (final rawLine in lines) {
       final line = rawLine.trim();
@@ -172,6 +180,7 @@ class IcsParser {
       final upper = line.toUpperCase();
       if (upper == 'BEGIN:VEVENT') {
         current = <String, String>{};
+        nestedDepth = 0;
         continue;
       }
       if (upper == 'END:VEVENT') {
@@ -179,10 +188,21 @@ class IcsParser {
           events.add(current);
           current = null;
         }
+        nestedDepth = 0;
         continue;
       }
 
       if (current == null) continue;
+      if (upper.startsWith('BEGIN:')) {
+        nestedDepth++;
+        continue;
+      }
+      if (upper.startsWith('END:')) {
+        if (nestedDepth > 0) nestedDepth--;
+        continue;
+      }
+      if (nestedDepth > 0) continue;
+
       final colonIdx = line.indexOf(':');
       if (colonIdx <= 0) continue;
 
@@ -205,7 +225,10 @@ class IcsParser {
   }
 
   /// 解析 ICS 日期时间（支持 YYYYMMDDTHHMMSS、YYYYMMDDTHHMMSSZ、YYYYMMDD）
-  static DateTime? _parseIcsDateTime(String raw) {
+  static DateTime? _parseIcsDateTime(
+    String raw, {
+    bool isUntilDateOnlyEndOfDay = false,
+  }) {
     final cleaned = raw.trim();
     if (cleaned.isEmpty) return null;
 
@@ -217,9 +240,16 @@ class IcsParser {
     final year = int.parse(match.group(1)!);
     final month = int.parse(match.group(2)!);
     final day = int.parse(match.group(3)!);
-    final hour = int.tryParse(match.group(4) ?? '0') ?? 0;
-    final minute = int.tryParse(match.group(5) ?? '0') ?? 0;
-    final second = int.tryParse(match.group(6) ?? '0') ?? 0;
+    final hasTime = match.group(4) != null;
+    final hour = hasTime
+        ? int.parse(match.group(4)!)
+        : (isUntilDateOnlyEndOfDay ? 23 : 0);
+    final minute = hasTime
+        ? int.parse(match.group(5)!)
+        : (isUntilDateOnlyEndOfDay ? 59 : 0);
+    final second = hasTime
+        ? int.parse(match.group(6)!)
+        : (isUntilDateOnlyEndOfDay ? 59 : 0);
     final isUtc = match.group(7) == 'Z';
 
     if (isUtc) {
@@ -297,25 +327,108 @@ class IcsParser {
     return bestSection.clamp(1, 12);
   }
 
-  static String _extractTeacher(String description, String summary) {
+  static ({String teacher, String location}) _extractTeacherAndLocation({
+    required String rawLocation,
+    required String description,
+    required String summary,
+  }) {
+    var location = rawLocation;
+    var teacher = '';
+
     final combined = '$description\n$summary';
     final labeled = RegExp(
       r'(?:任课教师|授课教师|教师|老师|主讲|Teacher)\s*[:：]\s*([^\s,，;；\n|]+)',
       caseSensitive: false,
     ).firstMatch(combined);
     if (labeled != null) {
-      return labeled.group(1)!.trim();
+      teacher = labeled.group(1)!.trim();
     }
 
-    // 匹配 “张老师 / 李教授 / 王副教授 / 陈讲师”
-    final titled = RegExp(
-      r'([\u4e00-\u9fa5]{1,4}(?:老师|教授|副教授|讲师))',
-    ).firstMatch(description);
-    if (titled != null) {
-      return titled.group(1)!.trim();
+    // 兼容 WakeUp 导出格式：
+    // DESCRIPTION: 第1 - 2节\n科技楼-C306\n黄艳芳未评定
+    // LOCATION: 科技楼-C306 黄艳芳未评定
+    final descLines = description
+        .replaceAll('\r\n', '\n')
+        .split('\n')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+
+    if (teacher.isEmpty) {
+      const titleSuffix =
+          r'(?:未评定|副教授|教授|讲师|助教|实验师|研究员|工程师|教练|老师)(?:\s*[（(][^）)]*[）)])?';
+
+      // 先从描述行中找带职称的教师（如 黄艳芳未评定 / 杨月粉讲师（高校） / 梁莹副教授）
+      for (final line in descLines) {
+        final m = RegExp('^([\\u4e00-\\u9fa5·]{2,6})(?:\\s*[（(]?$titleSuffix[）)]?)\$')
+            .firstMatch(line);
+        if (m != null) {
+          final rawMatchedTeacher = line;
+          teacher = _stripAcademicTitle(rawMatchedTeacher);
+          if (location.endsWith(' $rawMatchedTeacher')) {
+            location = location
+                .substring(0, location.length - rawMatchedTeacher.length)
+                .trim();
+          }
+          break;
+        }
+      }
+
+      // 若 LOCATION 是 "<教室> <教师>" 且 DESCRIPTION 中把教室和教师分两行写，直接拆分
+      if (teacher.isEmpty && descLines.length >= 2) {
+        for (var i = 0; i + 1 < descLines.length; i++) {
+          final locCandidate = descLines[i];
+          final teacherCandidate = descLines[i + 1];
+          if (location == '$locCandidate $teacherCandidate' &&
+              teacherCandidate.length <= 16 &&
+              !RegExp(r'\d').hasMatch(teacherCandidate)) {
+            location = locCandidate;
+            teacher = _stripAcademicTitle(teacherCandidate);
+            break;
+          }
+        }
+      }
+
+      // 兜底匹配描述中 “张老师 / 李教授 / 王副教授 / 陈讲师 / 兰富元助教”
+      if (teacher.isEmpty) {
+        final titled = RegExp(
+          '([\\u4e00-\\u9fa5]{1,4}(?:老师|教授|副教授|讲师|助教|未评定))(?:\\s*[（(][^）)]*[）)])?',
+        ).firstMatch(description);
+        if (titled != null) {
+          teacher = _stripAcademicTitle(titled.group(0)!);
+        }
+      }
     }
 
-    return '';
+    // 兜底：若 LOCATION 末尾仍粘连教师姓名，则干净剥离
+    if (teacher.isNotEmpty && location.contains(' ')) {
+      final parts = location.split(RegExp(r'\s+'));
+      if (parts.length >= 2 &&
+          _stripAcademicTitle(parts.last) == teacher) {
+        location = parts.sublist(0, parts.length - 1).join(' ').trim();
+      }
+    }
+
+    return (teacher: teacher, location: location);
+  }
+
+  static String _stripAcademicTitle(String raw) {
+    var t = raw.trim();
+    // 清理带括号的职称，如 梁莹(副教授) / 杨月粉(讲师（高校）)
+    t = t.replaceFirst(
+      RegExp(
+        r'\s*[（(](?:未评定|教授|副教授|讲师|助教|实验师|研究员|工程师|其他|教练|老师)(?:[（(][^）)]*[）)])?[^)）]*[)）]\s*$',
+      ),
+      '',
+    );
+    // 清理不带外层括号的职称后缀，如 黄艳芳未评定 / 梁莹副教授 / 兰富元助教（高校）
+    t = t.replaceFirst(
+      RegExp(
+        r'(?:未评定|副教授|教授|讲师|助教|实验师|研究员|工程师)(?:\s*[（(][^）)]*[）)])?\s*$',
+      ),
+      '',
+    );
+    return t.trim();
   }
 
   static _WeekInfo _extractWeekInfo({
@@ -363,7 +476,16 @@ class IcsParser {
 
       if (endWeek == null) {
         if (until != null) {
-          endWeek = SemesterCalendar.computeWeekNumber(semesterStart, until);
+          // 严格按 RFC 5545 计算最后一次 <= UNTIL 的真实上课日，
+          // 避免 UNTIL 落在下周当日 00:00（早于上课时刻）时把结束周多算 1 周。
+          final stepSeconds = 7 * interval * 86400;
+          final diffSeconds = until.difference(dtStart).inSeconds;
+          final occurrences =
+              diffSeconds >= 0 ? (diffSeconds ~/ stepSeconds) : 0;
+          final lastOccurrence =
+              dtStart.add(Duration(days: occurrences * 7 * interval));
+          endWeek =
+              SemesterCalendar.computeWeekNumber(semesterStart, lastOccurrence);
         } else if (count != null && count > 0) {
           endWeek = computedStart + (count - 1) * interval;
         }
