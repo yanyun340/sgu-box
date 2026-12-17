@@ -140,3 +140,88 @@ jobs:
           generate_release_notes: true
           files: |
             release-assets/*
+
+      - name: Publish latest.json to release-meta branch
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import datetime, hashlib, json, os, pathlib, subprocess
+
+          tag = os.environ["TAG"].strip()
+          repo = os.environ["REPO"].strip()
+          ver = tag.lstrip("vV")
+
+          assets_dir = pathlib.Path("release-assets")
+          apks = sorted(assets_dir.glob("*.apk"))
+          if not apks:
+              raise SystemExit("No APK found in release-assets")
+          apk_path = apks[0]
+          apk_name = apk_path.name
+          apk_size = apk_path.stat().st_size
+          apk_sha256 = hashlib.sha256(apk_path.read_bytes()).hexdigest()
+
+          notes_path = pathlib.Path("release-notes.md")
+          changelog = notes_path.read_text(encoding="utf-8").strip() if notes_path.exists() else f"发布版本 {tag}"
+
+          default_mirrors = [
+              "https://gh-proxy.com/",
+              "https://hk.gh-proxy.com/",
+              "https://ghproxy.net/",
+              "",
+          ]
+
+          # 若 release-meta 已有手动维护的镜像列表，自动沿用避免被覆盖
+          mirrors = default_mirrors
+          subprocess.run(["git", "fetch", "origin", "release-meta"], check=False)
+          prev = subprocess.run(
+              ["git", "show", "origin/release-meta:latest.json"],
+              capture_output=True,
+              text=True,
+          )
+          if prev.returncode == 0:
+              try:
+                  old_data = json.loads(prev.stdout)
+                  if isinstance(old_data.get("downloadMirrorPrefixes"), list) and old_data["downloadMirrorPrefixes"]:
+                      mirrors = old_data["downloadMirrorPrefixes"]
+              except Exception:
+                  pass
+
+          payload = {
+              "version": ver,
+              "tagName": tag,
+              "apkName": apk_name,
+              "apkSizeBytes": apk_size,
+              "sha256": apk_sha256,
+              "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/{apk_name}",
+              "htmlUrl": f"https://github.com/{repo}/releases/tag/{tag}",
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "changelog": changelog,
+              "downloadMirrorPrefixes": mirrors,
+          }
+          pathlib.Path("latest.json").write_text(
+              json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git rev-parse --verify origin/release-meta >/dev/null 2>&1; then
+            git worktree add /tmp/release-meta -B release-meta origin/release-meta
+          else
+            git worktree add --orphan -b release-meta /tmp/release-meta
+          fi
+
+          cp latest.json /tmp/release-meta/latest.json
+          cd /tmp/release-meta
+          git add latest.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release-meta): publish ${TAG} metadata"
+            git push origin HEAD:release-meta
+          fi
+
+          # 立即刷新 jsDelivr CDN 缓存（失败不影响发布）
+          curl -fsS "https://purge.jsdelivr.net/gh/${REPO}@release-meta/latest.json" || true
