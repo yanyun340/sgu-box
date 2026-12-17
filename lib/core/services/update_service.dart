@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:open_filex/open_filex.dart';
@@ -15,6 +17,8 @@ class ReleaseInfo {
     required this.apkUrl,
     required this.htmlUrl,
     this.apkSizeBytes = 0,
+    this.sha256 = '',
+    this.mirrorPrefixes = const [],
   });
 
   final String version;
@@ -23,6 +27,10 @@ class ReleaseInfo {
   final String apkUrl;
   final String htmlUrl;
   final int apkSizeBytes;
+  final String sha256;
+
+  /// 由 latest.json 远程下发的优先下载加速前缀列表（可免发版热切换可用代理）
+  final List<String> mirrorPrefixes;
 
   String get sizeLabel {
     if (apkSizeBytes <= 0) return '';
@@ -139,30 +147,237 @@ class UpdateService {
     );
   }
 
-  /// 优先从 GitCode 国内镜像获取最新正式 Release（免梯子直连）
-  static Future<ReleaseInfo?> _fetchLatestFromGitCode() async {
-    if (!AppConfig.isGitCodeMirrorConfigured) return null;
-    final apiUrl =
-        'https://api.gitcode.com/api/v5/repos/${AppConfig.gitcodeRepo}/releases?per_page=5';
-    final response = await _dio.get<dynamic>(apiUrl);
-    final raw = response.data;
-    if (raw is! List || raw.isEmpty) return null;
+  static final RegExp _sha256HexReg = RegExp(r'^[0-9a-fA-F]{64}$');
+  static final RegExp _releaseTagReg = RegExp(
+    r'/releases/tag/(v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.]+)?)',
+    caseSensitive: false,
+  );
 
-    for (final item in raw) {
-      if (item is! Map<String, dynamic>) continue;
-      if (item['prerelease'] == true) continue;
-      final parsed = _parseReleaseMap(
-        item,
-        fallbackHtmlUrl: 'https://gitcode.com/${AppConfig.gitcodeRepo}/releases',
-      );
-      if (parsed != null && parsed.apkUrl.isNotEmpty) {
-        return parsed;
+  /// 解析静态 `latest.json`（兼容 JSON Map 或 text/plain JSON 字符串）
+  @visibleForTesting
+  static ReleaseInfo? parseLatestMetaJson(
+    dynamic raw, {
+    String repo = AppConfig.githubRepo,
+  }) {
+    Map<String, dynamic>? map;
+    if (raw is Map<String, dynamic>) {
+      map = raw;
+    } else if (raw is Map) {
+      map = raw.map((k, v) => MapEntry(k.toString(), v));
+    } else if (raw is String && raw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw.trim());
+        if (decoded is Map) {
+          map = decoded.map((k, v) => MapEntry(k.toString(), v));
+        }
+      } catch (_) {
+        return null;
+      }
+    }
+    if (map == null) return null;
+
+    var tagName =
+        (map['tagName'] as String? ?? map['tag_name'] as String? ?? '').trim();
+    var version = (map['version'] as String? ?? '').trim();
+    if (tagName.isEmpty && version.isNotEmpty) {
+      tagName = version.startsWith('v') || version.startsWith('V')
+          ? version
+          : 'v$version';
+    }
+    if (tagName.isEmpty) return null;
+    if (version.isEmpty) {
+      version = tagName.replaceFirst(RegExp(r'^[vV]'), '');
+    }
+
+    final apkName = (map['apkName'] as String? ?? '').trim().isNotEmpty
+        ? (map['apkName'] as String).trim()
+        : 'sgu-box-$tagName-arm64.apk';
+    final apkUrl = (map['apkUrl'] as String? ?? '').trim().isNotEmpty
+        ? (map['apkUrl'] as String).trim()
+        : 'https://github.com/$repo/releases/download/$tagName/$apkName';
+    final htmlUrl = (map['htmlUrl'] as String? ?? '').trim().isNotEmpty
+        ? (map['htmlUrl'] as String).trim()
+        : 'https://github.com/$repo/releases/tag/$tagName';
+    final changelog = (map['changelog'] as String? ?? '').trim();
+    final apkSizeBytes = (map['apkSizeBytes'] as num?)?.toInt() ?? 0;
+
+    final rawSha = (map['sha256'] as String? ?? '').trim().toLowerCase();
+    final sha256 = _sha256HexReg.hasMatch(rawSha) ? rawSha : '';
+
+    final rawMirrors = map['downloadMirrorPrefixes'];
+    final mirrorPrefixes = rawMirrors is List
+        ? rawMirrors.whereType<String>().toList(growable: false)
+        : const <String>[];
+
+    return ReleaseInfo(
+      version: version,
+      tagName: tagName,
+      changelog: changelog.isEmpty ? '性能优化与体验提升' : changelog,
+      apkUrl: apkUrl,
+      htmlUrl: htmlUrl,
+      apkSizeBytes: apkSizeBytes,
+      sha256: sha256,
+      mirrorPrefixes: mirrorPrefixes,
+    );
+  }
+
+  /// 从 GitHub `/releases/latest` 的 302 Location、最终跳转地址或 HTML 中提取最新 tag
+  @visibleForTesting
+  static String? extractReleaseTagFromRedirect({
+    String? locationHeader,
+    String? finalUrl,
+    String? body,
+  }) {
+    for (final candidate in [locationHeader, finalUrl, body]) {
+      if (candidate == null || candidate.isEmpty) continue;
+      final match = _releaseTagReg.firstMatch(candidate);
+      if (match != null) {
+        final rawTag = match.group(1)!.trim();
+        return rawTag.startsWith('v') || rawTag.startsWith('V')
+            ? 'v${rawTag.substring(1)}'
+            : 'v$rawTag';
       }
     }
     return null;
   }
 
-  /// 从 GitHub 获取最新正式 Release（自动支持国内代理兜底）
+  /// 合并远程下发与本地内置下载镜像前缀（仅允许 https:// 前缀，末尾保底直连 GitHub）
+  @visibleForTesting
+  static List<String> buildDownloadCandidateUrls({
+    required String apkUrl,
+    List<String> remoteMirrorPrefixes = const [],
+    List<String> fallbackMirrorPrefixes = AppConfig.downloadMirrorPrefixes,
+  }) {
+    final trimmedUrl = apkUrl.trim();
+    if (!trimmedUrl.startsWith('https://github.com/')) {
+      return [trimmedUrl];
+    }
+
+    final seen = <String>{};
+    final orderedPrefixes = <String>[];
+
+    void addPrefix(String raw) {
+      final p = raw.trim();
+      if (p.isEmpty) return;
+      if (p.contains(RegExp(r'\s'))) return;
+      final uri = Uri.tryParse(p);
+      if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return;
+      final normalized = p.endsWith('/') ? p : '$p/';
+      if (seen.add(normalized)) {
+        orderedPrefixes.add(normalized);
+      }
+    }
+
+    for (final p in remoteMirrorPrefixes) {
+      addPrefix(p);
+    }
+    for (final p in fallbackMirrorPrefixes) {
+      addPrefix(p);
+    }
+
+    return [
+      for (final prefix in orderedPrefixes) '$prefix$trimmedUrl',
+      trimmedUrl, // 始终保留原生 GitHub 直连作为最终兜底
+    ];
+  }
+
+  /// 校验已下载的 APK 文件完整性：验证 ZIP/APK 魔数（拦截代理返回的假 200 HTML 报错页）及可选 SHA-256
+  @visibleForTesting
+  static Future<bool> verifyDownloadedApk(
+    File file, {
+    String expectedSha256 = '',
+  }) async {
+    if (!await file.exists()) return false;
+    final len = await file.length();
+    if (len < 4) return false;
+
+    final header = await file.openRead(0, 4).fold<List<int>>(
+      <int>[],
+      (acc, chunk) {
+        acc.addAll(chunk);
+        return acc;
+      },
+    );
+    // APK 本质是 ZIP 包，前两字节必为 0x50 0x4B ('PK')
+    if (header.length < 2 || header[0] != 0x50 || header[1] != 0x4B) {
+      return false;
+    }
+
+    final targetHash = expectedSha256.trim().toLowerCase();
+    if (_sha256HexReg.hasMatch(targetHash)) {
+      final digest = await sha256.bind(file.openRead()).first;
+      if (digest.toString().toLowerCase() != targetHash) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// 第一级：从静态 `latest.json` 读取最新版本（多 CDN/代理轮询，零 GitHub API 限流）
+  static Future<ReleaseInfo?> _fetchLatestFromMetaJson() async {
+    DioException? lastErr;
+    for (final url in AppConfig.latestMetaUrls) {
+      try {
+        final response = await _dio.get<dynamic>(
+          url,
+          options: Options(
+            sendTimeout: const Duration(seconds: 5),
+            receiveTimeout: const Duration(seconds: 5),
+            responseType: ResponseType.plain,
+            headers: const {'Accept': 'application/json, text/plain, */*'},
+          ),
+        );
+        final parsed = parseLatestMetaJson(response.data);
+        if (parsed != null) return parsed;
+      } on DioException catch (e) {
+        lastErr = e;
+      } catch (_) {}
+    }
+    if (lastErr != null) throw lastErr;
+    return null;
+  }
+
+  /// 第二级：免 API 探测 `/releases/latest` 的 302 Location 提取最新 tag（不消耗 GitHub API 配额）
+  static Future<ReleaseInfo?> _fetchLatestFromRedirectProbe() async {
+    DioException? lastErr;
+    for (final url in AppConfig.latestReleaseProbeUrls) {
+      try {
+        final response = await _dio.get<String>(
+          url,
+          options: Options(
+            sendTimeout: const Duration(seconds: 5),
+            receiveTimeout: const Duration(seconds: 6),
+            followRedirects: false,
+            validateStatus: (code) => code != null && code < 400,
+            responseType: ResponseType.plain,
+            headers: const {'Accept': 'text/html, */*'},
+          ),
+        );
+        final tag = extractReleaseTagFromRedirect(
+          locationHeader: response.headers.value('location'),
+          finalUrl: response.realUri.toString(),
+          body: response.data,
+        );
+        if (tag != null) {
+          final repo = AppConfig.githubRepo;
+          return ReleaseInfo(
+            version: tag.replaceFirst(RegExp(r'^[vV]'), ''),
+            tagName: tag,
+            changelog: '发现新版本 $tag，可点击「立即更新」下载安装或前往发布页查看详细日志',
+            apkUrl:
+                'https://github.com/$repo/releases/download/$tag/sgu-box-$tag-arm64.apk',
+            htmlUrl: 'https://github.com/$repo/releases/tag/$tag',
+          );
+        }
+      } on DioException catch (e) {
+        lastErr = e;
+      } catch (_) {}
+    }
+    if (lastErr != null) throw lastErr;
+    return null;
+  }
+
+  /// 第三级：从 GitHub Releases API 获取最新正式 Release（含代理兜底）
   static Future<ReleaseInfo?> _fetchLatestFromGitHub() async {
     final endpoints = [
       'https://api.github.com/repos/${AppConfig.githubRepo}/releases/latest',
@@ -193,12 +408,11 @@ class UpdateService {
     return null;
   }
 
-  /// 检查最新版本（优先直连 GitCode 国内高速源，失败或无新版本时自动回退 GitHub）
+  /// 检查最新版本（三级瀑布兜底：静态 latest.json -> 免 API 302 探测 -> GitHub API）
   static Future<UpdateCheckResult> checkForUpdate({bool ignoreSkipped = false}) async {
     final currentVersion = await getCurrentVersion();
 
-    if (!AppConfig.isUpdateRepoConfigured &&
-        !AppConfig.isGitCodeMirrorConfigured) {
+    if (!AppConfig.isUpdateRepoConfigured) {
       return UpdateCheckResult(
         currentVersion: currentVersion,
         message: '尚未在 app_config.dart 配置更新仓库地址',
@@ -208,25 +422,28 @@ class UpdateService {
     ReleaseInfo? latest;
     Object? lastError;
 
-    // 1. 优先尝试 GitCode 国内直连源（实测 < 0.5s）
+    // 1. 优先读取静态 latest.json（多 CDN/代理源，零 API 限流，并可热更新下载镜像）
     try {
-      final gitcodeRelease = await _fetchLatestFromGitCode();
-      if (gitcodeRelease != null &&
-          compareVersions(gitcodeRelease.tagName, currentVersion) > 0) {
-        latest = gitcodeRelease;
-      }
+      latest = await _fetchLatestFromMetaJson();
     } catch (e) {
       lastError = e;
     }
 
-    // 2. 若 GitCode 未同步或暂不可达，自动兜底 GitHub + 代理
-    if (latest == null && AppConfig.isUpdateRepoConfigured) {
+    // 2. 降级免 API 的 /releases/latest 302 跳转探测（绕开 60次/小时 匿名限流）
+    if (latest == null) {
       try {
-        final githubRelease = await _fetchLatestFromGitHub();
-        if (githubRelease != null) {
-          latest = githubRelease;
-          lastError = null;
-        }
+        latest = await _fetchLatestFromRedirectProbe();
+        if (latest != null) lastError = null;
+      } catch (e) {
+        lastError ??= e;
+      }
+    }
+
+    // 3. 最终兜底 GitHub Releases API
+    if (latest == null) {
+      try {
+        latest = await _fetchLatestFromGitHub();
+        if (latest != null) lastError = null;
       } catch (e) {
         lastError ??= e;
       }
@@ -287,14 +504,14 @@ class UpdateService {
     final filePath =
         '${dir.path}${Platform.pathSeparator}sgu_box_${release.version}.apk';
 
-    final isGitHubUrl = release.apkUrl.startsWith('https://github.com/');
-    final candidateUrls = isGitHubUrl
-        ? AppConfig.downloadMirrorPrefixes
-            .map((prefix) => '$prefix${release.apkUrl}')
-            .toList(growable: false)
-        : <String>[release.apkUrl];
+    final candidateUrls = buildDownloadCandidateUrls(
+      apkUrl: release.apkUrl,
+      remoteMirrorPrefixes: release.mirrorPrefixes,
+    );
 
+    final apkFile = File(filePath);
     Object? lastError;
+    var sawNotFound = false;
     for (final url in candidateUrls) {
       if (cancelToken.isCancelled) return '已取消下载';
       try {
@@ -304,10 +521,24 @@ class UpdateService {
           cancelToken: cancelToken,
           onReceiveProgress: onProgress,
           options: Options(
+            sendTimeout: const Duration(seconds: 6),
             receiveTimeout: const Duration(minutes: 5),
             followRedirects: true,
           ),
         );
+
+        final valid = await verifyDownloadedApk(
+          apkFile,
+          expectedSha256: release.sha256,
+        );
+        if (!valid) {
+          if (await apkFile.exists()) {
+            await apkFile.delete();
+          }
+          lastError = '下载文件校验未通过，正在尝试下一个镜像节点';
+          continue;
+        }
+
         final openResult = await OpenFilex.open(
           filePath,
           type: 'application/vnd.android.package-archive',
@@ -316,10 +547,19 @@ class UpdateService {
           return '下载完成，但未能自动打开安装器：${openResult.message}';
         }
         return null;
+      } on DioException catch (e) {
+        if (cancelToken.isCancelled) return '已取消下载';
+        if (e.response?.statusCode == 404) {
+          sawNotFound = true;
+        }
+        lastError = e;
       } catch (e) {
         if (cancelToken.isCancelled) return '已取消下载';
         lastError = e;
       }
+    }
+    if (sawNotFound) {
+      return '新版本安装包正在构建中，请稍后再试或点击「浏览器下载」';
     }
     return '下载失败，请尝试「浏览器下载」（$lastError）';
   }
