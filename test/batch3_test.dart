@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sgu_box/features/chaoxing/domain/chaoxing_models.dart';
 import 'package:sgu_box/features/identity_code/data/pdd_dynamic_code_provider.dart';
+import 'package:sgu_box/features/identity_code/data/pdd_webview_session.dart';
 import 'package:sgu_box/features/identity_code/data/pickup_code_extractor.dart';
 import 'package:sgu_box/features/identity_code/data/tuxi_dynamic_code_provider.dart';
 import 'package:sgu_box/features/identity_code/domain/code_entry.dart';
@@ -407,6 +408,114 @@ curl -X POST 'https://ztwjgateway.zto.com/gateway.do' ^
       expect(token.codeValue, 'TXM4ECB1RE9');
       expect(token.refreshIntervalSeconds, 1197);
       expect(token.remainingSeconds(localNow: fixedNow), 1197);
+    });
+  });
+
+  group('PddWebViewSession & PddLoginGuardState', () {
+    test('classifies PDD login, identity code, and homepage URLs accurately', () {
+      expect(
+        PddWebViewSession.isLoginOrVerifyUrl(
+          'https://m.pinduoduo.net/login.html?from=https%3A%2F%2Fm.pinduoduo.net%2Fmdkd%2FidentificationCode',
+        ),
+        isTrue,
+      );
+      expect(
+        PddWebViewSession.isLoginOrVerifyUrl(
+          'https://m.pinduoduo.net/psnl_verification.html?VerifyAuthToken=abc',
+        ),
+        isTrue,
+      );
+      expect(
+        PddWebViewSession.isIdentityCodeUrl(
+          'https://m.pinduoduo.net/mdkd/identificationCode',
+        ),
+        isTrue,
+      );
+      expect(
+        PddWebViewSession.isPddHomeRedirectAfterLogin(
+          'https://m.pinduoduo.net/index.html',
+        ),
+        isTrue,
+      );
+      expect(
+        PddWebViewSession.isPddHomeRedirectAfterLogin(
+          'https://m.pinduoduo.net/mdkd/identificationCode',
+        ),
+        isFalse,
+      );
+    });
+
+    test('extractAuthCookies filters blank/invalid literals and falls back to localStorage', () {
+      final cookies = PddWebViewSession.extractAuthCookies(
+        'PDDAccessToken=; pdd_user_id=123456; pdd_user_uin=null; api_uid=ABC==; unrelated=1',
+        localStorageAccessToken: 'TOKEN_FROM_LS',
+        localStorageUin: 'UIN_FROM_LS',
+      );
+      expect(cookies['PDDAccessToken'], 'TOKEN_FROM_LS');
+      expect(cookies['pdd_user_id'], '123456');
+      expect(cookies['pdd_user_uin'], 'UIN_FROM_LS');
+      expect(cookies['api_uid'], 'ABC==');
+      expect(cookies.containsKey('unrelated'), isFalse);
+    });
+
+    test('recovers once from post-login bounce to login.html without infinite loops', () {
+      final guard = PddLoginGuardState();
+      final t0 = DateTime(2026, 12, 17, 13, 0, 0);
+
+      // 1. 进入登录页
+      expect(
+        guard.evaluateNavigation(
+          targetUrl: PddWebViewSession.loginUrl,
+          hasSyncedToken: false,
+          now: t0,
+        ),
+        PddNavigationAction.allow,
+      );
+
+      // 2. 登录成功跳回身份码页
+      expect(
+        guard.evaluateNavigation(
+          targetUrl: PddWebViewSession.identityCodeUrl,
+          hasSyncedToken: true,
+          now: t0.add(const Duration(seconds: 2)),
+        ),
+        PddNavigationAction.allow,
+      );
+
+      // 3. 若 6 秒内发生首次误回跳登录页且 Token 有效，触发一次纠偏恢复
+      expect(
+        guard.evaluateNavigation(
+          targetUrl: PddWebViewSession.loginUrl,
+          hasSyncedToken: true,
+          now: t0.add(const Duration(seconds: 4)),
+        ),
+        PddNavigationAction.recoverToIdentityCode,
+      );
+
+      // 4. 若仍再次跳回登录页（凭证确实失效），直接放行进入登录页，绝不死循环
+      expect(
+        guard.evaluateNavigation(
+          targetUrl: PddWebViewSession.loginUrl,
+          hasSyncedToken: true,
+          now: t0.add(const Duration(seconds: 5)),
+        ),
+        PddNavigationAction.allow,
+      );
+    });
+
+    test('redirects back to identityCode when login dumps user to PDD homepage', () {
+      final guard = PddLoginGuardState();
+      final t0 = DateTime(2026, 12, 17, 13, 5, 0);
+
+      guard.markManualLoginStart();
+      expect(
+        guard.evaluateNavigation(
+          targetUrl: 'https://m.pinduoduo.net/index.html',
+          hasSyncedToken: true,
+          now: t0,
+        ),
+        PddNavigationAction.redirectToIdentityCode,
+      );
     });
   });
 }

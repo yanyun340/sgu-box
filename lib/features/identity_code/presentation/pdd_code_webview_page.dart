@@ -4,27 +4,23 @@ import 'package:screen_brightness/screen_brightness.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../data/pdd_webview_session.dart';
 
 /// 拼多多官方 H5 动态身份码（内置免重登持久化 WebView）
 /// 登录态 Cookie 仅保留在用户手机本地 WebView 容器中，不经过任何第三方服务器
 class PddCodeWebViewPage extends StatefulWidget {
   const PddCodeWebViewPage({super.key});
 
-  static const String identityCodeUrl =
-      'https://m.pinduoduo.net/mdkd/identificationCode';
-  static const String loginUrl =
-      'https://m.pinduoduo.net/login.html?from=https%3A%2F%2Fm.pinduoduo.net%2Fmdkd%2FidentificationCode';
+  static const String identityCodeUrl = PddWebViewSession.identityCodeUrl;
+  static const String loginUrl = PddWebViewSession.loginUrl;
 
   @override
   State<PddCodeWebViewPage> createState() => _PddCodeWebViewPageState();
 }
 
 class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
-  static const _mobileUa =
-      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
-      '(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
-
   late final WebViewController _controller;
+  final PddLoginGuardState _loginGuard = PddLoginGuardState();
   double _progress = 0;
   bool _brightnessBoosted = false;
 
@@ -33,24 +29,88 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
     super.initState();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setUserAgent(_mobileUa)
+      ..setUserAgent(PddWebViewSession.mobileUserAgent)
       ..setNavigationDelegate(
         NavigationDelegate(
           onProgress: (p) {
             if (mounted) setState(() => _progress = p / 100);
           },
-          onNavigationRequest: (req) {
+          onNavigationRequest: (req) async {
             final uri = Uri.tryParse(req.url);
             if (uri == null) return NavigationDecision.navigate;
             // 阻止 H5 自动拉起外部拼多多客户端中断网页亮码，仅允许 http/https
             if (uri.scheme != 'http' && uri.scheme != 'https') {
               return NavigationDecision.prevent;
             }
+
+            final isTargetLogin = PddWebViewSession.isLoginOrVerifyUrl(req.url);
+            // 离开登录页前往目标页前，或登录刚完成疑似被回跳登录页前，先同步跨域名 Cookie 至 api.pinduoduo.com
+            bool hasToken = false;
+            if (!isTargetLogin || _loginGuard.wasInLoginFlow) {
+              hasToken = await PddWebViewSession.syncCookiesAndFlush(
+                controller: _controller,
+              );
+            } else {
+              hasToken = await PddWebViewSession.syncCookiesAndFlush();
+            }
+
+            final action = _loginGuard.evaluateNavigation(
+              targetUrl: req.url,
+              hasSyncedToken: hasToken,
+            );
+            if (action == PddNavigationAction.redirectToIdentityCode ||
+                action == PddNavigationAction.recoverToIdentityCode) {
+              await _controller.loadRequest(
+                Uri.parse(PddCodeWebViewPage.identityCodeUrl),
+              );
+              return NavigationDecision.prevent;
+            }
             return NavigationDecision.navigate;
           },
+          onPageFinished: (url) async {
+            if (!mounted) return;
+            if (!PddWebViewSession.isLoginOrVerifyUrl(url)) {
+              await PddWebViewSession.syncCookiesAndFlush(
+                controller: _controller,
+              );
+            }
+          },
         ),
-      )
-      ..loadRequest(Uri.parse(PddCodeWebViewPage.identityCodeUrl));
+      );
+
+    _initAndLoad();
+  }
+
+  Future<void> _initAndLoad() async {
+    await PddWebViewSession.configureController(_controller);
+    await PddWebViewSession.syncCookiesAndFlush();
+    if (!mounted) return;
+    await _controller.loadRequest(Uri.parse(PddCodeWebViewPage.identityCodeUrl));
+  }
+
+  Future<void> _openLoginPage() async {
+    _loginGuard.markManualLoginStart();
+    await _controller.loadRequest(Uri.parse(PddCodeWebViewPage.loginUrl));
+  }
+
+  Future<void> _openIdentityCodePage() async {
+    await PddWebViewSession.syncCookiesAndFlush(controller: _controller);
+    await _controller.loadRequest(
+      Uri.parse(PddCodeWebViewPage.identityCodeUrl),
+    );
+  }
+
+  Future<void> _refreshSmart() async {
+    final currentUrl = await _controller.currentUrl() ?? '';
+    final hasToken =
+        await PddWebViewSession.syncCookiesAndFlush(controller: _controller);
+    if (hasToken && PddWebViewSession.isLoginOrVerifyUrl(currentUrl)) {
+      await _controller.loadRequest(
+        Uri.parse(PddCodeWebViewPage.identityCodeUrl),
+      );
+      return;
+    }
+    await _controller.reload();
   }
 
   @override
@@ -95,21 +155,18 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
             onPressed: _toggleBrightness,
           ),
           TextButton(
-            onPressed: () =>
-                _controller.loadRequest(Uri.parse(PddCodeWebViewPage.loginUrl)),
+            onPressed: _openLoginPage,
             child: const Text('手机登录'),
           ),
           IconButton(
             tooltip: '回到身份码页',
             icon: const Icon(Icons.qr_code_2_rounded),
-            onPressed: () => _controller.loadRequest(
-              Uri.parse(PddCodeWebViewPage.identityCodeUrl),
-            ),
+            onPressed: _openIdentityCodePage,
           ),
           IconButton(
             tooltip: '刷新',
             icon: const Icon(Icons.refresh_rounded),
-            onPressed: () => _controller.reload(),
+            onPressed: _refreshSmart,
           ),
           IconButton(
             tooltip: '直达拼多多 App 身份码',
