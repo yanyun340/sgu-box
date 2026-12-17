@@ -63,6 +63,11 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(cookies)
                     }
+                    "syncPddCookies" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val extra = call.argument<Map<String, String>>("extraCookies") ?: emptyMap()
+                        result.success(syncPddCookies(extra))
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -398,5 +403,116 @@ class MainActivity : FlutterActivity() {
             }
         }
         return null
+    }
+
+    /**
+     * 同步拼多多多域名登录态 Cookie（解决 m.pinduoduo.net 页面向 api.pinduoduo.com 发起
+     * 跨站 POST 请求时，Android WebView 因跨站与 SameSite=Lax 默认策略丢弃 PDDAccessToken
+     * 导致接口返回 40001 并自动回退登录页的死循环问题）。
+     */
+    private fun syncPddCookies(extraCookies: Map<String, String>): Map<String, Any> {
+        val cm = try {
+            CookieManager.getInstance()
+        } catch (_: Exception) {
+            return mapOf("hasToken" to false, "syncedCount" to 0)
+        }
+        cm.setAcceptCookie(true)
+
+        val authKeys = listOf(
+            "PDDAccessToken",
+            "pdd_user_id",
+            "pdd_user_uin",
+            "api_uid",
+            "ETag",
+        )
+        val sourceUrls = listOf(
+            "https://m.pinduoduo.net/",
+            "https://api.pinduoduo.com/",
+            "https://mdkd.pinduoduo.com/",
+            "https://mobile.yangkeduo.com/",
+        )
+
+        val collected = LinkedHashMap<String, String>()
+        val existingByUrl = HashMap<String, Map<String, String>>()
+
+        for (url in sourceUrls) {
+            val raw = try {
+                cm.getCookie(url).orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+            val parsed = parseCookieHeader(raw)
+            existingByUrl[url] = parsed
+            for (key in authKeys) {
+                if (collected.containsKey(key)) continue
+                val value = parsed[key]
+                if (!value.isNullOrBlank() && value != "null" && value != "undefined") {
+                    collected[key] = value
+                }
+            }
+        }
+
+        // 兜底合并来自 JS document.cookie / localStorage 的有效凭证
+        for (key in authKeys) {
+            if (collected.containsKey(key)) continue
+            val value = extraCookies[key]?.trim()
+            if (!value.isNullOrBlank() && value != "null" && value != "undefined") {
+                collected[key] = value
+            }
+        }
+
+        val hasToken = !collected["PDDAccessToken"].isNullOrBlank()
+        if (!hasToken) {
+            try {
+                cm.flush()
+            } catch (_: Exception) {}
+            return mapOf("hasToken" to false, "syncedCount" to 0)
+        }
+
+        val targets = listOf(
+            Pair("https://api.pinduoduo.com/", ".pinduoduo.com"),
+            Pair("https://mdkd.pinduoduo.com/", ".pinduoduo.com"),
+            Pair("https://m.pinduoduo.net/", ".pinduoduo.net"),
+            Pair("https://mobile.yangkeduo.com/", ".yangkeduo.com"),
+        )
+
+        var syncedCount = 0
+        for ((targetUrl, domain) in targets) {
+            val existing = existingByUrl[targetUrl].orEmpty()
+            val forceCrossSiteAttrs = targetUrl.contains("api.pinduoduo.com")
+            for ((key, value) in collected) {
+                if (!forceCrossSiteAttrs && existing[key] == value) continue
+                val cookieLine =
+                    "$key=$value; Path=/; Domain=$domain; Max-Age=2592000; Secure; SameSite=None"
+                try {
+                    cm.setCookie(targetUrl, cookieLine)
+                    syncedCount++
+                } catch (_: Exception) {}
+            }
+        }
+
+        try {
+            cm.flush()
+        } catch (_: Exception) {}
+
+        return mapOf(
+            "hasToken" to true,
+            "syncedCount" to syncedCount,
+        )
+    }
+
+    private fun parseCookieHeader(raw: String): Map<String, String> {
+        if (raw.isBlank()) return emptyMap()
+        val map = LinkedHashMap<String, String>()
+        for (segment in raw.split(';')) {
+            val idx = segment.indexOf('=')
+            if (idx <= 0) continue
+            val k = segment.substring(0, idx).trim()
+            val v = segment.substring(idx + 1).trim()
+            if (k.isNotEmpty() && v.isNotEmpty()) {
+                map[k] = v
+            }
+        }
+        return map
     }
 }

@@ -15,6 +15,7 @@ import '../../../core/widgets/app_bottom_sheet.dart';
 import '../../../core/widgets/ios_segmented_control.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../../../core/widgets/telegram_floating_nav_bar.dart';
+import '../data/pdd_webview_session.dart';
 import '../domain/code_entry.dart';
 import '../domain/dynamic_code_provider.dart';
 import 'identity_code_controller.dart';
@@ -46,6 +47,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
   double _cainiaoProgress = 0;
   bool _cainiaoNeedsLogin = false;
   WebViewController? _pddWebController;
+  final PddLoginGuardState _pddLoginGuard = PddLoginGuardState();
   double _pddProgress = 0;
   bool _brightnessBoosted = false;
 
@@ -92,26 +94,57 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
         )
         ..loadRequest(Uri.parse(_cainiaoUrl));
 
-      _pddWebController = WebViewController()
+      final pddController = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
-        ..setUserAgent(_mobileUa)
-        ..setNavigationDelegate(
-          NavigationDelegate(
-            onProgress: (p) {
-              if (mounted) setState(() => _pddProgress = p / 100);
-            },
-            onNavigationRequest: (req) {
-              final uri = Uri.tryParse(req.url);
-              if (uri == null) return NavigationDecision.navigate;
-              // 阻止拼多多网页里的「打开拼多多APP」或自动唤端脚本打断内置亮码
-              if (uri.scheme != 'http' && uri.scheme != 'https') {
-                return NavigationDecision.prevent;
-              }
-              return NavigationDecision.navigate;
-            },
-          ),
-        )
-        ..loadRequest(Uri.parse(PddCodeWebViewPage.identityCodeUrl));
+        ..setUserAgent(PddWebViewSession.mobileUserAgent);
+      pddController.setNavigationDelegate(
+        NavigationDelegate(
+          onProgress: (p) {
+            if (mounted) setState(() => _pddProgress = p / 100);
+          },
+          onNavigationRequest: (req) async {
+            final uri = Uri.tryParse(req.url);
+            if (uri == null) return NavigationDecision.navigate;
+            // 阻止拼多多网页里的「打开拼多多APP」或自动唤端脚本打断内置亮码
+            if (uri.scheme != 'http' && uri.scheme != 'https') {
+              return NavigationDecision.prevent;
+            }
+
+            final isTargetLogin = PddWebViewSession.isLoginOrVerifyUrl(req.url);
+            final bool hasToken;
+            if (!isTargetLogin || _pddLoginGuard.wasInLoginFlow) {
+              hasToken = await PddWebViewSession.syncCookiesAndFlush(
+                controller: pddController,
+              );
+            } else {
+              hasToken = await PddWebViewSession.syncCookiesAndFlush();
+            }
+
+            final action = _pddLoginGuard.evaluateNavigation(
+              targetUrl: req.url,
+              hasSyncedToken: hasToken,
+            );
+            if (action == PddNavigationAction.redirectToIdentityCode ||
+                action == PddNavigationAction.recoverToIdentityCode) {
+              await pddController.loadRequest(
+                Uri.parse(PddCodeWebViewPage.identityCodeUrl),
+              );
+              return NavigationDecision.prevent;
+            }
+            return NavigationDecision.navigate;
+          },
+          onPageFinished: (url) async {
+            if (!mounted) return;
+            if (!PddWebViewSession.isLoginOrVerifyUrl(url)) {
+              await PddWebViewSession.syncCookiesAndFlush(
+                controller: pddController,
+              );
+            }
+          },
+        ),
+      );
+      _pddWebController = pddController;
+      _initPddWebView(pddController);
     }
 
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -207,14 +240,31 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     _cainiaoWebController?.loadRequest(Uri.parse(_taobaoLoginUrl));
   }
 
-  void _openFullScreen(IdentityCodeEntry effectiveEntry) {
+  Future<void> _initPddWebView(WebViewController controller) async {
+    await PddWebViewSession.configureController(controller);
+    await PddWebViewSession.syncCookiesAndFlush();
+    if (!mounted) return;
+    await controller.loadRequest(Uri.parse(PddCodeWebViewPage.identityCodeUrl));
+  }
+
+  Future<void> _reloadPddCardToIdentityCode() async {
+    final controller = _pddWebController;
+    if (controller == null) return;
+    await PddWebViewSession.syncCookiesAndFlush(controller: controller);
+    if (!mounted) return;
+    await controller.loadRequest(Uri.parse(PddCodeWebViewPage.identityCodeUrl));
+  }
+
+  Future<void> _openFullScreen(IdentityCodeEntry effectiveEntry) async {
     if (effectiveEntry.platform == CodePlatform.cainiao) {
       context.push('/cainiao-code');
       return;
     }
     if (effectiveEntry.platform == CodePlatform.pinduoduo &&
         !effectiveEntry.hasValue) {
-      context.push('/pdd-code');
+      await context.push('/pdd-code');
+      if (!mounted) return;
+      await _reloadPddCardToIdentityCode();
       return;
     }
     if (!effectiveEntry.hasValue) {
@@ -284,9 +334,12 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
                     child: FilledButton.tonalIcon(
                       onPressed: saving
                           ? null
-                          : () {
+                          : () async {
                               Navigator.pop(ctx);
-                              context.push('/pdd-login');
+                              await context.push('/pdd-login');
+                              if (mounted) {
+                                await _reloadPddCardToIdentityCode();
+                              }
                             },
                       icon: const Icon(Icons.login_rounded, size: 18),
                       label: const Text('软件内手机号登录（自动获取凭证）'),
@@ -636,7 +689,21 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
                   _cainiaoWebController?.reload();
                 } else if (platform == CodePlatform.pinduoduo &&
                     !current.hasValue) {
-                  _pddWebController?.reload();
+                  final pddCtrl = _pddWebController;
+                  if (pddCtrl != null) {
+                    final currentUrl = await pddCtrl.currentUrl() ?? '';
+                    final hasToken = await PddWebViewSession.syncCookiesAndFlush(
+                      controller: pddCtrl,
+                    );
+                    if (hasToken &&
+                        PddWebViewSession.isLoginOrVerifyUrl(currentUrl)) {
+                      await pddCtrl.loadRequest(
+                        Uri.parse(PddCodeWebViewPage.identityCodeUrl),
+                      );
+                    } else {
+                      await pddCtrl.reload();
+                    }
+                  }
                 } else {
                   final res = await notifier.markRefreshed();
                   if (mounted && res.ok && res.message.isNotEmpty) {
@@ -1172,6 +1239,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
         children: [
           TextButton(
             onPressed: () {
+              _pddLoginGuard.markManualLoginStart();
               _pddWebController
                   ?.loadRequest(Uri.parse(PddCodeWebViewPage.loginUrl));
             },
@@ -1182,11 +1250,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
             child: const Text('手机登录', style: TextStyle(fontSize: 13.5)),
           ),
           TextButton(
-            onPressed: () {
-              _pddWebController?.loadRequest(
-                Uri.parse(PddCodeWebViewPage.identityCodeUrl),
-              );
-            },
+            onPressed: _reloadPddCardToIdentityCode,
             style: TextButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 8),
               minimumSize: const Size(44, 44),

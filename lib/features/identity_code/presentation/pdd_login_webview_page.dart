@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../../../core/theme/app_theme.dart';
+import '../data/pdd_webview_session.dart';
 import 'identity_code_controller.dart';
 
 /// 拼多多手机网页版内置登录页
@@ -21,10 +22,6 @@ class PddLoginWebViewPage extends ConsumerStatefulWidget {
 class _PddLoginWebViewPageState extends ConsumerState<PddLoginWebViewPage> {
   static const _loginUrl =
       'https://mobile.yangkeduo.com/login.html?from=https%3A%2F%2Fmobile.yangkeduo.com%2F';
-  static const _cookieDomain = 'https://mobile.yangkeduo.com/';
-  static const _mobileUa =
-      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
-      '(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
   static const _nativeChannel = MethodChannel('sgu_box/app_launcher');
 
   late final WebViewController _controller;
@@ -38,7 +35,7 @@ class _PddLoginWebViewPageState extends ConsumerState<PddLoginWebViewPage> {
     super.initState();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setUserAgent(_mobileUa)
+      ..setUserAgent(PddWebViewSession.mobileUserAgent)
       ..setNavigationDelegate(
         NavigationDelegate(
           onProgress: (p) {
@@ -55,13 +52,19 @@ class _PddLoginWebViewPageState extends ConsumerState<PddLoginWebViewPage> {
           },
           onPageFinished: (_) => _checkAndExtractToken(),
         ),
-      )
-      ..loadRequest(Uri.parse(_loginUrl));
+      );
+    _initAndLoad();
 
     _pollTimer = Timer.periodic(
       const Duration(seconds: 2),
       (_) => _checkAndExtractToken(),
     );
+  }
+
+  Future<void> _initAndLoad() async {
+    await PddWebViewSession.configureController(_controller);
+    if (!mounted) return;
+    await _controller.loadRequest(Uri.parse(_loginUrl));
   }
 
   @override
@@ -75,10 +78,7 @@ class _PddLoginWebViewPageState extends ConsumerState<PddLoginWebViewPage> {
 
     // 1. Android 优先用系统 CookieManager 读取（支持 HttpOnly Cookie）
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      for (final domain in const [
-        _cookieDomain,
-        'https://mdkd.pinduoduo.com/',
-      ]) {
+      for (final domain in PddWebViewSession.cookieDomains) {
         try {
           final c = await _nativeChannel.invokeMethod<String>(
             'getWebViewCookies',
@@ -137,6 +137,7 @@ class _PddLoginWebViewPageState extends ConsumerState<PddLoginWebViewPage> {
 
       _captured = true;
       _pollTimer?.cancel();
+      await PddWebViewSession.syncCookiesAndFlush(controller: _controller);
 
       final res = await ref
           .read(identityCodeProvider.notifier)
