@@ -139,29 +139,6 @@ class UpdateService {
     );
   }
 
-  /// 优先从 GitCode 国内镜像获取最新正式 Release（免梯子直连）
-  static Future<ReleaseInfo?> _fetchLatestFromGitCode() async {
-    if (!AppConfig.isGitCodeMirrorConfigured) return null;
-    final apiUrl =
-        'https://api.gitcode.com/api/v5/repos/${AppConfig.gitcodeRepo}/releases?per_page=5';
-    final response = await _dio.get<dynamic>(apiUrl);
-    final raw = response.data;
-    if (raw is! List || raw.isEmpty) return null;
-
-    for (final item in raw) {
-      if (item is! Map<String, dynamic>) continue;
-      if (item['prerelease'] == true) continue;
-      final parsed = _parseReleaseMap(
-        item,
-        fallbackHtmlUrl: 'https://gitcode.com/${AppConfig.gitcodeRepo}/releases',
-      );
-      if (parsed != null && parsed.apkUrl.isNotEmpty) {
-        return parsed;
-      }
-    }
-    return null;
-  }
-
   /// 从 GitHub 获取最新正式 Release（自动支持国内代理兜底）
   static Future<ReleaseInfo?> _fetchLatestFromGitHub() async {
     final endpoints = [
@@ -193,12 +170,11 @@ class UpdateService {
     return null;
   }
 
-  /// 检查最新版本（优先直连 GitCode 国内高速源，失败或无新版本时自动回退 GitHub）
+  /// 检查最新版本（通过 GitHub Releases + 国内加速代理检查）
   static Future<UpdateCheckResult> checkForUpdate({bool ignoreSkipped = false}) async {
     final currentVersion = await getCurrentVersion();
 
-    if (!AppConfig.isUpdateRepoConfigured &&
-        !AppConfig.isGitCodeMirrorConfigured) {
+    if (!AppConfig.isUpdateRepoConfigured) {
       return UpdateCheckResult(
         currentVersion: currentVersion,
         message: '尚未在 app_config.dart 配置更新仓库地址',
@@ -208,28 +184,10 @@ class UpdateService {
     ReleaseInfo? latest;
     Object? lastError;
 
-    // 1. 优先尝试 GitCode 国内直连源（实测 < 0.5s）
     try {
-      final gitcodeRelease = await _fetchLatestFromGitCode();
-      if (gitcodeRelease != null &&
-          compareVersions(gitcodeRelease.tagName, currentVersion) > 0) {
-        latest = gitcodeRelease;
-      }
+      latest = await _fetchLatestFromGitHub();
     } catch (e) {
       lastError = e;
-    }
-
-    // 2. 若 GitCode 未同步或暂不可达，自动兜底 GitHub + 代理
-    if (latest == null && AppConfig.isUpdateRepoConfigured) {
-      try {
-        final githubRelease = await _fetchLatestFromGitHub();
-        if (githubRelease != null) {
-          latest = githubRelease;
-          lastError = null;
-        }
-      } catch (e) {
-        lastError ??= e;
-      }
     }
 
     if (latest == null) {
