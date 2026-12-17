@@ -25,12 +25,9 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
   double _progress = 0;
   bool _isLoading = true;
   bool _importing = false;
-  bool _autoSwitchedToWebVpn = false;
   String? _errorTitle;
   String? _errorDetail;
 
-  static const _campusDirectUrl = 'http://jwc.sgu.edu.cn/jsxsd/';
-  static const _webVpnUrl = 'https://webvpn.sgu.edu.cn/users/sign_in';
   static const _sguScheduleUrl =
       'http://jwc.sgu.edu.cn/jsxsd/xskb/xskb_list.do';
   static const _loadTimeout = Duration(seconds: 8);
@@ -360,11 +357,10 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
             if (!(error.isForMainFrame ?? true)) return;
             _timeoutTimer?.cancel();
             if (!mounted) return;
-            if (_tryAutoFallbackToWebVpn()) return;
             setState(() {
               _isLoading = false;
               _progress = 1.0;
-              _errorTitle = '无法连接教务系统\n请连接校园网或使用 WebVPN';
+              _errorTitle = '无法连接教务系统\n请确认已连接校园网';
               _errorDetail = error.description.isNotEmpty
                   ? '错误详情：${error.description}\n错误码：${error.errorCode}'
                   : '网络连接超时或被拒绝（错误码：${error.errorCode}）';
@@ -400,7 +396,7 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
               _isLoading = false;
               _progress = 1.0;
               _errorTitle = '教务系统暂不可访问（HTTP $status）';
-              _errorDetail = '请确认已连接校园网或学校 VPN，或检查教务系统网址是否正确';
+              _errorDetail = '请确认已连接校园网，或检查教务系统网址是否正确';
             });
           },
         ),
@@ -419,34 +415,14 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
     _timeoutTimer?.cancel();
     _timeoutTimer = Timer(_loadTimeout, () {
       if (!mounted || !_isLoading) return;
-      if (_tryAutoFallbackToWebVpn()) return;
       setState(() {
         _isLoading = false;
         _progress = 1.0;
-        _errorTitle = '无法连接教务系统\n请连接校园网或使用 WebVPN';
-        _errorDetail = '连接已超过 ${_loadTimeout.inSeconds} 秒未响应\n校外网络请点击下方「校外 WebVPN 进入」';
+        _errorTitle = '连接教务系统超时\n请确认已连接校园网';
+        _errorDetail =
+            '连接已超过 ${_loadTimeout.inSeconds} 秒未响应，请切换至校园网后重试，或使用 ICS / Excel 导入课表';
       });
     });
-  }
-
-  /// 校内直连不可达时自动切到公网可直通的韶关学院 WebVPN（免装 VPN 客户端）
-  bool _tryAutoFallbackToWebVpn() {
-    final current = _urlController.text.trim();
-    if (_autoSwitchedToWebVpn || !current.contains('jwc.sgu.edu.cn')) {
-      return false;
-    }
-    _autoSwitchedToWebVpn = true;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(
-          content: Text('校内直连不可达，已自动切换至韶关学院 WebVPN（校内外通用）'),
-          behavior: SnackBarBehavior.floating,
-          duration: Duration(seconds: 3),
-        ),
-      );
-    _navigateTo(_webVpnUrl, persist: false);
-    return true;
   }
 
   void _navigateTo(String rawUrl, {bool persist = true}) {
@@ -558,7 +534,6 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
     final p = context.palette;
     final currentUrl = _urlController.text.trim();
     final isHttps = currentUrl.startsWith('https://');
-    final isWebVpn = currentUrl.contains('webvpn.sgu.edu.cn');
 
     return Scaffold(
       appBar: AppBar(
@@ -578,7 +553,7 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
             child: Row(
               children: [
                 Expanded(
@@ -607,51 +582,6 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
                     ),
                   ),
                   child: const Text('前往'),
-                ),
-              ],
-            ),
-          ),
-          // 校内直连 / 校外 WebVPN 一键切换栏（公网/5G/代理下走 WebVPN 免装 VPN 软件）
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: ChoiceChip(
-                    selected: !isWebVpn,
-                    showCheckmark: false,
-                    label: const SizedBox(
-                      width: double.infinity,
-                      child: Text(
-                        '校内直连（HTTP）',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 12),
-                      ),
-                    ),
-                    onSelected: (_) {
-                      _autoSwitchedToWebVpn = true;
-                      _navigateTo(_campusDirectUrl, persist: false);
-                    },
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: ChoiceChip(
-                    selected: isWebVpn,
-                    showCheckmark: false,
-                    label: const SizedBox(
-                      width: double.infinity,
-                      child: Text(
-                        '校外 WebVPN（通用）',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 12),
-                      ),
-                    ),
-                    onSelected: (_) {
-                      _autoSwitchedToWebVpn = true;
-                      _navigateTo(_webVpnUrl, persist: false);
-                    },
-                  ),
                 ),
               ],
             ),
@@ -694,7 +624,7 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          '校外网络需先连接校园 VPN 才能访问教务系统',
+                          '请确认已连接校园网以访问教务系统',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 12.5,
@@ -753,15 +683,6 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
                           runSpacing: 10,
                           alignment: WrapAlignment.center,
                           children: [
-                            if (!isWebVpn)
-                              FilledButton.icon(
-                                onPressed: () {
-                                  _autoSwitchedToWebVpn = true;
-                                  _navigateTo(_webVpnUrl, persist: false);
-                                },
-                                icon: const Icon(Icons.vpn_lock_rounded, size: 18),
-                                label: const Text('校外 WebVPN 进入'),
-                              ),
                             FilledButton.tonalIcon(
                               onPressed: _loadUrl,
                               icon: const Icon(Icons.refresh_rounded, size: 18),

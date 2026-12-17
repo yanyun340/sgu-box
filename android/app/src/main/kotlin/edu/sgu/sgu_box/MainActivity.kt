@@ -1,14 +1,17 @@
 package edu.sgu.sgu_box
 
 import android.Manifest
+import android.app.Activity
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.webkit.CookieManager
+import java.io.ByteArrayOutputStream
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -20,9 +23,12 @@ class MainActivity : FlutterActivity() {
         private const val LAUNCHER_CHANNEL = "sgu_box/app_launcher"
         private const val PICKUP_CHANNEL = "sgu_box/pickup_collector"
         private const val CLASS_AUTOMATION_CHANNEL = "sgu_box/class_automation"
+        private const val FILE_PICKER_CHANNEL = "sgu_box/file_picker"
         private const val WECHAT_PKG = "com.tencent.mm"
         private const val REQ_SMS_PERMISSION = 4021
         private const val REQ_NOTIFICATION_PERMISSION = 4022
+        private const val REQ_PICK_FILE = 4023
+        private const val MAX_PICKED_FILE_BYTES = 15 * 1024 * 1024
 
         private val SMS_EXPRESS_FILTER = Regex(
             "取件码|提货码|取货码|取件编号|开箱码|取件密码|开箱密码|货架|驿站|菜鸟|丰巢|兔喜|多多买菜|快递|包裹|自提|待取件"
@@ -34,6 +40,7 @@ class MainActivity : FlutterActivity() {
 
     private var pendingSmsPermissionResult: MethodChannel.Result? = null
     private var pendingNotifyPermissionResult: MethodChannel.Result? = null
+    private var pendingFilePickResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -103,6 +110,14 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, FILE_PICKER_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "pickFile" -> openDocumentPicker(result)
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     private fun isNotificationListenerEnabled(): Boolean {
@@ -151,7 +166,100 @@ class MainActivity : FlutterActivity() {
         pendingSmsPermissionResult = null
         pendingNotifyPermissionResult?.success(false)
         pendingNotifyPermissionResult = null
+        pendingFilePickResult?.success(null)
+        pendingFilePickResult = null
         super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun openDocumentPicker(result: MethodChannel.Result) {
+        pendingFilePickResult?.success(null)
+        pendingFilePickResult = result
+        try {
+            // 使用 */* 以兼容微信/QQ/各厂商文件管理器对 .ics/.xls/.xlsx 缺失 MIME 的场景，
+            // 具体扩展名与文件魔数由 Dart 层精准校验。
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            startActivityForResult(intent, REQ_PICK_FILE)
+        } catch (e: Exception) {
+            pendingFilePickResult = null
+            result.error("PICKER_UNAVAILABLE", e.message ?: "无法打开系统文件选择器", null)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_PICK_FILE) return
+
+        val callback = pendingFilePickResult ?: return
+        pendingFilePickResult = null
+
+        val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+        if (uri == null) {
+            callback.success(null)
+            return
+        }
+
+        Thread {
+            try {
+                val displayName = resolveDocumentName(uri)
+                val bytes = readUriBytesWithLimit(uri, MAX_PICKED_FILE_BYTES)
+                runOnUiThread {
+                    if (bytes == null) {
+                        callback.error("FILE_TOO_LARGE", "所选文件超过 15 MB，请选择课表文件后重试", null)
+                    } else {
+                        callback.success(
+                            mapOf(
+                                "name" to displayName,
+                                "bytes" to bytes,
+                            )
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    callback.error("READ_FAILED", e.message ?: "读取文件失败", null)
+                }
+            }
+        }.start()
+    }
+
+    private fun resolveDocumentName(uri: Uri): String {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            val name = cursor.getString(idx)
+                            if (!name.isNullOrBlank()) return name
+                        }
+                    }
+                }
+        } catch (_: Exception) {
+            // 忽略并降级使用 URI 末尾段名
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "timetable_file"
+    }
+
+    private fun readUriBytesWithLimit(uri: Uri, maxBytes: Int): ByteArray? {
+        contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buffer)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) return null
+                out.write(buffer, 0, n)
+            }
+            return out.toByteArray()
+        }
+        throw IllegalStateException("无法打开所选文件流")
     }
 
     private fun hasDndAccess(): Boolean {
