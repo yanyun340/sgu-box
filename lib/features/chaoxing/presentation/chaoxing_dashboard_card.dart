@@ -30,6 +30,7 @@ class ChaoxingDashboardCard extends ConsumerStatefulWidget {
 
 class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
   bool _silentSyncAttempted = false;
+  bool _showManualRollbackList = false;
 
   void _maybeSilentSync(bool hasSession) {
     if (_silentSyncAttempted || !hasSession) return;
@@ -92,6 +93,48 @@ class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
         handleOpen();
       }
     }
+
+    Future<void> handleManualMarkDone(ChaoxingTask task) async {
+      HapticFeedback.mediumImpact();
+      final matched = findMatchingHomework(task);
+      final notifier = ref.read(chaoxingDashboardProvider.notifier);
+      await notifier.setTaskManualCompleted(task.id, true);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('已手动标记「${task.title}」为已完成（刷新不会被覆盖）'),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 4),
+            action: SnackBarAction(
+              label: '撤销',
+              onPressed: () {
+                notifier.revertManualStatusOverride(
+                  task.id,
+                  cloudCompleted: matched?.isDone ?? false,
+                );
+              },
+            ),
+          ),
+        );
+    }
+
+    Future<void> handleRevertTask(ChaoxingTask task) async {
+      HapticFeedback.selectionClick();
+      final matched = findMatchingHomework(task);
+      await ref
+          .read(chaoxingDashboardProvider.notifier)
+          .revertManualStatusOverride(
+            task.id,
+            cloudCompleted: matched?.isDone ?? false,
+          );
+    }
+
+    // 筛选出可回退的条目：用户手动标记完成的（含手动添加与手动覆盖的学习通作业）
+    final revertibleTasks = dashboard.completedTasks.where((t) {
+      return !t.id.startsWith('cx_hw_') || dashboard.hasManualOverride(t.id);
+    }).toList();
 
     // 未登录且无任何真实 DDL/通知时，整卡替换为清晰的连接引导态（杜绝假示例混入）
     if (!hasSession) {
@@ -298,13 +341,9 @@ class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
                   if (i > 0) const SizedBox(height: 8),
                   _TaskRow(
                     task: pending[i],
+                    isManualOverride: dashboard.hasManualOverride(pending[i].id),
                     onTap: () => handleTaskTap(pending[i]),
-                    onToggle: () {
-                      HapticFeedback.selectionClick();
-                      ref
-                          .read(chaoxingDashboardProvider.notifier)
-                          .toggleTaskCompleted(pending[i].id);
-                    },
+                    onLongPress: () => handleManualMarkDone(pending[i]),
                   ),
                 ],
               ],
@@ -315,18 +354,14 @@ class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
               children: [
                 _ScrollableTaskList(
                   tasks: pending,
+                  isManualOverride: dashboard.hasManualOverride,
                   onTapTask: handleTaskTap,
-                  onToggleTask: (taskId) {
-                    HapticFeedback.selectionClick();
-                    ref
-                        .read(chaoxingDashboardProvider.notifier)
-                        .toggleTaskCompleted(taskId);
-                  },
+                  onLongPressTask: handleManualMarkDone,
                 ),
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
-                    '共 ${pending.length} 项待办，上下滑动查看全部',
+                    '共 ${pending.length} 项待办，点击直达详情 · 长按可手动标完',
                     style: TextStyle(
                       fontSize: 11.5,
                       color: p.textTertiary,
@@ -335,6 +370,126 @@ class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
                 ),
               ],
             ),
+
+          if (revertibleTasks.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            InkWell(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(
+                  () => _showManualRollbackList = !_showManualRollbackList,
+                );
+              },
+              borderRadius: BorderRadius.circular(10),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.history_rounded,
+                      size: 14,
+                      color: p.textTertiary,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        '已手动标记完成 ${revertibleTasks.length} 项（不受刷新覆盖）',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: p.textSecondary,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      _showManualRollbackList ? '收起' : '查看/回退',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: p.primary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (_showManualRollbackList) ...[
+              const SizedBox(height: 6),
+              for (var i = 0; i < revertibleTasks.length; i++) ...[
+                if (i > 0) const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: p.surfaceMuted.withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                if (dashboard.hasManualOverride(
+                                  revertibleTasks[i].id,
+                                )) ...[
+                                  _ManualOverrideBadge(),
+                                  const SizedBox(width: 6),
+                                ],
+                                Expanded(
+                                  child: Text(
+                                    revertibleTasks[i].title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: p.textSecondary,
+                                      decoration: TextDecoration.lineThrough,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Text(
+                              revertibleTasks[i].courseName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: p.textTertiary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: () => handleRevertTask(revertibleTasks[i]),
+                        child: const Text(
+                          '回退',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ],
 
           // 最新真实课程通知预览条
           if (latestNotice != null) ...[
@@ -393,13 +548,15 @@ class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
 class _ScrollableTaskList extends StatefulWidget {
   const _ScrollableTaskList({
     required this.tasks,
+    required this.isManualOverride,
     required this.onTapTask,
-    required this.onToggleTask,
+    required this.onLongPressTask,
   });
 
   final List<ChaoxingTask> tasks;
+  final bool Function(String taskId) isManualOverride;
   final ValueChanged<ChaoxingTask> onTapTask;
-  final ValueChanged<String> onToggleTask;
+  final ValueChanged<ChaoxingTask> onLongPressTask;
 
   @override
   State<_ScrollableTaskList> createState() => _ScrollableTaskListState();
@@ -440,10 +597,38 @@ class _ScrollableTaskListState extends State<_ScrollableTaskList> {
             final task = widget.tasks[index];
             return _TaskRow(
               task: task,
+              isManualOverride: widget.isManualOverride(task.id),
               onTap: () => widget.onTapTask(task),
-              onToggle: () => widget.onToggleTask(task.id),
+              onLongPress: () => widget.onLongPressTask(task),
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+class _ManualOverrideBadge extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    final isDark = context.isDark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF3C2B16) : const Color(0xFFFEF3C7),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(
+          color: (isDark ? const Color(0xFFFCD34D) : const Color(0xFFD97706))
+              .withValues(alpha: 0.35),
+          width: 0.7,
+        ),
+      ),
+      child: Text(
+        '手动标记',
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          color: isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309),
         ),
       ),
     );
@@ -453,13 +638,15 @@ class _ScrollableTaskListState extends State<_ScrollableTaskList> {
 class _TaskRow extends StatelessWidget {
   const _TaskRow({
     required this.task,
+    required this.isManualOverride,
     required this.onTap,
-    required this.onToggle,
+    this.onLongPress,
   });
 
   final ChaoxingTask task;
+  final bool isManualOverride;
   final VoidCallback onTap;
-  final VoidCallback onToggle;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -486,117 +673,107 @@ class _TaskRow extends StatelessWidget {
         ),
     };
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-      decoration: BoxDecoration(
-        color: p.surfaceMuted,
+    return Material(
+      color: p.surfaceMuted,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: [
-          GestureDetector(
-            onTap: onToggle,
-            behavior: HitTestBehavior.opaque,
-            child: SizedBox(
-              width: 36,
-              height: 44,
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Icon(
-                  task.isCompleted
-                      ? Icons.check_circle_rounded
-                      : Icons.radio_button_unchecked_rounded,
-                  size: 21,
-                  color: task.isCompleted ? AppColors.accent : p.textTertiary,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              Container(
+                width: 3.5,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: badgeFg.withValues(alpha: 0.85),
+                  borderRadius: BorderRadius.circular(999),
                 ),
               ),
-            ),
-          ),
-          Expanded(
-            child: GestureDetector(
-              onTap: onTap,
-              behavior: HitTestBehavior.opaque,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                       children: [
-                        Row(
-                          children: [
-                            if (task.isExam) ...[
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 5,
-                                  vertical: 1,
-                                ),
-                                margin: const EdgeInsets.only(right: 5),
-                                decoration: BoxDecoration(
-                                  color: isDark
-                                      ? const Color(0xFF2B204A)
-                                      : AppColors.purpleSoft,
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  '考试',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    color: isDark
-                                        ? const Color(0xFFC4B5FD)
-                                        : AppColors.purple,
-                                  ),
-                                ),
-                              ),
-                            ],
-                            Expanded(
-                              child: Text(
-                                task.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: p.textPrimary,
-                                ),
+                        if (task.isExam) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            margin: const EdgeInsets.only(right: 5),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? const Color(0xFF2B204A)
+                                  : AppColors.purpleSoft,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              '考试',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: isDark
+                                    ? const Color(0xFFC4B5FD)
+                                    : AppColors.purple,
                               ),
                             ),
-                          ],
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '${task.courseName} · 截止 ${DateFormat('M/d HH:mm').format(task.deadline)}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: p.textSecondary,
+                          ),
+                        ],
+                        if (isManualOverride) ...[
+                          _ManualOverrideBadge(),
+                          const SizedBox(width: 5),
+                        ],
+                        Expanded(
+                          child: Text(
+                            task.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: p.textPrimary,
+                            ),
                           ),
                         ),
                       ],
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: badgeBg,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      task.remainingLabel(),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${task.courseName} · 截止 ${DateFormat('M/d HH:mm').format(task.deadline)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: badgeFg,
+                        color: p.textSecondary,
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: badgeBg,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  task.remainingLabel(),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: badgeFg,
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

@@ -449,6 +449,47 @@ void main() {
       expect(state.pendingTasks.map((t) => t.id), containsAll(['manual_1', 'cx_hw_501']));
       expect(state.completedTasks.map((t) => t.id), contains('cx_hw_502'));
       expect(state.tasks.any((t) => t.id == 'cx_hw_503'), isFalse);
+
+      // 1. 用户本地手动标完后，再次拉取（云端仍未交）绝不覆盖个人完成状态
+      await notifier.toggleTaskCompleted('manual_1');
+      await notifier.setTaskManualCompleted('cx_hw_501', true);
+      // 2. 用户把云端已交的作业手动改回未完成，再次拉取也不应被云端已交覆盖
+      await notifier.setTaskManualCompleted('cx_hw_502', false);
+
+      await notifier.syncFromNativeHomework(
+        const [
+          ChaoxingHomeworkItem(
+            key: '501',
+            name: '原生同步待交作业',
+            courseName: '机器学习',
+            leftText: '剩余 8 小时',
+            leftMinutes: 480,
+            isDone: false,
+          ),
+          ChaoxingHomeworkItem(
+            key: '502',
+            name: '已完成作业',
+            courseName: '机器学习',
+            isDone: true,
+          ),
+        ],
+        now: fixedNow,
+      );
+
+      final afterResync = container.read(chaoxingDashboardProvider);
+      expect(afterResync.completedTasks.map((t) => t.id), containsAll(['manual_1', 'cx_hw_501']));
+      expect(afterResync.pendingTasks.map((t) => t.id), contains('cx_hw_502'));
+      expect(afterResync.hasManualOverride('cx_hw_501'), isTrue);
+      expect(afterResync.hasManualOverride('cx_hw_502'), isTrue);
+
+      // 3. 用户回退手动覆盖后，立即恢复跟随学习通云端状态
+      await notifier.revertManualStatusOverride('cx_hw_501', cloudCompleted: false);
+      await notifier.revertManualStatusOverride('cx_hw_502', cloudCompleted: true);
+      final afterRevert = container.read(chaoxingDashboardProvider);
+      expect(afterRevert.hasManualOverride('cx_hw_501'), isFalse);
+      expect(afterRevert.hasManualOverride('cx_hw_502'), isFalse);
+      expect(afterRevert.pendingTasks.map((t) => t.id), contains('cx_hw_501'));
+      expect(afterRevert.completedTasks.map((t) => t.id), contains('cx_hw_502'));
     });
   });
 

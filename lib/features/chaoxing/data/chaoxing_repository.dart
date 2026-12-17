@@ -24,6 +24,7 @@ class ChaoxingDashboardState {
   const ChaoxingDashboardState({
     required this.tasks,
     required this.notices,
+    this.manualStatusOverrides = const {},
     this.lastSyncedAt,
     this.isLoaded = false,
     this.isConnected = false,
@@ -31,11 +32,17 @@ class ChaoxingDashboardState {
 
   final List<ChaoxingTask> tasks;
   final List<ChaoxingNotice> notices;
+
+  /// 用户手动标记的作业状态覆盖（taskId -> isCompleted），重新同步学习通状态时绝不覆盖
+  final Map<String, bool> manualStatusOverrides;
   final DateTime? lastSyncedAt;
   final bool isLoaded;
 
   /// 是否已登录/连接学习通或已存在真实用户数据（与未登录引导态完全隔离）
   final bool isConnected;
+
+  bool hasManualOverride(String taskId) =>
+      manualStatusOverrides.containsKey(taskId);
 
   /// 未完成的任务，按截止时间升序排列
   List<ChaoxingTask> get pendingTasks {
@@ -75,6 +82,7 @@ class ChaoxingDashboardState {
   ChaoxingDashboardState copyWith({
     List<ChaoxingTask>? tasks,
     List<ChaoxingNotice>? notices,
+    Map<String, bool>? manualStatusOverrides,
     DateTime? lastSyncedAt,
     bool? isLoaded,
     bool? isConnected,
@@ -82,6 +90,8 @@ class ChaoxingDashboardState {
     return ChaoxingDashboardState(
       tasks: tasks ?? this.tasks,
       notices: notices ?? this.notices,
+      manualStatusOverrides:
+          manualStatusOverrides ?? this.manualStatusOverrides,
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
       isLoaded: isLoaded ?? this.isLoaded,
       isConnected: isConnected ?? this.isConnected,
@@ -93,6 +103,7 @@ class ChaoxingDashboardState {
 class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
   static const _tasksKey = 'sgu_box_chaoxing_tasks_v1';
   static const _noticesKey = 'sgu_box_chaoxing_notices_v1';
+  static const _overridesKey = 'sgu_box_chaoxing_manual_overrides_v1';
   static const _syncedAtKey = 'sgu_box_chaoxing_synced_at_v1';
   static const _connectedKey = 'sgu_box_chaoxing_connected_v1';
 
@@ -102,6 +113,7 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     return const ChaoxingDashboardState(
       tasks: [],
       notices: [],
+      manualStatusOverrides: {},
       isLoaded: false,
       isConnected: false,
     );
@@ -111,11 +123,13 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     final prefs = await SharedPreferences.getInstance();
     final rawTasks = prefs.getString(_tasksKey);
     final rawNotices = prefs.getString(_noticesKey);
+    final rawOverrides = prefs.getString(_overridesKey);
     final rawSynced = prefs.getString(_syncedAtKey);
     final savedConnected = prefs.getBool(_connectedKey) ?? false;
 
     List<ChaoxingTask> tasks = const [];
     List<ChaoxingNotice> notices = const [];
+    final overrides = <String, bool>{};
     DateTime? syncedAt;
 
     if (rawTasks != null) {
@@ -135,6 +149,19 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
       } catch (_) {}
     }
 
+    if (rawOverrides != null && rawOverrides.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawOverrides);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            if (k is String && v is bool) {
+              overrides[k] = v;
+            }
+          });
+        }
+      } catch (_) {}
+    }
+
     if (rawSynced != null) {
       syncedAt = DateTime.tryParse(rawSynced);
     }
@@ -145,6 +172,7 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     state = state.copyWith(
       tasks: tasks,
       notices: notices,
+      manualStatusOverrides: Map.unmodifiable(overrides),
       lastSyncedAt: syncedAt,
       isLoaded: true,
       isConnected: isConnected,
@@ -157,6 +185,10 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     await prefs.setString(
       _noticesKey,
       ChaoxingNotice.encodeList(state.notices),
+    );
+    await prefs.setString(
+      _overridesKey,
+      jsonEncode(state.manualStatusOverrides),
     );
     await prefs.setBool(_connectedKey, state.isConnected);
     if (state.lastSyncedAt != null) {
@@ -199,19 +231,65 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     await _persist();
   }
 
-  /// 勾选或取消完成某条 DDL
-  Future<void> toggleTaskCompleted(String taskId) async {
+  /// 手动标记某条 DDL 的完成状态（写入手动覆盖记录，后续同步绝不覆盖）
+  Future<void> setTaskManualCompleted(String taskId, bool completed) async {
     final nextTasks = state.tasks
-        .map((t) => t.id == taskId ? t.copyWith(isCompleted: !t.isCompleted) : t)
+        .map((t) => t.id == taskId ? t.copyWith(isCompleted: completed) : t)
         .toList();
-    state = state.copyWith(tasks: nextTasks);
+    final nextOverrides = Map<String, bool>.from(state.manualStatusOverrides);
+    if (taskId.startsWith('cx_hw_')) {
+      nextOverrides[taskId] = completed;
+    }
+    state = state.copyWith(
+      tasks: nextTasks,
+      manualStatusOverrides: Map.unmodifiable(nextOverrides),
+    );
     await _persist();
+  }
+
+  /// 撤销/回退某条作业的手动状态覆盖，使其恢复跟随学习通云端状态（手动添加项则直接恢复待办）
+  Future<void> revertManualStatusOverride(
+    String taskId, {
+    bool? cloudCompleted,
+  }) async {
+    final nextOverrides = Map<String, bool>.from(state.manualStatusOverrides)
+      ..remove(taskId);
+    final restoredCompleted = cloudCompleted ?? false;
+    final nextTasks = state.tasks
+        .map(
+          (t) =>
+              t.id == taskId ? t.copyWith(isCompleted: restoredCompleted) : t,
+        )
+        .toList();
+    state = state.copyWith(
+      tasks: nextTasks,
+      manualStatusOverrides: Map.unmodifiable(nextOverrides),
+    );
+    await _persist();
+  }
+
+  /// 勾选或取消完成某条 DDL（同时持久化保护手动状态不被学习通刷新覆盖）
+  Future<void> toggleTaskCompleted(String taskId) async {
+    ChaoxingTask? target;
+    for (final t in state.tasks) {
+      if (t.id == taskId) {
+        target = t;
+        break;
+      }
+    }
+    if (target == null) return;
+    await setTaskManualCompleted(taskId, !target.isCompleted);
   }
 
   /// 删除单条 DDL
   Future<void> removeTask(String taskId) async {
     final nextTasks = state.tasks.where((t) => t.id != taskId).toList();
-    state = state.copyWith(tasks: nextTasks);
+    final nextOverrides = Map<String, bool>.from(state.manualStatusOverrides)
+      ..remove(taskId);
+    state = state.copyWith(
+      tasks: nextTasks,
+      manualStatusOverrides: Map.unmodifiable(nextOverrides),
+    );
     await _persist();
   }
 
@@ -331,8 +409,10 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
   }
 
   /// 将原生只读作业列表同步合并到首页 DDL 看板：
-  /// - 保留用户手动添加的自定义 DDL；
-  /// - 以稳定 ID `cx_hw_<key>` 更新或新增原生同步的未交/已交作业状态与截止倒计时。
+  /// - 完整保留用户手动添加的自定义 DDL 及其完成状态；
+  /// - 对已有原生同步条目以稳定 ID `cx_hw_<key>` 更新截止倒计时与云端状态；
+  /// - 严格尊重 `manualStatusOverrides`，绝不覆盖用户手动标记的状态（完成或未完成），
+  ///   直到用户主动回退/撤销该手动标记。
   Future<void> syncFromNativeHomework(
     List<ChaoxingHomeworkItem> items, {
     DateTime? now,
@@ -345,6 +425,8 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     final manualKeys =
         manualTasks.map((t) => '${t.courseName}::${t.title}').toSet();
 
+    final overrides = state.manualStatusOverrides;
+
     final syncedTasks = <ChaoxingTask>[];
     for (final item in items) {
       if (item.key.isEmpty) continue;
@@ -355,13 +437,17 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
       final pairKey = '$course::$title';
       if (manualKeys.contains(pairKey)) continue;
 
+      final taskId = 'cx_hw_${item.key}';
+      final resolvedCompleted =
+          overrides.containsKey(taskId) ? overrides[taskId]! : item.isDone;
+
       syncedTasks.add(
         ChaoxingTask(
-          id: 'cx_hw_${item.key}',
+          id: taskId,
           title: title,
           courseName: course,
           deadline: item.estimatedDeadline(now: refNow),
-          isCompleted: item.isDone,
+          isCompleted: resolvedCompleted,
           isExam: item.kind == ChaoxingHomeworkKind.exam,
           isDemo: false,
         ),

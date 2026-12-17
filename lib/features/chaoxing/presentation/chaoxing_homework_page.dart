@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../data/chaoxing_homework_repository.dart';
+import '../data/chaoxing_repository.dart';
 import '../domain/chaoxing_homework_models.dart';
 
 enum _HomeworkTab {
@@ -45,6 +46,85 @@ class _ChaoxingHomeworkPageState extends ConsumerState<ChaoxingHomeworkPage> {
     await ref.read(chaoxingHomeworkProvider.notifier).refresh(force: true);
   }
 
+  List<ChaoxingHomeworkItem> _applyManualOverrides(
+    List<ChaoxingHomeworkItem> items,
+    Map<String, bool> overrides,
+  ) {
+    if (overrides.isEmpty) return items;
+    return items.map((item) {
+      final override = overrides['cx_hw_${item.key}'];
+      if (override == null) return item;
+      return item.copyWith(
+        isDone: override,
+        statusText: override ? '手动标完' : '手动待办',
+      );
+    }).toList(growable: false);
+  }
+
+  Future<void> _showManualOverrideActions(
+    ChaoxingHomeworkItem rawItem,
+    bool hasOverride,
+    bool currentDone,
+  ) async {
+    HapticFeedback.mediumImpact();
+    final taskId = 'cx_hw_${rawItem.key}';
+    final notifier = ref.read(chaoxingDashboardProvider.notifier);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                rawItem.name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 12),
+              ListTile(
+                leading: Icon(
+                  currentDone
+                      ? Icons.radio_button_unchecked_rounded
+                      : Icons.check_circle_outline_rounded,
+                ),
+                title: Text(currentDone ? '手动标记为未完成' : '手动标记为已完成'),
+                subtitle: const Text('不受学习通刷新覆盖，将显示「手动标记」角标'),
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  await notifier.setTaskManualCompleted(taskId, !currentDone);
+                },
+              ),
+              if (hasOverride)
+                ListTile(
+                  leading: const Icon(Icons.restore_rounded),
+                  title: const Text('回退并恢复跟随学习通状态'),
+                  subtitle: Text(
+                    '恢复为学习通当前状态（${rawItem.isDone ? '已提交' : '未提交'}）',
+                  ),
+                  onTap: () async {
+                    Navigator.of(ctx).pop();
+                    await notifier.revertManualStatusOverride(
+                      taskId,
+                      cloudCompleted: rawItem.isDone,
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   List<ChaoxingHomeworkItem> _filteredItems(List<ChaoxingHomeworkItem> items) {
     final list = switch (_tab) {
       _HomeworkTab.todo => items.where((it) => it.isTodo).toList(),
@@ -62,9 +142,17 @@ class _ChaoxingHomeworkPageState extends ConsumerState<ChaoxingHomeworkPage> {
   Widget build(BuildContext context) {
     final p = context.palette;
     final state = ref.watch(chaoxingHomeworkProvider);
+    final dashboard = ref.watch(chaoxingDashboardProvider);
     final snap = state.snapshot;
-    final summary = snap.summary;
-    final items = _filteredItems(snap.items);
+    final rawByKey = <String, ChaoxingHomeworkItem>{
+      for (final it in snap.items) it.key: it,
+    };
+    final effectiveItems = _applyManualOverrides(
+      snap.items,
+      dashboard.manualStatusOverrides,
+    );
+    final summary = ChaoxingHomeworkSummary.fromItems(effectiveItems);
+    final items = _filteredItems(effectiveItems);
 
     return Scaffold(
       appBar: AppBar(
@@ -155,9 +243,22 @@ class _ChaoxingHomeworkPageState extends ConsumerState<ChaoxingHomeworkPage> {
                 if (i > 0) const SizedBox(height: 10),
                 _HomeworkItemCard(
                   item: items[i],
+                  isManualOverride:
+                      dashboard.hasManualOverride('cx_hw_${items[i].key}'),
                   onTap: () {
                     HapticFeedback.selectionClick();
-                    context.push('/chaoxing/homework/detail', extra: items[i]);
+                    context.push(
+                      '/chaoxing/homework/detail',
+                      extra: rawByKey[items[i].key] ?? items[i],
+                    );
+                  },
+                  onLongPress: () {
+                    final rawItem = rawByKey[items[i].key] ?? items[i];
+                    _showManualOverrideActions(
+                      rawItem,
+                      dashboard.hasManualOverride('cx_hw_${items[i].key}'),
+                      items[i].isDone,
+                    );
                   },
                 ),
               ],
@@ -480,11 +581,15 @@ class _ErrorBanner extends StatelessWidget {
 class _HomeworkItemCard extends StatelessWidget {
   const _HomeworkItemCard({
     required this.item,
+    required this.isManualOverride,
     required this.onTap,
+    this.onLongPress,
   });
 
   final ChaoxingHomeworkItem item;
+  final bool isManualOverride;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -522,105 +627,141 @@ class _HomeworkItemCard extends StatelessWidget {
       );
     }();
 
-    return TactileCard(
-      onTap: onTap,
-      padding: const EdgeInsets.all(14),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              color: item.kind == ChaoxingHomeworkKind.exam
-                  ? (isDark
-                      ? const Color(0xFF3C2B16)
-                      : const Color(0xFFFEF3C7))
-                  : p.primarySoft,
-              borderRadius: BorderRadius.circular(10),
+    return GestureDetector(
+      onLongPress: onLongPress,
+      child: TactileCard(
+        onTap: onTap,
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: item.kind == ChaoxingHomeworkKind.exam
+                    ? (isDark
+                        ? const Color(0xFF3C2B16)
+                        : const Color(0xFFFEF3C7))
+                    : p.primarySoft,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(
+                item.kind == ChaoxingHomeworkKind.exam
+                    ? Icons.quiz_outlined
+                    : Icons.description_outlined,
+                size: 18,
+                color: item.kind == ChaoxingHomeworkKind.exam
+                    ? (isDark ? const Color(0xFFFCD34D) : AppColors.warning)
+                    : p.primary,
+              ),
             ),
-            child: Icon(
-              item.kind == ChaoxingHomeworkKind.exam
-                  ? Icons.quiz_outlined
-                  : Icons.description_outlined,
-              size: 18,
-              color: item.kind == ChaoxingHomeworkKind.exam
-                  ? (isDark ? const Color(0xFFFCD34D) : AppColors.warning)
-                  : p.primary,
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                      height: 1.3,
+                      color: item.isExpired ? p.textSecondary : p.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (isManualOverride)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? const Color(0xFF3C2B16)
+                                : const Color(0xFFFEF3C7),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: (isDark
+                                      ? const Color(0xFFFCD34D)
+                                      : const Color(0xFFD97706))
+                                  .withValues(alpha: 0.35),
+                              width: 0.7,
+                            ),
+                          ),
+                          child: Text(
+                            '手动标记',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: isDark
+                                  ? const Color(0xFFFCD34D)
+                                  : const Color(0xFFB45309),
+                            ),
+                          ),
+                        ),
+                      if (item.courseName.isNotEmpty)
+                        Text(
+                          item.courseName,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: p.textSecondary,
+                          ),
+                        ),
+                      if (item.statusText.isNotEmpty &&
+                          item.statusText != badgeText)
+                        Text(
+                          '· ${item.statusText}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: p.textTertiary,
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 11),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            const SizedBox(width: 8),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                Text(
-                  item.name,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w700,
-                    height: 1.3,
-                    color: item.isExpired ? p.textSecondary : p.textPrimary,
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: badgeBg,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    badgeText,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: badgeFg,
+                    ),
                   ),
                 ),
-                const SizedBox(height: 5),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    if (item.courseName.isNotEmpty)
-                      Text(
-                        item.courseName,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: p.textSecondary,
-                        ),
-                      ),
-                    if (item.statusText.isNotEmpty &&
-                        item.statusText != badgeText)
-                      Text(
-                        '· ${item.statusText}',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: p.textTertiary,
-                        ),
-                      ),
-                  ],
+                const SizedBox(height: 8),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: p.textTertiary,
                 ),
               ],
             ),
-          ),
-          const SizedBox(width: 8),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: badgeBg,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  badgeText,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: badgeFg,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Icon(
-                Icons.chevron_right_rounded,
-                size: 18,
-                color: p.textTertiary,
-              ),
-            ],
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
