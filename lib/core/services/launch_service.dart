@@ -209,7 +209,7 @@ class LaunchService {
     }
   }
 
-  /// 一键唤起学习通 App（如未安装则提示使用内置 WebView）
+  /// 一键唤起学习通 App（优先包名直达，其次 cxstudy:// 与 chaoxing:// Scheme）
   static Future<bool> openChaoxingApp() async {
     if (_isAndroid) {
       final opened = await _openAndroidPackages(const [
@@ -217,6 +217,7 @@ class LaunchService {
       ]);
       if (opened) return true;
     }
+    if (await _tryLaunch(Uri.parse('cxstudy://'))) return true;
     return _tryLaunch(Uri.parse('chaoxing://'));
   }
 

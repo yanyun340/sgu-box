@@ -6,37 +6,135 @@ import 'package:intl/intl.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_bottom_sheet.dart';
 import '../../../core/widgets/tactile_card.dart';
+import '../data/chaoxing_homework_repository.dart';
 import '../data/chaoxing_repository.dart';
+import '../domain/chaoxing_homework_models.dart';
 import '../domain/chaoxing_models.dart';
 
 /// 首页学习通只读 DDL 与课程通知看板卡片（未登录引导态与已登录真实态完全隔离）
-class ChaoxingDashboardCard extends ConsumerWidget {
+class ChaoxingDashboardCard extends ConsumerStatefulWidget {
   const ChaoxingDashboardCard({
     super.key,
     this.onOpenChaoxing,
     this.maxVisibleTasks = 3,
   });
 
-  /// 自定义跳转回调；默认导航至 `/chaoxing`
+  /// 自定义跳转回调；已连接时默认导航至 `/chaoxing/homework`，未登录时跳转 `/chaoxing`
   final VoidCallback? onOpenChaoxing;
   final int maxVisibleTasks;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ChaoxingDashboardCard> createState() =>
+      _ChaoxingDashboardCardState();
+}
+
+class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
+  bool _silentSyncAttempted = false;
+  bool _showManualRollbackList = false;
+
+  void _maybeSilentSync(bool hasSession) {
+    if (_silentSyncAttempted || !hasSession) return;
+    _silentSyncAttempted = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(chaoxingHomeworkProvider.notifier).refresh(force: false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final p = context.palette;
     final isDark = context.isDark;
     final dashboard = ref.watch(chaoxingDashboardProvider);
+    final homeworkState = ref.watch(chaoxingHomeworkProvider);
     final pending = dashboard.pendingTasks;
     final latestNotice = dashboard.latestNotice;
     final hasSession = dashboard.hasActiveSession;
 
-    void handleOpen() {
-      if (onOpenChaoxing != null) {
-        onOpenChaoxing!();
-      } else {
+    _maybeSilentSync(hasSession);
+
+    void handleOpen({bool forceWebView = false}) {
+      if (widget.onOpenChaoxing != null) {
+        widget.onOpenChaoxing!();
+      } else if (forceWebView || !hasSession) {
         context.push('/chaoxing');
+      } else {
+        context.push('/chaoxing/homework');
       }
     }
+
+    ChaoxingHomeworkItem? findMatchingHomework(ChaoxingTask task) {
+      final items = homeworkState.snapshot.items;
+      if (items.isEmpty) return null;
+      if (task.id.startsWith('cx_hw_')) {
+        final key = task.id.substring('cx_hw_'.length);
+        for (final item in items) {
+          if (item.key == key) return item;
+        }
+      }
+      final titleNorm = task.title.trim();
+      final courseNorm = task.courseName.trim();
+      for (final item in items) {
+        if (item.name.trim() == titleNorm &&
+            (item.courseName.trim().isEmpty ||
+                item.courseName.trim() == courseNorm)) {
+          return item;
+        }
+      }
+      return null;
+    }
+
+    void handleTaskTap(ChaoxingTask task) {
+      HapticFeedback.selectionClick();
+      final matched = findMatchingHomework(task);
+      if (matched != null && matched.canOpen) {
+        context.push('/chaoxing/homework/detail', extra: matched);
+      } else {
+        handleOpen();
+      }
+    }
+
+    Future<void> handleManualMarkDone(ChaoxingTask task) async {
+      HapticFeedback.mediumImpact();
+      final matched = findMatchingHomework(task);
+      final notifier = ref.read(chaoxingDashboardProvider.notifier);
+      await notifier.setTaskManualCompleted(task.id, true);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('已手动标记「${task.title}」为已完成（刷新不会被覆盖）'),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 4),
+            action: SnackBarAction(
+              label: '撤销',
+              onPressed: () {
+                notifier.revertManualStatusOverride(
+                  task.id,
+                  cloudCompleted: matched?.isDone ?? false,
+                );
+              },
+            ),
+          ),
+        );
+    }
+
+    Future<void> handleRevertTask(ChaoxingTask task) async {
+      HapticFeedback.selectionClick();
+      final matched = findMatchingHomework(task);
+      await ref
+          .read(chaoxingDashboardProvider.notifier)
+          .revertManualStatusOverride(
+            task.id,
+            cloudCompleted: matched?.isDone ?? false,
+          );
+    }
+
+    // 仅展示真正被用户手动标记完成的条目，避免旧版遗留或云端已交条目误入回退栏
+    final revertibleTasks = dashboard.completedTasks
+        .where((t) => dashboard.hasManualOverride(t.id))
+        .toList();
 
     // 未登录且无任何真实 DDL/通知时，整卡替换为清晰的连接引导态（杜绝假示例混入）
     if (!hasSession) {
@@ -150,8 +248,10 @@ class ChaoxingDashboardCard extends ConsumerWidget {
                     const SizedBox(height: 1),
                     Text(
                       pending.isEmpty
-                          ? '近期作业与考试均已完成'
-                          : '${pending.length} 项待提交 · 只读聚合',
+                          ? (dashboard.lastSyncedAt != null
+                              ? '近期作业均已完成 · ${DateFormat('HH:mm').format(dashboard.lastSyncedAt!)} 同步'
+                              : '近期作业与考试均已完成')
+                          : '${pending.length} 项待提交 · 原生只读聚合',
                       style: TextStyle(
                         fontSize: 12,
                         color: p.textSecondary,
@@ -159,6 +259,32 @@ class ChaoxingDashboardCard extends ConsumerWidget {
                     ),
                   ],
                 ),
+              ),
+              IconButton(
+                tooltip: '刷新学习通作业',
+                visualDensity: VisualDensity.compact,
+                onPressed: homeworkState.isLoading
+                    ? null
+                    : () {
+                        HapticFeedback.selectionClick();
+                        ref
+                            .read(chaoxingHomeworkProvider.notifier)
+                            .refresh(force: true);
+                      },
+                icon: homeworkState.isLoading
+                    ? SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: p.primary,
+                        ),
+                      )
+                    : Icon(
+                        Icons.refresh_rounded,
+                        size: 20,
+                        color: p.primary,
+                      ),
               ),
               IconButton(
                 tooltip: '添加或导入 DDL',
@@ -208,19 +334,16 @@ class ChaoxingDashboardCard extends ConsumerWidget {
                 ],
               ),
             )
-          else if (pending.length <= maxVisibleTasks)
+          else if (pending.length <= widget.maxVisibleTasks)
             Column(
               children: [
                 for (var i = 0; i < pending.length; i++) ...[
                   if (i > 0) const SizedBox(height: 8),
                   _TaskRow(
                     task: pending[i],
-                    onToggle: () {
-                      HapticFeedback.selectionClick();
-                      ref
-                          .read(chaoxingDashboardProvider.notifier)
-                          .toggleTaskCompleted(pending[i].id);
-                    },
+                    isManualOverride: dashboard.hasManualOverride(pending[i].id),
+                    onTap: () => handleTaskTap(pending[i]),
+                    onLongPress: () => handleManualMarkDone(pending[i]),
                   ),
                 ],
               ],
@@ -231,17 +354,14 @@ class ChaoxingDashboardCard extends ConsumerWidget {
               children: [
                 _ScrollableTaskList(
                   tasks: pending,
-                  onToggleTask: (taskId) {
-                    HapticFeedback.selectionClick();
-                    ref
-                        .read(chaoxingDashboardProvider.notifier)
-                        .toggleTaskCompleted(taskId);
-                  },
+                  isManualOverride: dashboard.hasManualOverride,
+                  onTapTask: handleTaskTap,
+                  onLongPressTask: handleManualMarkDone,
                 ),
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
-                    '共 ${pending.length} 项待办，上下滑动查看全部',
+                    '共 ${pending.length} 项待办，点击直达详情 · 长按可手动标完',
                     style: TextStyle(
                       fontSize: 11.5,
                       color: p.textTertiary,
@@ -250,6 +370,126 @@ class ChaoxingDashboardCard extends ConsumerWidget {
                 ),
               ],
             ),
+
+          if (revertibleTasks.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            InkWell(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(
+                  () => _showManualRollbackList = !_showManualRollbackList,
+                );
+              },
+              borderRadius: BorderRadius.circular(10),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.history_rounded,
+                      size: 14,
+                      color: p.textTertiary,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        '已手动标记完成 ${revertibleTasks.length} 项（不受刷新覆盖）',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: p.textSecondary,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      _showManualRollbackList ? '收起' : '查看/回退',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: p.primary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (_showManualRollbackList) ...[
+              const SizedBox(height: 6),
+              for (var i = 0; i < revertibleTasks.length; i++) ...[
+                if (i > 0) const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: p.surfaceMuted.withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                if (dashboard.hasManualOverride(
+                                  revertibleTasks[i].id,
+                                )) ...[
+                                  _ManualOverrideBadge(),
+                                  const SizedBox(width: 6),
+                                ],
+                                Expanded(
+                                  child: Text(
+                                    revertibleTasks[i].title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: p.textSecondary,
+                                      decoration: TextDecoration.lineThrough,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Text(
+                              revertibleTasks[i].courseName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: p.textTertiary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: () => handleRevertTask(revertibleTasks[i]),
+                        child: const Text(
+                          '回退',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ],
 
           // 最新真实课程通知预览条
           if (latestNotice != null) ...[
@@ -308,11 +548,15 @@ class ChaoxingDashboardCard extends ConsumerWidget {
 class _ScrollableTaskList extends StatefulWidget {
   const _ScrollableTaskList({
     required this.tasks,
-    required this.onToggleTask,
+    required this.isManualOverride,
+    required this.onTapTask,
+    required this.onLongPressTask,
   });
 
   final List<ChaoxingTask> tasks;
-  final ValueChanged<String> onToggleTask;
+  final bool Function(String taskId) isManualOverride;
+  final ValueChanged<ChaoxingTask> onTapTask;
+  final ValueChanged<ChaoxingTask> onLongPressTask;
 
   @override
   State<_ScrollableTaskList> createState() => _ScrollableTaskListState();
@@ -353,9 +597,38 @@ class _ScrollableTaskListState extends State<_ScrollableTaskList> {
             final task = widget.tasks[index];
             return _TaskRow(
               task: task,
-              onToggle: () => widget.onToggleTask(task.id),
+              isManualOverride: widget.isManualOverride(task.id),
+              onTap: () => widget.onTapTask(task),
+              onLongPress: () => widget.onLongPressTask(task),
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+class _ManualOverrideBadge extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    final isDark = context.isDark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF3C2B16) : const Color(0xFFFEF3C7),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(
+          color: (isDark ? const Color(0xFFFCD34D) : const Color(0xFFD97706))
+              .withValues(alpha: 0.35),
+          width: 0.7,
+        ),
+      ),
+      child: Text(
+        '手动标记',
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          color: isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309),
         ),
       ),
     );
@@ -365,11 +638,15 @@ class _ScrollableTaskListState extends State<_ScrollableTaskList> {
 class _TaskRow extends StatelessWidget {
   const _TaskRow({
     required this.task,
-    required this.onToggle,
+    required this.isManualOverride,
+    required this.onTap,
+    this.onLongPress,
   });
 
   final ChaoxingTask task;
-  final VoidCallback onToggle;
+  final bool isManualOverride;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -396,107 +673,107 @@ class _TaskRow extends StatelessWidget {
         ),
     };
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-      decoration: BoxDecoration(
-        color: p.surfaceMuted,
+    return Material(
+      color: p.surfaceMuted,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: [
-          GestureDetector(
-            onTap: onToggle,
-            behavior: HitTestBehavior.opaque,
-            child: SizedBox(
-              width: 36,
-              height: 44,
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Icon(
-                  task.isCompleted
-                      ? Icons.check_circle_rounded
-                      : Icons.radio_button_unchecked_rounded,
-                  size: 21,
-                  color: task.isCompleted ? AppColors.accent : p.textTertiary,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              Container(
+                width: 3.5,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: badgeFg.withValues(alpha: 0.85),
+                  borderRadius: BorderRadius.circular(999),
                 ),
               ),
-            ),
-          ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (task.isExam) ...[
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1,
-                        ),
-                        margin: const EdgeInsets.only(right: 5),
-                        decoration: BoxDecoration(
-                          color: isDark
-                              ? const Color(0xFF2B204A)
-                              : AppColors.purpleSoft,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          '考试',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: isDark
-                                ? const Color(0xFFC4B5FD)
-                                : AppColors.purple,
+                    Row(
+                      children: [
+                        if (task.isExam) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            margin: const EdgeInsets.only(right: 5),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? const Color(0xFF2B204A)
+                                  : AppColors.purpleSoft,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              '考试',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: isDark
+                                    ? const Color(0xFFC4B5FD)
+                                    : AppColors.purple,
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (isManualOverride) ...[
+                          _ManualOverrideBadge(),
+                          const SizedBox(width: 5),
+                        ],
+                        Expanded(
+                          child: Text(
+                            task.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: p.textPrimary,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
-                    Expanded(
-                      child: Text(
-                        task.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: p.textPrimary,
-                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${task.courseName} · 截止 ${DateFormat('M/d HH:mm').format(task.deadline)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: p.textSecondary,
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  '${task.courseName} · 截止 ${DateFormat('M/d HH:mm').format(task.deadline)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: badgeBg,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  task.remainingLabel(),
                   style: TextStyle(
                     fontSize: 11.5,
-                    color: p.textSecondary,
+                    fontWeight: FontWeight.w700,
+                    color: badgeFg,
                   ),
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: badgeBg,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Text(
-              task.remainingLabel(),
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color: badgeFg,
               ),
-            ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

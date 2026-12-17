@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../../features/campus_guide/presentation/campus_guide_page.dart';
 import '../../features/campus_map/presentation/campus_map_page.dart';
+import '../../features/chaoxing/domain/chaoxing_homework_models.dart';
+import '../../features/chaoxing/presentation/chaoxing_homework_detail_page.dart';
+import '../../features/chaoxing/presentation/chaoxing_homework_page.dart';
 import '../../features/chaoxing/presentation/chaoxing_webview_page.dart';
 import '../../features/home/presentation/home_page.dart';
 import '../../features/identity_code/presentation/cainiao_code_webview_page.dart';
@@ -74,7 +77,23 @@ final appRouter = GoRouter(
     ),
     GoRoute(
       path: '/chaoxing',
-      builder: (context, state) => const ChaoxingWebViewPage(),
+      builder: (context, state) => ChaoxingWebViewPage(
+        initialUrl: state.uri.queryParameters['url'],
+      ),
+    ),
+    GoRoute(
+      path: '/chaoxing/homework',
+      builder: (context, state) => const ChaoxingHomeworkPage(),
+    ),
+    GoRoute(
+      path: '/chaoxing/homework/detail',
+      builder: (context, state) {
+        final item = state.extra;
+        if (item is ChaoxingHomeworkItem) {
+          return ChaoxingHomeworkDetailPage(item: item);
+        }
+        return const ChaoxingHomeworkPage();
+      },
     ),
     GoRoute(
       path: '/cainiao-code',
