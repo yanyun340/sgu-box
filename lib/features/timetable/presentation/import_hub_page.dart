@@ -7,8 +7,10 @@ import 'package:image_picker/image_picker.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_bottom_sheet.dart';
 import '../../../core/widgets/tactile_card.dart';
+import '../data/importers/excel_timetable_parser.dart';
 import '../data/importers/ics_parser.dart';
 import '../data/importers/ocr_timetable_parser.dart';
+import '../data/importers/timetable_file_picker.dart';
 import '../data/importers/wakeup_parser.dart';
 import '../domain/course_model.dart';
 import 'timetable_controller.dart';
@@ -18,9 +20,11 @@ class ImportHubPage extends ConsumerStatefulWidget {
   const ImportHubPage({
     super.key,
     this.ocrEngine = const StubOfflineOcrEngine(),
+    this.filePicker = const NativeTimetableFilePicker(),
   });
 
   final OfflineOcrEngine ocrEngine;
+  final TimetableFilePicker filePicker;
 
   @override
   ConsumerState<ImportHubPage> createState() => _ImportHubPageState();
@@ -280,6 +284,464 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
     await _showPreviewAndConfirm(sourceLabel: sourceLabel, courses: parsed);
   }
 
+  Future<void> _openIcsImportDialog() async {
+    final controller = TextEditingController();
+    final p = context.palette;
+    final semesterStart = ref.read(timetableProvider).semesterStart;
+
+    String? pickedFileName;
+    List<Course>? pickedFileCourses;
+    String? statusNote;
+    String? errorText;
+    bool pickingFile = false;
+
+    final resultCourses = await showAppModalBottomSheet<List<Course>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AppBottomSheetScaffold(
+          header: Text(
+            'ICS 日历导入',
+            style: TextStyle(
+              color: p.textPrimary,
+              fontSize: 17.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          body: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '可直接提交本地 .ics 日历文件，或在下方粘贴标准 iCalendar 文本内容：',
+                style: TextStyle(color: p.textSecondary, fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: pickingFile
+                          ? null
+                          : () async {
+                              setModalState(() {
+                                pickingFile = true;
+                                errorText = null;
+                              });
+                              try {
+                                final picked = await widget.filePicker.pickFile(
+                                  allowedExtensions: const ['ics', 'ical', 'txt'],
+                                );
+                                if (!ctx.mounted) return;
+                                if (picked == null) {
+                                  setModalState(() => pickingFile = false);
+                                  return;
+                                }
+                                final parsed = IcsParser.parseBytes(
+                                  picked.bytes,
+                                  semesterStart: semesterStart,
+                                );
+                                if (parsed.isEmpty) {
+                                  setModalState(() {
+                                    pickingFile = false;
+                                    pickedFileName = picked.name;
+                                    pickedFileCourses = null;
+                                    statusNote = null;
+                                    errorText =
+                                        '未能从「${picked.name}」识别到有效课程，请确认文件为标准 .ics 日历文件';
+                                  });
+                                  return;
+                                }
+                                setModalState(() {
+                                  pickingFile = false;
+                                  pickedFileName = picked.name;
+                                  pickedFileCourses = parsed;
+                                  statusNote =
+                                      '已读取「${picked.name}」，共识别到 ${parsed.length} 门课程，可直接点击下方按钮预览导入';
+                                  errorText = null;
+                                });
+                              } on TimetableFilePickException catch (e) {
+                                if (!ctx.mounted) return;
+                                setModalState(() {
+                                  pickingFile = false;
+                                  errorText = e.message;
+                                });
+                              } catch (e) {
+                                if (!ctx.mounted) return;
+                                setModalState(() {
+                                  pickingFile = false;
+                                  errorText = '读取 .ics 文件失败：$e';
+                                });
+                              }
+                            },
+                      icon: pickingFile
+                          ? SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: p.primary,
+                              ),
+                            )
+                          : Icon(Icons.upload_file_rounded,
+                              size: 18, color: p.primary),
+                      label: Text(
+                        pickedFileName == null ? '选择 .ics 文件' : '重新选择 .ics 文件',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.outlined(
+                    tooltip: '从剪贴板粘贴',
+                    onPressed: () async {
+                      final data =
+                          await Clipboard.getData(Clipboard.kTextPlain);
+                      if (data?.text != null && data!.text!.isNotEmpty) {
+                        controller.text = data.text!;
+                        setModalState(() {
+                          pickedFileCourses = null;
+                          statusNote = null;
+                          errorText = null;
+                        });
+                      }
+                    },
+                    icon: Icon(Icons.content_paste_rounded,
+                        size: 18, color: p.primary),
+                  ),
+                ],
+              ),
+              if (statusNote != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: p.primarySoft,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.check_circle_rounded,
+                          size: 16, color: p.primary),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          statusNote!,
+                          style: TextStyle(color: p.primary, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                maxLines: 7,
+                minLines: 4,
+                onChanged: (_) {
+                  if (pickedFileCourses != null ||
+                      statusNote != null ||
+                      errorText != null) {
+                    setModalState(() {
+                      pickedFileCourses = null;
+                      statusNote = null;
+                      errorText = null;
+                    });
+                  }
+                },
+                style: TextStyle(color: p.textPrimary, fontSize: 13),
+                decoration: InputDecoration(
+                  hintText:
+                      '或在此粘贴 .ics 内容：\nBEGIN:VEVENT\nSUMMARY:高等数学\nLOCATION:教一302\nDESCRIPTION:教师：张伟\nDTSTART:20260907T082000\nDTEND:20260907T100000\nEND:VEVENT',
+                  hintStyle: TextStyle(color: p.textTertiary, fontSize: 12),
+                  errorText: errorText,
+                ),
+              ),
+            ],
+          ),
+          footer: SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: pickingFile
+                  ? null
+                  : () {
+                      final raw = controller.text.trim();
+                      if (raw.isNotEmpty) {
+                        final parsed = IcsParser.parse(
+                          raw,
+                          semesterStart: semesterStart,
+                        );
+                        if (parsed.isEmpty) {
+                          setModalState(
+                            () => errorText = '未能从粘贴的 ICS 内容中识别到有效课程，请检查格式后重试',
+                          );
+                          return;
+                        }
+                        Navigator.of(ctx).pop(parsed);
+                        return;
+                      }
+                      if (pickedFileCourses != null &&
+                          pickedFileCourses!.isNotEmpty) {
+                        Navigator.of(ctx).pop(pickedFileCourses);
+                        return;
+                      }
+                      setModalState(
+                        () => errorText = '请先选择 .ics 文件或粘贴 .ics 日历内容',
+                      );
+                    },
+              child: Text(
+                pickedFileCourses != null && controller.text.trim().isEmpty
+                    ? '预览并导入（${pickedFileCourses!.length} 门）'
+                    : '解析并预览',
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    controller.dispose();
+    if (resultCourses == null || resultCourses.isEmpty || !mounted) return;
+    await _showPreviewAndConfirm(sourceLabel: 'ICS 日历', courses: resultCourses);
+  }
+
+  Future<void> _openExcelImportDialog() async {
+    final p = context.palette;
+    const excelAccent = Color(0xFF16A34A);
+    final excelSoftBg =
+        excelAccent.withValues(alpha: context.isDark ? 0.20 : 0.12);
+
+    String? pickedFileName;
+    List<Course>? parsedCourses;
+    String? errorText;
+    bool pickingFile = false;
+
+    final resultCourses = await showAppModalBottomSheet<List<Course>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AppBottomSheetScaffold(
+          header: Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: excelSoftBg,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.table_chart_rounded,
+                  color: excelAccent,
+                  size: 19,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Excel 表格课表导入',
+                  style: TextStyle(
+                    color: p.textPrimary,
+                    fontSize: 17.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          body: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '直接选择手机中的 Excel 课表文件（支持 .xlsx / .xls / .csv），纯本地离线解析：',
+                style: TextStyle(color: p.textSecondary, fontSize: 13),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: p.surfaceMuted,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '支持两种表格格式',
+                      style: TextStyle(
+                        color: p.textPrimary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '1. 韶关学院教务导出的「学生个人课表」（星期一~日 × 第一~五大节矩阵表，自动处理单格多课、中午与备注行）\n'
+                      '2. 通用清单式表格（表头含：课程名称、星期、节次、周次、教室、教师）',
+                      style: TextStyle(
+                        color: p.textSecondary,
+                        fontSize: 12,
+                        height: 1.45,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: pickingFile
+                      ? null
+                      : () async {
+                          setModalState(() {
+                            pickingFile = true;
+                            errorText = null;
+                          });
+                          try {
+                            final picked = await widget.filePicker.pickFile(
+                              allowedExtensions: const ['xlsx', 'xls', 'csv'],
+                            );
+                            if (!ctx.mounted) return;
+                            if (picked == null) {
+                              setModalState(() => pickingFile = false);
+                              return;
+                            }
+                            final parsed = ExcelTimetableParser.parseBytes(
+                              picked.bytes,
+                              fileName: picked.name,
+                            );
+                            if (parsed.isEmpty) {
+                              setModalState(() {
+                                pickingFile = false;
+                                pickedFileName = picked.name;
+                                parsedCourses = null;
+                                errorText =
+                                    '未在「${picked.name}」中识别到有效课程，请确认是教务导出的个人课表或含标准表头的 Excel 表格';
+                              });
+                              return;
+                            }
+                            setModalState(() {
+                              pickingFile = false;
+                              pickedFileName = picked.name;
+                              parsedCourses = parsed;
+                              errorText = null;
+                            });
+                          } on TimetableFilePickException catch (e) {
+                            if (!ctx.mounted) return;
+                            setModalState(() {
+                              pickingFile = false;
+                              errorText = e.message;
+                            });
+                          } catch (e) {
+                            if (!ctx.mounted) return;
+                            setModalState(() {
+                              pickingFile = false;
+                              errorText = '解析 Excel 文件失败：$e';
+                            });
+                          }
+                        },
+                  icon: pickingFile
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: excelAccent,
+                          ),
+                        )
+                      : const Icon(
+                          Icons.upload_file_rounded,
+                          size: 18,
+                          color: excelAccent,
+                        ),
+                  label: Text(
+                    pickedFileName == null
+                        ? '选择 Excel 文件（.xlsx / .xls）'
+                        : '重新选择 Excel 文件',
+                  ),
+                ),
+              ),
+              if (parsedCourses != null && parsedCourses!.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(11),
+                  decoration: BoxDecoration(
+                    color: excelSoftBg,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(
+                        Icons.check_circle_rounded,
+                        size: 16,
+                        color: excelAccent,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '已读取「$pickedFileName」，成功识别 ${parsedCourses!.length} 门课程',
+                          style: const TextStyle(
+                            color: excelAccent,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (errorText != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.danger.withValues(
+                      alpha: context.isDark ? 0.18 : 0.10,
+                    ),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    errorText!,
+                    style: const TextStyle(
+                      color: AppColors.danger,
+                      fontSize: 12,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          footer: SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: (pickingFile ||
+                      parsedCourses == null ||
+                      parsedCourses!.isEmpty)
+                  ? null
+                  : () => Navigator.of(ctx).pop(parsedCourses),
+              child: Text(
+                parsedCourses != null && parsedCourses!.isNotEmpty
+                    ? '预览并导入（${parsedCourses!.length} 门）'
+                    : '请先选择 Excel 课表文件',
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (resultCourses == null || resultCourses.isEmpty || !mounted) return;
+    await _showPreviewAndConfirm(sourceLabel: 'Excel 表格', courses: resultCourses);
+  }
+
   Future<void> _openOcrImportDialog() async {
     final textController = TextEditingController();
     final p = context.palette;
@@ -478,7 +940,7 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '支持教务直连、ICS 日历、WakeUp、截图 OCR 与学习通同步',
+                        '支持教务直连、Excel 表格、ICS 日历、WakeUp、截图 OCR 与学习通同步',
                         style: TextStyle(
                           color: p.textSecondary,
                           fontSize: 12.5,
@@ -502,23 +964,21 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
           ),
           const SizedBox(height: 10),
           _ImportChannelCard(
+            icon: Icons.table_chart_rounded,
+            accentColor: const Color(0xFF16A34A),
+            title: 'Excel 表格课表导入',
+            subtitle: '直接提交教务导出的 .xls / .xlsx 个人课表或自定义表格',
+            badge: 'Excel',
+            onTap: _openExcelImportDialog,
+          ),
+          const SizedBox(height: 10),
+          _ImportChannelCard(
             icon: Icons.event_note_rounded,
             accentColor: AppColors.accent,
-            title: 'ICS 日历文本导入',
-            subtitle: '粘贴标准 .ics (iCalendar) 内容，自动映射节次与单双周',
+            title: 'ICS 日历导入',
+            subtitle: '支持直接提交 .ics 文件或粘贴日历文本，自动映射节次与单双周',
             badge: 'iCal',
-            onTap: () => _openPasteImportDialog(
-              title: 'ICS 日历文本导入',
-              subtitle: '粘贴以 BEGIN:VCALENDAR 或 BEGIN:VEVENT 开头的 .ics 内容：',
-              hintText:
-                  'BEGIN:VEVENT\nSUMMARY:高等数学\nLOCATION:教一302\nDESCRIPTION:教师：张伟\nDTSTART:20260907T082000\nDTEND:20260907T100000\nEND:VEVENT',
-              sourceLabel: 'ICS 日历',
-              emptyErrorText: '请先粘贴 .ics 内容',
-              parser: (raw) => IcsParser.parse(
-                raw,
-                semesterStart: ref.read(timetableProvider).semesterStart,
-              ),
-            ),
+            onTap: _openIcsImportDialog,
           ),
           const SizedBox(height: 10),
           _ImportChannelCard(

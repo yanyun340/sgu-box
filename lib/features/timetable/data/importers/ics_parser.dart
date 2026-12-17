@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:typed_data';
 import '../../domain/course_model.dart';
 
 /// 标准 iCalendar (.ics) 课表解析器
@@ -9,6 +11,52 @@ class IcsParser {
   IcsParser._();
 
   static const int _paletteSize = 7;
+
+  /// 直接解析从系统文件选择器读取的 `.ics` 原始字节（自动兼容 UTF-8 BOM / UTF-16 BOM）
+  static List<Course> parseBytes(
+    Uint8List bytes, {
+    DateTime? semesterStart,
+    int defaultStartWeek = 1,
+    int defaultEndWeek = 16,
+  }) {
+    final decoded = decodeBytes(bytes);
+    if (decoded.trim().isEmpty) return const [];
+    return parse(
+      decoded,
+      semesterStart: semesterStart,
+      defaultStartWeek: defaultStartWeek,
+      defaultEndWeek: defaultEndWeek,
+    );
+  }
+
+  /// 将 `.ics` 文件字节安全解码为文本，自动剔除 UTF-8 / UTF-16 BOM
+  static String decodeBytes(Uint8List bytes) {
+    if (bytes.isEmpty) return '';
+    // UTF-8 BOM: EF BB BF
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xEF &&
+        bytes[1] == 0xBB &&
+        bytes[2] == 0xBF) {
+      return utf8.decode(bytes.sublist(3), allowMalformed: true);
+    }
+    // UTF-16LE BOM: FF FE
+    if (bytes.length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
+      final units = <int>[];
+      for (var i = 2; i + 1 < bytes.length; i += 2) {
+        units.add(bytes[i] | (bytes[i + 1] << 8));
+      }
+      return String.fromCharCodes(units);
+    }
+    // UTF-16BE BOM: FE FF
+    if (bytes.length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
+      final units = <int>[];
+      for (var i = 2; i + 1 < bytes.length; i += 2) {
+        units.add((bytes[i] << 8) | bytes[i + 1]);
+      }
+      return String.fromCharCodes(units);
+    }
+    return utf8.decode(bytes, allowMalformed: true);
+  }
 
   static List<Course> parse(
     String rawIcs, {
