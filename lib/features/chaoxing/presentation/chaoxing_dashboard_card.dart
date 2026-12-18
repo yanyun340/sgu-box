@@ -581,10 +581,11 @@ class _ScrollableTaskListState extends State<_ScrollableTaskList> {
   Widget build(BuildContext context) {
     return SizedBox(
       height: 228,
-      child: Scrollbar(
+      child: RawScrollbar(
         controller: _scrollController,
+        thumbColor: context.palette.textTertiary.withValues(alpha: 0.36),
         thumbVisibility: true,
-        thickness: 3,
+        thickness: 2.5,
         radius: const Radius.circular(3),
         child: ListView.separated(
           controller: _scrollController,
@@ -674,7 +675,7 @@ class _TaskRow extends StatelessWidget {
     };
 
     return Material(
-      color: p.surfaceMuted,
+      color: isDark ? p.surfaceMuted : const Color(0xFFF6F8FC),
       borderRadius: BorderRadius.circular(12),
       child: InkWell(
         onTap: onTap,
