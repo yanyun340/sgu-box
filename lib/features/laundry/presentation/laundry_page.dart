@@ -1,4 +1,3 @@
-import 'dart:ui' show FontFeature;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -168,12 +167,16 @@ class _HeaderControls extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final buildings = state.buildings;
+    final rooms = state.roomsInBuilding;
+    final counts = state.counts;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         // 顶部实时总览卡片（含本校区 / 黄田坝切换 + 仅空闲开关）
         _OverviewBanner(
           state: state,
+          counts: counts,
           isDark: isDark,
           onSelectCampus: ctrl.selectCampus,
           onToggleIdleOnly: ctrl.toggleIdleOnly,
@@ -181,15 +184,15 @@ class _HeaderControls extends StatelessWidget {
         const SizedBox(height: 12),
 
         // 苑区筛选条（点击即记住常用苑区，同步回首页摘要）
-        if (state.buildings.length > 1) ...[
+        if (buildings.length > 1) ...[
           SizedBox(
             height: 36,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
-              itemCount: state.buildings.length,
+              itemCount: buildings.length,
               separatorBuilder: (_, __) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
-                final building = state.buildings[index];
+                final building = buildings[index];
                 final selected = state.selectedBuilding == building;
                 final isPinnedDorm = selected && building != '全部';
                 return ChoiceChip(
@@ -228,15 +231,15 @@ class _HeaderControls extends StatelessWidget {
         ],
 
         // 二级楼栋 / 楼层洗衣房精确筛选（选中具体苑区且含多个洗衣房时显示）
-        if (state.roomsInBuilding.length > 2) ...[
+        if (rooms.length > 2) ...[
           SizedBox(
             height: 32,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
-              itemCount: state.roomsInBuilding.length,
+              itemCount: rooms.length,
               separatorBuilder: (_, __) => const SizedBox(width: 6),
               itemBuilder: (context, index) {
-                final room = state.roomsInBuilding[index];
+                final room = rooms[index];
                 final selected = state.selectedRoom == room;
                 final isPinnedRoom = selected && room != '全部';
                 return ChoiceChip(
@@ -285,19 +288,19 @@ class _HeaderControls extends StatelessWidget {
             ),
             const SizedBox(width: 6),
             _KindSegmentButton(
-              label: '洗衣机 ${state.idleWashers}',
+              label: '洗衣机 ${counts.idleWashers}',
               selected: state.selectedKind == LaundryMachineKind.washer,
               onTap: () => ctrl.selectKind(LaundryMachineKind.washer),
             ),
             const SizedBox(width: 6),
             _KindSegmentButton(
-              label: '烘干机 ${state.idleDryers}',
+              label: '烘干机 ${counts.idleDryers}',
               selected: state.selectedKind == LaundryMachineKind.dryer,
               onTap: () => ctrl.selectKind(LaundryMachineKind.dryer),
             ),
             const SizedBox(width: 6),
             _KindSegmentButton(
-              label: '洗鞋机 ${state.idleShoeWashers}',
+              label: '洗鞋机 ${counts.idleShoeWashers}',
               selected: state.selectedKind == LaundryMachineKind.shoeWasher,
               onTap: () => ctrl.selectKind(LaundryMachineKind.shoeWasher),
             ),
@@ -312,12 +315,14 @@ class _HeaderControls extends StatelessWidget {
 class _OverviewBanner extends StatelessWidget {
   const _OverviewBanner({
     required this.state,
+    required this.counts,
     required this.isDark,
     required this.onSelectCampus,
     required this.onToggleIdleOnly,
   });
 
   final LaundryState state;
+  final LaundryCounts counts;
   final bool isDark;
   final ValueChanged<LaundryCampus> onSelectCampus;
   final VoidCallback onToggleIdleOnly;
@@ -421,8 +426,8 @@ class _OverviewBanner extends StatelessWidget {
                 child: _MetricTile(
                   icon: Icons.local_laundry_service_outlined,
                   title: '洗衣机',
-                  idle: state.idleWashers,
-                  total: state.totalWashers,
+                  idle: counts.idleWashers,
+                  total: counts.totalWashers,
                   fg: washerColor,
                   bg: washerBg,
                 ),
@@ -432,8 +437,8 @@ class _OverviewBanner extends StatelessWidget {
                 child: _MetricTile(
                   icon: Icons.air_rounded,
                   title: '烘干机',
-                  idle: state.idleDryers,
-                  total: state.totalDryers,
+                  idle: counts.idleDryers,
+                  total: counts.totalDryers,
                   fg: dryerColor,
                   bg: dryerBg,
                 ),
@@ -443,8 +448,8 @@ class _OverviewBanner extends StatelessWidget {
                 child: _MetricTile(
                   icon: Icons.cleaning_services_outlined,
                   title: '洗鞋机',
-                  idle: state.idleShoeWashers,
-                  total: state.totalShoeWashers,
+                  idle: counts.idleShoeWashers,
+                  total: counts.totalShoeWashers,
                   fg: shoeColor,
                   bg: shoeBg,
                 ),

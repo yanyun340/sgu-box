@@ -29,8 +29,6 @@ class _WaterPageState extends ConsumerState<WaterPage>
   bool _quzhiUsePassword = false;
   bool _obscurePassword = true;
   bool _showManualQuzhiBind = false;
-  Timer? _elapsedTicker;
-  DateTime _now = DateTime.now();
 
   static const _vendors = [WaterVendor.tanei, WaterVendor.quzhi];
 
@@ -38,12 +36,6 @@ class _WaterPageState extends ConsumerState<WaterPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _elapsedTicker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
-      if (ref.read(waterProvider).isAnyWaterActive) {
-        setState(() => _now = DateTime.now());
-      }
-    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final st = ref.read(waterProvider);
@@ -61,7 +53,6 @@ class _WaterPageState extends ConsumerState<WaterPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _elapsedTicker?.cancel();
     _phoneCtrl.dispose();
     _captchaCtrl.dispose();
     _smsCtrl.dispose();
@@ -80,14 +71,6 @@ class _WaterPageState extends ConsumerState<WaterPage>
             .refreshVendor(st.selectedVendor, silent: true);
       }
     }
-  }
-
-  String _formatElapsed(DateTime startedAt) {
-    final diff = _now.difference(startedAt);
-    final secs = diff.inSeconds < 0 ? 0 : diff.inSeconds;
-    final m = (secs ~/ 60).toString().padLeft(2, '0');
-    final s = (secs % 60).toString().padLeft(2, '0');
-    return '$m:$s';
   }
 
   void _syncPhoneFieldForVendor(VendorWaterState next) {
@@ -718,14 +701,7 @@ class _WaterPageState extends ConsumerState<WaterPage>
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          '本次已开启 ${_formatElapsed(order.startedAt)}',
-                          style: TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w700,
-                            color: p.textPrimary,
-                          ),
-                        ),
+                        _OrderElapsedText(order: order),
                         const SizedBox(height: 2),
                         Text(
                           '订单号 ${order.orderNo} · 每 4 秒自动同步状态',
@@ -957,6 +933,74 @@ class _WaterPageState extends ConsumerState<WaterPage>
             color: p.textTertiary,
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 只在显示当前订单时刷新计时文字，订单轮询由控制器独立负责。
+class _OrderElapsedText extends ConsumerStatefulWidget {
+  const _OrderElapsedText({required this.order});
+
+  final WaterActiveOrder order;
+
+  @override
+  ConsumerState<_OrderElapsedText> createState() => _OrderElapsedTextState();
+}
+
+class _OrderElapsedTextState extends ConsumerState<_OrderElapsedText>
+    with WidgetsBindingObserver {
+  Timer? _timer;
+  bool _visible = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visible = TickerMode.valuesOf(context).enabled;
+    _syncTimer(WidgetsBinding.instance.lifecycleState);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _syncTimer(state);
+    if (_visible && state == AppLifecycleState.resumed) setState(() {});
+  }
+
+  void _syncTimer(AppLifecycleState? state) {
+    if (_visible && (state == null || state == AppLifecycleState.resumed)) {
+      _timer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        setState(() {});
+      });
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final elapsed = ref.read(waterProvider.notifier).elapsedFor(widget.order);
+    final minutes = elapsed.inMinutes.toString().padLeft(2, '0');
+    final seconds = (elapsed.inSeconds % 60).toString().padLeft(2, '0');
+    return Text(
+      '本次已开启 $minutes:$seconds',
+      style: TextStyle(
+        fontSize: 14.5,
+        fontWeight: FontWeight.w700,
+        color: context.palette.textPrimary,
       ),
     );
   }

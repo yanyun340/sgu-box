@@ -2,7 +2,11 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sgu_box/core/theme/app_theme.dart';
+import 'package:sgu_box/features/home/presentation/home_page.dart';
+import 'package:sgu_box/features/laundry/data/laundry_repository.dart';
+import 'package:sgu_box/features/laundry/presentation/laundry_controller.dart';
 import 'package:sgu_box/features/water/data/quzhi_water_client.dart';
 import 'package:sgu_box/features/water/data/tanei_water_client.dart';
 import 'package:sgu_box/features/water/data/water_secure_store.dart';
@@ -540,8 +544,99 @@ void main() {
     });
   });
 
+  testWidgets('首页热水和洗衣卡片独立更新，不重建今日课程', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final water = WaterController(store: _MemoryWaterStore(), autoInit: false);
+    final laundry = LaundryController(LaundryRepository(), autoInit: false);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          waterProvider.overrideWith((_) => water),
+          laundryProvider.overrideWith((_) => laundry),
+        ],
+        child: MaterialApp(theme: AppTheme.light(), home: const HomePage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final courses = tester.widget<Text>(find.text('今日课程'));
+    final laundryTitle = tester.widget<Text>(find.text('洗衣 / 烘干'));
+    expect(find.text('宿舍热水'), findsOneWidget);
+    await water.setPreferredVendor(WaterVendor.quzhi);
+    await tester.pump();
+    final waterTitle = tester.widget<Text>(find.text('趣智热水'));
+    expect(tester.widget<Text>(find.text('洗衣 / 烘干')), same(laundryTitle));
+    expect(tester.widget<Text>(find.text('今日课程')), same(courses));
+
+    await laundry.selectBuilding('香樟苑');
+    await tester.pump();
+    expect(find.text('香樟苑 · 洗衣'), findsOneWidget);
+    expect(tester.widget<Text>(find.text('趣智热水')), same(waterTitle));
+    expect(tester.widget<Text>(find.text('今日课程')), same(courses));
+  });
+
   group('WaterPage 组件渲染', () {
-    testWidgets('未登录与已登录用水中状态正常渲染双厂商切换', (tester) async {
+    testWidgets('计时跨分钟只刷新用时，切换厂商和停水后移除计时', (tester) async {
+      final store = _MemoryWaterStore();
+      const vendor = WaterVendor.tanei;
+      await store.saveCredentials(
+        const WaterCredentials(
+          vendor: vendor,
+          phone: '13800138000',
+          token: 'test',
+        ),
+      );
+      final start = DateTime(2026, 12, 14, 19, 40);
+      var now = start.add(const Duration(seconds: 59));
+      final tanei = _FakeWaterClient(vendor)
+        ..serverActiveOrder = WaterActiveOrder(
+          vendor: vendor,
+          orderNo: 'ORD_TIMER',
+          imeiOrSn: 'test',
+          startedAt: start,
+        );
+      final ctrl = WaterController(
+        store: store,
+        clients: {vendor: tanei},
+        clock: () => now,
+        pollInterval: const Duration(hours: 1),
+        autoInit: false,
+      );
+      await ctrl.init();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [waterProvider.overrideWith((_) => ctrl)],
+          child: MaterialApp(theme: AppTheme.light(), home: const WaterPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('本次已开启 00:59'), findsOneWidget);
+      final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+      now = now.add(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('本次已开启 01:00'), findsOneWidget);
+      expect(tester.widget<Scaffold>(find.byType(Scaffold)), same(scaffold));
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      now = now.add(const Duration(seconds: 15));
+      await tester.pump(const Duration(seconds: 15));
+      expect(find.text('本次已开启 01:00'), findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('本次已开启 01:15'), findsOneWidget);
+
+      await tester.tap(find.text('趣智校园'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('本次已开启'), findsNothing);
+      now = now.add(const Duration(minutes: 2));
+      await tester.tap(find.text('塔内生活'));
+      await tester.pumpAndSettle();
+      expect(find.text('本次已开启 03:15'), findsOneWidget);
+      await ctrl.stopWater(vendor);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('本次已开启'), findsNothing);
+    });
+
+    testWidgets('未登录时正常渲染双厂商切换', (tester) async {
       final store = _MemoryWaterStore();
       final tanei = _FakeWaterClient(WaterVendor.tanei);
       final quzhi = _FakeWaterClient(WaterVendor.quzhi);
