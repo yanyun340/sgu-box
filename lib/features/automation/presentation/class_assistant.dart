@@ -130,7 +130,10 @@ class ClassAssistantPage extends ConsumerWidget {
             icon: const Icon(Icons.refresh)),
       ]),
       body: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
+          // 外层 Scaffold 的 extendBody 已把悬浮栏和系统安全区计入底部 padding。
+          // 再留出渐变遮罩的空间，确保展开后的末行也能完整滚出。
+          padding: EdgeInsets.fromLTRB(
+              16, 8, 16, MediaQuery.paddingOf(context).bottom + 24),
           children: [
             if (state.enabled && (paused || today)) ...[
               _Panel(
