@@ -1,8 +1,9 @@
 import 'dart:io';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../timetable/data/timetable_repository.dart';
 import '../../timetable/domain/course_model.dart';
 import '../../timetable/presentation/timetable_controller.dart';
 
@@ -37,48 +38,74 @@ class ClassAutomationState {
   const ClassAutomationState({
     this.autoMuteEnabled = false,
     this.nextClassNotifyEnabled = false,
-    this.hasDndAccess = false,
-    this.hasNotificationPermission = false,
-    this.scheduledCount = 0,
+    this.lead = 10,
+    this.keepBreak = false,
+    this.alarmClock = false,
+    this.status = const {},
   });
 
   final bool autoMuteEnabled;
   final bool nextClassNotifyEnabled;
-  final bool hasDndAccess;
-  final bool hasNotificationPermission;
-  final int scheduledCount;
+  final int lead;
+  final bool keepBreak;
+  final bool alarmClock;
+  final Map<String, dynamic> status;
+  bool get enabled => autoMuteEnabled || nextClassNotifyEnabled;
+  bool get limited =>
+      status['failed'] == true ||
+      status['delayed'] == true ||
+      (enabled && status['exact'] != true) ||
+      (autoMuteEnabled && status['dnd'] != true) ||
+      (nextClassNotifyEnabled && status['notifications'] != true);
 
   ClassAutomationState copyWith({
     bool? autoMuteEnabled,
     bool? nextClassNotifyEnabled,
-    bool? hasDndAccess,
-    bool? hasNotificationPermission,
-    int? scheduledCount,
-  }) {
-    return ClassAutomationState(
-      autoMuteEnabled: autoMuteEnabled ?? this.autoMuteEnabled,
-      nextClassNotifyEnabled:
-          nextClassNotifyEnabled ?? this.nextClassNotifyEnabled,
-      hasDndAccess: hasDndAccess ?? this.hasDndAccess,
-      hasNotificationPermission:
-          hasNotificationPermission ?? this.hasNotificationPermission,
-      scheduledCount: scheduledCount ?? this.scheduledCount,
-    );
-  }
+    int? lead,
+    bool? keepBreak,
+    bool? alarmClock,
+    Map<String, dynamic>? status,
+  }) =>
+      ClassAutomationState(
+        autoMuteEnabled: autoMuteEnabled ?? this.autoMuteEnabled,
+        nextClassNotifyEnabled:
+            nextClassNotifyEnabled ?? this.nextClassNotifyEnabled,
+        lead: lead ?? this.lead,
+        keepBreak: keepBreak ?? this.keepBreak,
+        alarmClock: alarmClock ?? this.alarmClock,
+        status: status ?? this.status,
+      );
 }
 
-/// 课堂智能助手（上课自动静音 / 下课恢复 + 锁屏下节课常驻通知）
 class ClassAutomationController extends StateNotifier<ClassAutomationState> {
   ClassAutomationController(this._ref) : super(const ClassAutomationState()) {
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'status' && mounted) {
+        state = state.copyWith(
+            status: Map<String, dynamic>.from(call.arguments as Map));
+      }
+    });
+    _lifecycle = AppLifecycleListener(onResume: refreshPermissions);
     _init();
   }
 
   static const _channel = MethodChannel('sgu_box/class_automation');
   static const _kAutoMute = 'sgu_box_auto_mute_enabled_v1';
   static const _kNextNotify = 'sgu_box_next_class_notify_enabled_v1';
-
+  static const _kLead = 'sgu_box_class_lead';
+  static const _kBreak = 'sgu_box_class_keep_break';
+  static const _kClock = 'sgu_box_class_alarm_clock';
+  static const leadOptions = [0, 5, 10, 15, 20, 30];
   final Ref _ref;
+  late final AppLifecycleListener _lifecycle;
   bool _initialized = false;
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    _channel.setMethodCallHandler(null);
+    super.dispose();
+  }
 
   /// 纯函数：将课表按当前学期周次与单双周展开为未来 [days] 天的精确课程时间事件
   static List<ScheduledClassEvent> expandUpcomingClassEvents({
@@ -91,16 +118,25 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
     final results = <ScheduledClassEvent>[];
     final todayBase = DateTime(now.year, now.month, now.day);
 
+    final startDay = DateTime.utc(
+        semesterStart.year, semesterStart.month, semesterStart.day);
+    final realCourses =
+        courses.where((c) => !TimetableRepository.isSample(c)).toList();
     for (var d = 0; d < days; d++) {
-      final dayDate = todayBase.add(Duration(days: d));
-      final week = SemesterCalendar.computeWeekNumber(semesterStart, dayDate);
+      final dayDate =
+          DateTime(todayBase.year, todayBase.month, todayBase.day + d);
+      final offset = DateTime.utc(dayDate.year, dayDate.month, dayDate.day)
+          .difference(startDay)
+          .inDays;
+      if (offset < 0 || offset >= 25 * 7) continue;
+      final week = offset ~/ 7 + 1;
       final weekday = dayDate.weekday;
 
-      for (final course in courses) {
+      for (final course in realCourses) {
         if (course.weekday != weekday) continue;
         if (!course.isActiveInWeek(week)) continue;
-        final startIdx = (course.startSection - 1)
-            .clamp(0, SectionTime.defaults.length - 1);
+        final startIdx =
+            (course.startSection - 1).clamp(0, SectionTime.defaults.length - 1);
         final endIdx = (course.endSection - 1)
             .clamp(startIdx, SectionTime.defaults.length - 1);
         final startClock = SectionTime.defaults[startIdx].start.split(':');
@@ -146,29 +182,41 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
 
   Future<void> _init() async {
     final prefs = await SharedPreferences.getInstance();
-    final autoMute = prefs.getBool(_kAutoMute) ?? false;
-    final nextNotify = prefs.getBool(_kNextNotify) ?? false;
-    final dnd = await _hasDndAccess();
-    final notif = await _hasNotificationPermission();
     if (!mounted) return;
-    state = state.copyWith(
-      autoMuteEnabled: autoMute,
-      nextClassNotifyEnabled: nextNotify,
-      hasDndAccess: dnd,
-      hasNotificationPermission: notif,
+    final lead = prefs.getInt(_kLead);
+    state = ClassAutomationState(
+      autoMuteEnabled: prefs.getBool(_kAutoMute) ?? false,
+      nextClassNotifyEnabled: prefs.getBool(_kNextNotify) ?? false,
+      lead: leadOptions.contains(lead) ? lead! : 10,
+      keepBreak: prefs.getBool(_kBreak) ?? false,
+      alarmClock: prefs.getBool(_kClock) ?? false,
     );
     _initialized = true;
     await syncWithTimetable();
   }
 
-  Future<void> refreshPermissions() async {
-    final dnd = await _hasDndAccess();
-    final notif = await _hasNotificationPermission();
+  Future<void> setLead(int minutes) async {
+    if (!leadOptions.contains(minutes)) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_kLead, minutes);
     if (!mounted) return;
-    state = state.copyWith(
-      hasDndAccess: dnd,
-      hasNotificationPermission: notif,
-    );
+    state = state.copyWith(lead: minutes);
+    await syncWithTimetable();
+  }
+
+  Future<void> setAlarmClock(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kClock, value);
+    if (!mounted) return;
+    state = state.copyWith(alarmClock: value);
+    await syncWithTimetable();
+  }
+
+  Future<void> setKeepBreak(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kBreak, value);
+    if (!mounted) return;
+    state = state.copyWith(keepBreak: value);
     await syncWithTimetable();
   }
 
@@ -195,7 +243,6 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
         hasPerm = await _requestNotificationPermission();
       }
       if (!mounted) return false;
-      state = state.copyWith(hasNotificationPermission: hasPerm);
       if (!hasPerm) return false;
     }
     final prefs = await SharedPreferences.getInstance();
@@ -207,27 +254,57 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
   }
 
   Future<void> syncWithTimetable() async {
-    if (!_initialized) return;
+    if (!_initialized || !mounted || !Platform.isAndroid) return;
     final timetable = _ref.read(timetableProvider);
-    final events = expandUpcomingClassEvents(
-      courses: timetable.courses,
-      semesterStart: timetable.semesterStart,
-      now: DateTime.now(),
-      days: 7,
-    );
-    if (mounted) {
-      state = state.copyWith(scheduledCount: events.length);
+    if (timetable.isLoading) return;
+    final start = timetable.semesterStart;
+    // 同步完整学期，保留已经开始的相邻课间，并支持系统时间回拨。
+    final events = state.enabled
+        ? expandUpcomingClassEvents(
+            courses: timetable.courses,
+            semesterStart: start,
+            now: DateTime(start.year, start.month, start.day),
+            days: 25 * 7,
+          )
+        : const <ScheduledClassEvent>[];
+    await _send('syncSchedule', {
+      'autoMute': state.autoMuteEnabled,
+      'nextClassNotify': state.nextClassNotifyEnabled,
+      'lead': state.lead,
+      'keepBreak': state.keepBreak,
+      'alarmClock': state.alarmClock,
+      'events': events.map((e) => e.toMap()).toList(growable: false),
+    });
+  }
+
+  Future<void> refreshPermissions() async {
+    if (_initialized && mounted && Platform.isAndroid) {
+      if (state.status['failed'] == true) {
+        await syncWithTimetable();
+      } else {
+        await _send('refresh');
+      }
     }
-    if (!Platform.isAndroid) return;
+  }
+
+  Future<void> _send(String action, [Map<String, dynamic>? input]) async {
     try {
-      await _channel.invokeMethod<bool>('syncSchedule', {
-        'autoMute': state.autoMuteEnabled,
-        'nextClassNotify': state.nextClassNotifyEnabled,
-        'events': events.map((e) => e.toMap()).toList(growable: false),
-      });
-    } catch (_) {
-      // 非 Android 或原生通道不可用时安全忽略
+      await _channel.invokeMethod<bool>(action, input);
+    } on PlatformException {
+      if (mounted) {
+        state = state.copyWith(status: {...state.status, 'failed': true});
+      }
+    } on MissingPluginException {
+      if (mounted) state = state.copyWith(status: const {'failed': true});
     }
+  }
+
+  Future<void> skip() => _send('skip', {'start': state.status['start']});
+  Future<void> pause() => _send('pause', {'start': state.status['start']});
+  Future<void> resumeToday() => _send('resumeToday');
+  Future<void> openSettings({bool exact = false}) async {
+    await _channel
+        .invokeMethod<bool>(exact ? 'openExactSettings' : 'openAppSettings');
   }
 
   Future<bool> _hasDndAccess() async {
@@ -274,8 +351,9 @@ final classAutomationProvider =
     StateNotifierProvider<ClassAutomationController, ClassAutomationState>(
   (ref) {
     final ctrl = ClassAutomationController(ref);
-    // 课表或开学日期变动时自动重排未来 7 天闹钟与常驻通知
-    ref.listen(timetableProvider, (_, __) {
+    ref.listen(
+        timetableProvider
+            .select((s) => (s.courses, s.semesterStart, s.isLoading)), (_, __) {
       ctrl.syncWithTimetable();
     });
     return ctrl;

@@ -60,7 +60,13 @@ class TimetableRepository {
   }
 
   /// 首次打开时的示例课表，方便直观体验并随时替换
-  List<Course> _sampleCourses() {
+  static bool isSample(Course course) =>
+      course.id.startsWith('sample_') &&
+      _sampleCourses().any((sample) =>
+          sample.id == course.id &&
+          Course.encodeList([sample]) == Course.encodeList([course]));
+
+  static List<Course> _sampleCourses() {
     return const [
       Course(
         id: 'sample_1',

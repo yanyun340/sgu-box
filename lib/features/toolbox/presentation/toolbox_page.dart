@@ -14,6 +14,7 @@ import '../../../core/widgets/telegram_floating_nav_bar.dart';
 import '../../../core/widgets/update_dialog.dart';
 import '../../../core/widgets/whats_new_dialog.dart';
 import '../../automation/data/class_automation_service.dart';
+import '../../automation/presentation/class_assistant.dart';
 import '../../backup/presentation/backup_sheet.dart';
 import '../../campus_map/data/sgu_campus_pois.dart';
 import '../../identity_code/data/pickup_collector_service.dart';
@@ -58,7 +59,6 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _refreshCollectorStatus();
-      ref.read(classAutomationProvider.notifier).refreshPermissions();
     }
   }
 
@@ -183,10 +183,10 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
                       ? const Color(0xFF2B204A)
                       : AppColors.purpleSoft,
                   iconFg: isDark ? const Color(0xFFC4B5FD) : AppColors.purple,
-                  title: '上课自动静音 / 下课恢复',
+                  title: '上课自动勿扰 / 下课恢复',
                   subtitle: automation.autoMuteEnabled
-                      ? '已开启 · 按课表时段自动切勿扰（近 7 天 ${automation.scheduledCount} 节课）'
-                      : '上课自动切系统勿扰，下课自动恢复原铃声',
+                      ? '已开启 · 按学期课表执行，遵循系统勿扰规则'
+                      : '仅在上课时开启，下课后退出课堂勿扰',
                   trailing: Switch.adaptive(
                     value: automation.autoMuteEnabled,
                     onChanged: (v) async {
@@ -211,7 +211,7 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
                   icon: Icons.notifications_paused_outlined,
                   iconBg: p.primarySoft,
                   iconFg: p.primary,
-                  title: '锁屏「下节课常驻通知」',
+                  title: '锁屏课程提醒',
                   subtitle: automation.nextClassNotifyEnabled
                       ? '已开启 · 锁屏与状态栏安静展示下节课教室与倒计时'
                       : '锁屏一眼看下节课教室、节次与时间，课毕自动收起',
@@ -239,6 +239,8 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
           ),
           const SizedBox(height: 20),
 
+          const AssistantSummary(),
+          const SizedBox(height: 20),
           const _SectionHeader(title: '校园速查与换机备份'),
           const SizedBox(height: 8),
           TactileCard(
