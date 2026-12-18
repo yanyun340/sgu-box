@@ -1,0 +1,247 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
+import '../../../core/theme/app_theme.dart';
+import '../data/class_automation_service.dart';
+
+String _time(int value, [String format = 'HH:mm']) =>
+    DateFormat(format).format(DateTime.fromMillisecondsSinceEpoch(value));
+
+class _Panel extends StatelessWidget {
+  const _Panel({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: context.palette.surface,
+        borderRadius: BorderRadius.circular(20),
+        clipBehavior: Clip.antiAlias,
+        child: child,
+      );
+}
+
+class AssistantSummary extends ConsumerWidget {
+  const AssistantSummary({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.watch(classAutomationProvider);
+    final status = state.status;
+    final next = status['nextWake'] as int?;
+    final start = status['start'] as int?;
+    final inClass = status['inClass'] == true;
+    final paused = status['paused'] == true;
+    final limited = state.enabled && state.limited;
+    final palette = context.palette;
+    final label = switch (true) {
+      _ when !state.enabled => '提醒与运行设置',
+      _ when status.isEmpty => '正在检查课表…',
+      _ when paused => '今日已暂停',
+      _ when limited => '运行受限 · 查看原因',
+      _ when status['muted'] == true => '课堂勿扰中',
+      _ when inClass => '上课中',
+      _ when next == null => '暂无课程',
+      _
+          when !DateUtils.isSameDay(
+              DateTime.fromMillisecondsSinceEpoch(next), DateTime.now()) =>
+        '休息中',
+      _ => '已按课表安排',
+    };
+    final details = [
+      if (state.enabled && start != null && !paused)
+        '${_time(start, 'M月d日 HH:mm')}  ${status['title']}  ${status['location'] ?? ''}'
+            .trim(),
+      if (state.enabled && next != null) '下次计划唤醒  ${_time(next, 'M月d日 HH:mm')}',
+      if (!state.enabled) '课前提醒时间、课间勿扰与运行记录',
+      if (state.enabled && next == null && !limited && !inClass && !paused)
+        '仅按真实课表运行，示例课不参与',
+      if (limited && !paused) '点此检查权限和运行记录',
+    ];
+    return _Panel(
+        child: ListTile(
+      leading: Icon(limited ? Icons.info_outline : Icons.schedule_rounded,
+          color: limited ? AppColors.warning : palette.primary),
+      title: Text(label,
+          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+      subtitle: details.isEmpty
+          ? null
+          : Text(details.join('\n'), style: const TextStyle(fontSize: 12.5)),
+      trailing: const Icon(Icons.chevron_right_rounded),
+      onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => const ClassAssistantPage(),
+      )),
+    ));
+  }
+}
+
+String _guide(String brand) {
+  switch (brand.toLowerCase()) {
+    case 'xiaomi':
+    case 'redmi':
+    case 'poco':
+      return '小米 / Redmi：手机管家 → 应用管理 → 权限 → 后台自启动。';
+    case 'huawei':
+    case 'honor':
+      return '华为 / 荣耀：设置 → 应用启动管理 → 手动管理，检查允许自启动和后台活动。';
+    case 'oppo':
+    case 'realme':
+    case 'oneplus':
+      return 'OPPO / 一加 / 真我：长按应用图标 → 应用信息 → 耗电管理，允许后台活动。再到设置 → 应用 → 自启动管理，检查自启动权限。';
+    case 'vivo':
+    case 'iqoo':
+      return 'vivo / iQOO：i 管家 → 应用管理 → 权限管理 → 自启动。';
+    default:
+      return '在手机设置中搜索「自启动」或「后台活动」，检查韶院盒子的限制。';
+  }
+}
+
+class ClassAssistantPage extends ConsumerWidget {
+  const ClassAssistantPage({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.watch(classAutomationProvider);
+    final ctrl = ref.read(classAutomationProvider.notifier);
+    final status = state.status;
+    final logs = (status['logs'] as List? ?? const []).cast<Map>();
+    final paused = status['paused'] == true;
+    final start = status['start'] as int?;
+    final today = start != null &&
+        DateUtils.isSameDay(
+            DateTime.fromMillisecondsSinceEpoch(start), DateTime.now());
+    final p = context.palette;
+    Widget permission(String key, String name, String tip, VoidCallback tap) {
+      final granted = status[key] == true;
+      return ListTile(
+        title: Text(name),
+        subtitle: Text(granted ? '已允许' : tip),
+        trailing: Icon(
+            granted ? Icons.check_circle_outline : Icons.chevron_right,
+            color: granted ? p.primary : p.textSecondary),
+        onTap: tap,
+      );
+    }
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('课堂智能助手'), actions: [
+        IconButton(
+            tooltip: '重新检查',
+            onPressed: ctrl.syncWithTimetable,
+            icon: const Icon(Icons.refresh)),
+      ]),
+      body: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
+          children: [
+            if (state.enabled && (paused || today)) ...[
+              _Panel(
+                  child: Column(children: [
+                if (paused)
+                  ListTile(
+                    title: const Text('今天已暂停，明天自动恢复'),
+                    trailing: TextButton(
+                        onPressed: ctrl.resumeToday, child: const Text('恢复')),
+                  )
+                else ...[
+                  ListTile(
+                      title: Text(status['title'] as String? ?? ''),
+                      subtitle: Text(
+                          '${_time(start!)}–${_time(status['end'] as int)}  ${status['location']}')),
+                  Wrap(spacing: 12, children: [
+                    if (status['canSkip'] == true)
+                      TextButton(
+                          onPressed: ctrl.skip,
+                          child: Text(
+                              status['inClass'] == true ? '本节结束勿扰' : '本节不勿扰')),
+                    TextButton(
+                        onPressed: ctrl.pause, child: const Text('今日暂停')),
+                  ]),
+                ],
+              ])),
+              const SizedBox(height: 16),
+            ],
+            _Panel(
+                child: Column(children: [
+              ListTile(
+                  title: const Text('课前提醒'),
+                  subtitle: const Text('仅在开启课程通知后生效'),
+                  trailing: DropdownButton<int>(
+                    value: state.lead,
+                    items: [
+                      for (final n in ClassAutomationController.leadOptions)
+                        DropdownMenuItem(
+                            value: n, child: Text(n == 0 ? '上课时' : '提前 $n 分钟'))
+                    ],
+                    onChanged: (n) {
+                      if (n != null) ctrl.setLead(n);
+                    },
+                  )),
+              SwitchListTile.adaptive(
+                  title: const Text('短课间保持勿扰'),
+                  subtitle: const Text('相邻课程间隔不超过 30 分钟时保持勿扰，默认下课就恢复。'),
+                  value: state.keepBreak,
+                  onChanged: ctrl.setKeepBreak),
+            ])),
+            const SizedBox(height: 20),
+            Text('后台运行保障', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            _Panel(
+                child: Column(children: [
+              if (status['failed'] == true)
+                ListTile(
+                    title: const Text('上次调度未完全成功'),
+                    trailing: TextButton(
+                        onPressed: ctrl.syncWithTimetable,
+                        child: const Text('重试'))),
+              permission('exact', '闹钟和提醒', '未允许时可能延迟上课或下课操作',
+                  () => ctrl.openSettings(exact: true)),
+              SwitchListTile.adaptive(
+                  title: const Text('系统闹钟模式'),
+                  subtitle: const Text(
+                      '允许后台活动后仍有延迟时再开启。需允许闹钟和提醒，系统会显示下次闹钟，可能增加耗电。助手不播放铃声。'),
+                  value: state.alarmClock,
+                  onChanged: ctrl.setAlarmClock),
+              permission(
+                  'dnd', '勿扰权限', '仅自动勿扰需要，允许后请返回开启开关', ctrl.openDndSettings),
+              permission('notifications', '课程通知', '检查应用通知及课堂通知类别',
+                  () => ctrl.openSettings()),
+              ExpansionTile(
+                  initiallyExpanded: status['delayed'] == true,
+                  title: const Text('厂商自启动与省电设置'),
+                  subtitle: Text(status['delayed'] == true
+                      ? '检测到延迟，请允许后台活动和自启动'
+                      : '如有延迟，请手动检查后台活动与自启动'),
+                  children: [
+                    Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                            '${_guide(status['manufacturer'] as String? ?? '')}\n不同系统菜单可能有差异。默认无需关闭省电优化。强行停止后需重新打开应用。')),
+                    TextButton(
+                        onPressed: () => ctrl.openSettings(),
+                        child: const Text('打开应用设置')),
+                  ]),
+            ])),
+            const SizedBox(height: 20),
+            Text('运行记录 · 最近 7 天',
+                style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            _Panel(
+                child: Column(children: [
+              if (logs.isEmpty) const ListTile(title: Text('暂无运行记录')),
+              for (final row in logs.take(8))
+                ListTile(
+                    dense: true,
+                    leading: Text(_time(row['at'] as int, 'MM/dd HH:mm')),
+                    title: Text(row['message'] as String)),
+              if (logs.length > 8)
+                ExpansionTile(title: const Text('更早记录'), children: [
+                  for (final row in logs.skip(8))
+                    ListTile(
+                        dense: true,
+                        leading: Text(_time(row['at'] as int, 'MM/dd HH:mm')),
+                        title: Text(row['message'] as String)),
+                ]),
+            ])),
+          ]),
+    );
+  }
+}

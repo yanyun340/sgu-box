@@ -9,6 +9,7 @@ import 'core/theme/app_theme.dart';
 import 'core/theme/theme_controller.dart';
 import 'core/widgets/update_dialog.dart';
 import 'core/widgets/whats_new_dialog.dart';
+import 'features/automation/data/class_automation_service.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -26,6 +27,7 @@ class _SguBoxAppState extends ConsumerState<SguBoxApp> {
   @override
   void initState() {
     super.initState();
+    ref.read(classAutomationProvider);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       QuickActionsService.init(rootNavigatorKey);
       _runStartupDialogs();

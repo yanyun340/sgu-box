@@ -95,25 +95,34 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CLASS_AUTOMATION_CHANNEL)
-            .setMethodCallHandler { call, result ->
+        val classroom = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CLASS_AUTOMATION_CHANNEL)
+        ClassAutomationManager.onChanged = { classroom.invokeMethod("status", it) }
+        classroom.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "hasDndAccess" -> result.success(hasDndAccess())
                     "openDndSettings" -> result.success(openDndSettings())
                     "hasNotificationPermission" -> result.success(hasNotificationPermission())
                     "requestNotificationPermission" -> requestNotificationPermission(result)
-                    "syncSchedule" -> {
-                        val autoMute = call.argument<Boolean>("autoMute") ?: false
-                        val nextClassNotify = call.argument<Boolean>("nextClassNotify") ?: false
-                        @Suppress("UNCHECKED_CAST")
-                        val events = call.argument<List<Map<String, Any>>>("events") ?: emptyList()
-                        ClassAutomationManager.saveAndSync(
-                            applicationContext,
-                            autoMute,
-                            nextClassNotify,
-                            events,
-                        )
-                        result.success(true)
+                    "openExactSettings" -> {
+                        val opened = Build.VERSION.SDK_INT >= 31 && runCatching {
+                            startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                Uri.parse("package:$packageName")))
+                        }.isSuccess
+                        result.success(opened || openAppSettings())
+                    }
+                    "openAppSettings" -> result.success(openAppSettings())
+                    "syncSchedule", "refresh", "skip", "pause", "resumeToday" -> {
+                        val action = when (call.method) {
+                            "skip" -> ClassAutomationManager.SKIP
+                            "pause" -> ClassAutomationManager.PAUSE
+                            else -> call.method
+                        }
+                        ClassAutomationManager.submit(
+                            applicationContext, action, call.arguments as? Map<*, *> ?: emptyMap<Any, Any>(),
+                        ) { status ->
+                            if (status == null) result.error("SCHEDULE", "调度失败", null)
+                            else result.success(true)
+                        }
                     }
                     else -> result.notImplemented()
                 }
@@ -217,6 +226,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        ClassAutomationManager.onChanged = null
         pendingSmsPermissionResult?.success(false)
         pendingSmsPermissionResult = null
         pendingNotifyPermissionResult?.success(false)
