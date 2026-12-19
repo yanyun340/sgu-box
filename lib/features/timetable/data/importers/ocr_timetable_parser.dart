@@ -1,26 +1,12 @@
 import '../../domain/course_model.dart';
 
 /// 离线 OCR 引擎抽象接口
-///
-/// 移动端接入 Google ML Kit（如 `google_mlkit_text_recognition`）时实现此接口即可，
-/// 同时保持纯 Dart 单元测试的可测性与无平台依赖。
 abstract class OfflineOcrEngine {
   /// 从本地图片路径识别并返回按行排列的文本
   Future<List<String>> recognizeLines(String imagePath);
 
   /// 当前运行环境是否已接入真实离线 OCR 引擎
   bool get isAvailable;
-}
-
-/// 默认占位 OCR 引擎（未集成原生 ML Kit 时使用，引导用户粘贴或编辑识别文本）
-class StubOfflineOcrEngine implements OfflineOcrEngine {
-  const StubOfflineOcrEngine();
-
-  @override
-  bool get isAvailable => false;
-
-  @override
-  Future<List<String>> recognizeLines(String imagePath) async => const [];
 }
 
 /// 离线 OCR 课表文本结构化解析器
@@ -99,7 +85,7 @@ class OcrTimetableParser {
       final inlineCourse = _tryParseInlineCourse(
         line,
         activeWeekday: activeWeekday,
-        id: 'ocr_${baseTs}_${results.length}',
+        id: 'ocr_${baseTs}_${results.length + (draft?.hasCoreInfo == true ? 1 : 0)}',
         colorMap: colorMap,
       );
       if (inlineCourse != null) {

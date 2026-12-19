@@ -74,4 +74,6 @@ dependencies {
     // 纯 Java 的 ZXing core：相册里的水表贴纸照片在弱光、倾斜、反色或小尺寸时
     // 比 ML Kit 更容易解出二维码；也避免为相册识别单独下载 ML Kit 模型。
     implementation("com.google.zxing:core:3.5.3")
+    // 随 APK 打包中文模型，首次导入课表截图也可以离线识别。
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 }

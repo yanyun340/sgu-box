@@ -93,6 +93,10 @@ class WakeUpParser {
         return _convertDetailList(maps);
       }
       if (decoded is Map<String, dynamic>) {
+        final shareData = decoded['shareData'];
+        if (shareData is String) {
+          return _tryParseWakeUpMultiLineJson(shareData);
+        }
         // 兼容 {courseBase: [...], courseDetails: [...]}
         final rawBase = decoded['courseBase'] ?? decoded['baseCourses'];
         final rawDetails = decoded['courseDetails'] ??
@@ -156,7 +160,7 @@ class WakeUpParser {
 
     for (var i = 0; i < items.length; i++) {
       final item = items[i];
-      final refBase = baseMap[item['id']?.toString() ?? ''];
+      final refBase = baseMap[(item['courseId'] ?? item['id'])?.toString() ?? ''];
 
       final name = (item['courseName'] ??
               item['name'] ??
@@ -167,14 +171,17 @@ class WakeUpParser {
           .trim();
       if (name.isEmpty) continue;
 
+      // 作息表和课程基础表也有 name，不能当作周一第一节的课。
       final weekday =
-          _toInt(item['day'] ?? item['weekday'] ?? item['weekDay'], fallback: 1)
-              .clamp(1, 7);
+          _toInt(item['day'] ?? item['weekday'] ?? item['weekDay'], fallback: 0);
 
       final startSection = _toInt(
         item['startNode'] ?? item['startSection'] ?? item['start'],
-        fallback: 1,
-      ).clamp(1, 12);
+        fallback: 0,
+      );
+      if (weekday < 1 || weekday > 7 || startSection < 1 || startSection > 12) {
+        continue;
+      }
 
       int endSection;
       if (item['endSection'] != null || item['endNode'] != null) {

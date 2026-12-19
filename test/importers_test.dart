@@ -712,10 +712,10 @@ END:VCALENDAR
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('ICS 日历导入'));
+      await tester.tap(find.text('课表文件导入'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('选择 .ics 文件'));
+      await tester.tap(find.text('选择课表文件'));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('sgu_schedule.ics'), findsOneWidget);

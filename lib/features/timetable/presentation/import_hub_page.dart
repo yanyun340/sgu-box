@@ -3,36 +3,37 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:image_picker/image_picker.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_bottom_sheet.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../data/importers/excel_timetable_parser.dart';
 import '../data/importers/ics_parser.dart';
+import '../data/importers/native_ocr_engine.dart';
 import '../data/importers/ocr_timetable_parser.dart';
 import '../data/importers/timetable_file_picker.dart';
 import '../data/importers/wakeup_parser.dart';
 import '../domain/course_model.dart';
+import 'ocr_import_sheet.dart';
 import 'timetable_controller.dart';
 
 /// 多渠道课表导入中心（iOS BottomSheet 表单 + TactileCard 统一触感体系）
 class ImportHubPage extends ConsumerStatefulWidget {
   const ImportHubPage({
     super.key,
-    this.ocrEngine = const StubOfflineOcrEngine(),
+    this.ocrEngine = const NativeOcrEngine(),
+    this.pickScreenshot,
     this.filePicker = const NativeTimetableFilePicker(),
   });
 
   final OfflineOcrEngine ocrEngine;
   final TimetableFilePicker filePicker;
+  final Future<String?> Function()? pickScreenshot;
 
   @override
   ConsumerState<ImportHubPage> createState() => _ImportHubPageState();
 }
 
 class _ImportHubPageState extends ConsumerState<ImportHubPage> {
-  final ImagePicker _imagePicker = ImagePicker();
-
   static const _weekdayLabels = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
   Future<void> _applyImport(
@@ -68,7 +69,6 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
     final action = await showAppModalBottomSheet<_ImportMode>(
       context: context,
       builder: (ctx) {
-        final previewList = courses.take(6).toList();
         return AppBottomSheetScaffold(
           header: Row(
             children: [
@@ -91,20 +91,13 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '以下为部分识别预览，请选择导入方式：',
+                '请核对课程、节次和周次，再选择导入方式。',
                 style: TextStyle(color: p.textSecondary, fontSize: 13),
               ),
               const SizedBox(height: 12),
-              for (var idx = 0; idx < previewList.length; idx++) ...[
+              for (var idx = 0; idx < courses.length; idx++) ...[
                 if (idx > 0) const SizedBox(height: 8),
-                _buildPreviewTile(p, previewList[idx]),
-              ],
-              if (courses.length > previewList.length) ...[
-                const SizedBox(height: 8),
-                Text(
-                  '还有 ${courses.length - previewList.length} 门课程未展开显示',
-                  style: TextStyle(color: p.textTertiary, fontSize: 12),
-                ),
+                _buildPreviewTile(p, courses[idx]),
               ],
             ],
           ),
@@ -129,7 +122,7 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
       },
     );
 
-    if (action == null) return;
+    if (!mounted || action == null) return;
     await _applyImport(
       courses,
       replace: action == _ImportMode.replace,
@@ -155,8 +148,6 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
         children: [
           Text(
             c.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: p.textPrimary,
               fontWeight: FontWeight.w600,
@@ -167,8 +158,6 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
           Text(
             '${_weekdayLabels[c.weekday]} 第${c.startSection}-${c.endSection}节 · ${c.startWeek}-${c.endWeek}周$parityTag'
             '${c.location.isNotEmpty ? ' · ${c.location}' : ''}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: p.textSecondary,
               fontSize: 12,
@@ -179,115 +168,17 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
     );
   }
 
-  Future<void> _openPasteImportDialog({
-    required String title,
-    required String subtitle,
-    required String hintText,
-    required String sourceLabel,
-    required String emptyErrorText,
-    required List<Course> Function(String raw) parser,
-  }) async {
-    final controller = TextEditingController();
-    final p = context.palette;
-    String? errorText;
-
-    final rawText = await showAppModalBottomSheet<String>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => AppBottomSheetScaffold(
-          header: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  title,
-                  style: TextStyle(
-                    color: p.textPrimary,
-                    fontSize: 17.5,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              TextButton.icon(
-                onPressed: () async {
-                  final data = await Clipboard.getData(Clipboard.kTextPlain);
-                  if (data?.text != null && data!.text!.isNotEmpty) {
-                    controller.text = data.text!;
-                    if (errorText != null) {
-                      setModalState(() => errorText = null);
-                    }
-                  }
-                },
-                icon: Icon(Icons.content_paste_rounded,
-                    size: 16, color: p.primary),
-                label: const Text('粘贴'),
-              ),
-            ],
-          ),
-          body: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                subtitle,
-                style: TextStyle(color: p.textSecondary, fontSize: 13),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: controller,
-                maxLines: 8,
-                minLines: 5,
-                onChanged: (_) {
-                  if (errorText != null) {
-                    setModalState(() => errorText = null);
-                  }
-                },
-                style: TextStyle(color: p.textPrimary, fontSize: 13),
-                decoration: InputDecoration(
-                  hintText: hintText,
-                  hintStyle: TextStyle(color: p.textTertiary, fontSize: 12),
-                  errorText: errorText,
-                ),
-              ),
-            ],
-          ),
-          footer: SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              onPressed: () {
-                if (controller.text.trim().isEmpty) {
-                  setModalState(() => errorText = emptyErrorText);
-                  return;
-                }
-                Navigator.of(ctx).pop(controller.text);
-              },
-              child: const Text('解析并预览'),
-            ),
-          ),
-        ),
-      ),
-    );
-
-    controller.dispose();
-    if (rawText == null || rawText.trim().isEmpty || !mounted) return;
-
-    final parsed = parser(rawText);
-    if (parsed.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('未能从 $sourceLabel 内容中识别到有效课程，请检查格式后重试'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
-    }
-
-    await _showPreviewAndConfirm(sourceLabel: sourceLabel, courses: parsed);
-  }
-
-  Future<void> _openIcsImportDialog() async {
+  Future<void> _openScheduleFileDialog() async {
     final controller = TextEditingController();
     final p = context.palette;
     final semesterStart = ref.read(timetableProvider).semesterStart;
+
+    List<Course> parseSchedule(String text) {
+      if (text.trimLeft().toUpperCase().startsWith('BEGIN:')) {
+        return IcsParser.parse(text, semesterStart: semesterStart);
+      }
+      return WakeUpParser.parse(text);
+    }
 
     String? pickedFileName;
     List<Course>? pickedFileCourses;
@@ -300,7 +191,7 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) => AppBottomSheetScaffold(
           header: Text(
-            'ICS 日历导入',
+            '课表文件导入',
             style: TextStyle(
               color: p.textPrimary,
               fontSize: 17.5,
@@ -312,7 +203,7 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '可直接提交本地 .ics 日历文件，或在下方粘贴标准 iCalendar 文本内容：',
+                '选择 .ics 日历、.wakeup_schedule 或 JSON 文件，也可以粘贴课表内容。若只有分享口令，请先在 WakeUp 中导入并导出日历。',
                 style: TextStyle(color: p.textSecondary, fontSize: 13),
               ),
               const SizedBox(height: 12),
@@ -329,17 +220,22 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
                               });
                               try {
                                 final picked = await widget.filePicker.pickFile(
-                                  allowedExtensions: const ['ics', 'ical', 'txt'],
+                                  allowedExtensions: const [
+                                    'ics',
+                                    'ical',
+                                    'wakeup_schedule',
+                                    'json',
+                                    'txt'
+                                  ],
                                 );
                                 if (!ctx.mounted) return;
                                 if (picked == null) {
                                   setModalState(() => pickingFile = false);
                                   return;
                                 }
-                                final parsed = IcsParser.parseBytes(
-                                  picked.bytes,
-                                  semesterStart: semesterStart,
-                                );
+                                controller.clear();
+                                final parsed = parseSchedule(
+                                    IcsParser.decodeBytes(picked.bytes));
                                 if (parsed.isEmpty) {
                                   setModalState(() {
                                     pickingFile = false;
@@ -347,7 +243,7 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
                                     pickedFileCourses = null;
                                     statusNote = null;
                                     errorText =
-                                        '未能从「${picked.name}」识别到有效课程，请确认文件为标准 .ics 日历文件';
+                                        '未能从「${picked.name}」识别到有效课程，请选择日历或 WakeUp 课表文件';
                                   });
                                   return;
                                 }
@@ -369,7 +265,7 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
                                 if (!ctx.mounted) return;
                                 setModalState(() {
                                   pickingFile = false;
-                                  errorText = '读取 .ics 文件失败：$e';
+                                  errorText = '文件读取失败，请检查格式后重试';
                                 });
                               }
                             },
@@ -385,25 +281,28 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
                           : Icon(Icons.upload_file_rounded,
                               size: 18, color: p.primary),
                       label: Text(
-                        pickedFileName == null ? '选择 .ics 文件' : '重新选择 .ics 文件',
+                        pickedFileName == null ? '选择课表文件' : '重新选择课表文件',
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   IconButton.outlined(
                     tooltip: '从剪贴板粘贴',
-                    onPressed: () async {
-                      final data =
-                          await Clipboard.getData(Clipboard.kTextPlain);
-                      if (data?.text != null && data!.text!.isNotEmpty) {
-                        controller.text = data.text!;
-                        setModalState(() {
-                          pickedFileCourses = null;
-                          statusNote = null;
-                          errorText = null;
-                        });
-                      }
-                    },
+                    onPressed: pickingFile
+                        ? null
+                        : () async {
+                            final data =
+                                await Clipboard.getData(Clipboard.kTextPlain);
+                            if (!ctx.mounted || pickingFile) return;
+                            if (data?.text != null && data!.text!.isNotEmpty) {
+                              controller.text = data.text!;
+                              setModalState(() {
+                                pickedFileCourses = null;
+                                statusNote = null;
+                                errorText = null;
+                              });
+                            }
+                          },
                     icon: Icon(Icons.content_paste_rounded,
                         size: 18, color: p.primary),
                   ),
@@ -437,6 +336,7 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
               const SizedBox(height: 12),
               TextField(
                 controller: controller,
+                readOnly: pickingFile,
                 maxLines: 7,
                 minLines: 4,
                 onChanged: (_) {
@@ -455,6 +355,7 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
                   hintText:
                       '或在此粘贴 .ics 内容：\nBEGIN:VEVENT\nSUMMARY:高等数学\nLOCATION:教一302\nDESCRIPTION:教师：张伟\nDTSTART:20260907T082000\nDTEND:20260907T100000\nEND:VEVENT',
                   hintStyle: TextStyle(color: p.textTertiary, fontSize: 12),
+                  errorMaxLines: 3,
                   errorText: errorText,
                 ),
               ),
@@ -468,13 +369,10 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
                   : () {
                       final raw = controller.text.trim();
                       if (raw.isNotEmpty) {
-                        final parsed = IcsParser.parse(
-                          raw,
-                          semesterStart: semesterStart,
-                        );
+                        final parsed = parseSchedule(raw);
                         if (parsed.isEmpty) {
                           setModalState(
-                            () => errorText = '未能从粘贴的 ICS 内容中识别到有效课程，请检查格式后重试',
+                            () => errorText = '未识别到课程，请粘贴日历或课表数据，无法直接读取分享口令',
                           );
                           return;
                         }
@@ -487,7 +385,7 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
                         return;
                       }
                       setModalState(
-                        () => errorText = '请先选择 .ics 文件或粘贴 .ics 日历内容',
+                        () => errorText = '请先选择课表文件或粘贴课表内容',
                       );
                     },
               child: Text(
@@ -503,7 +401,7 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
 
     controller.dispose();
     if (resultCourses == null || resultCourses.isEmpty || !mounted) return;
-    await _showPreviewAndConfirm(sourceLabel: 'ICS 日历', courses: resultCourses);
+    await _showPreviewAndConfirm(sourceLabel: '课表文件', courses: resultCourses);
   }
 
   Future<void> _openExcelImportDialog() async {
@@ -739,161 +637,18 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
     );
 
     if (resultCourses == null || resultCourses.isEmpty || !mounted) return;
-    await _showPreviewAndConfirm(sourceLabel: 'Excel 表格', courses: resultCourses);
+    await _showPreviewAndConfirm(
+        sourceLabel: 'Excel 表格', courses: resultCourses);
   }
 
   Future<void> _openOcrImportDialog() async {
-    final textController = TextEditingController();
-    final p = context.palette;
-    String? pickedFileName;
-    bool recognizing = false;
-    String? statusNote;
-    String? errorText;
-
-    final rawText = await showAppModalBottomSheet<String>(
+    final courses = await showAppModalBottomSheet<List<Course>>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => AppBottomSheetScaffold(
-          header: Text(
-            '截图 / OCR 文本智能导入',
-            style: TextStyle(
-              color: p.textPrimary,
-              fontSize: 17.5,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          body: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '选择课表截图或直接粘贴识图文本，自动提取星期、节次、周次、教室与教师。',
-                style: TextStyle(color: p.textSecondary, fontSize: 13),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: recognizing
-                          ? null
-                          : () async {
-                              final picked = await _imagePicker.pickImage(
-                                source: ImageSource.gallery,
-                              );
-                              if (picked == null) return;
-                              setModalState(() {
-                                pickedFileName = picked.name;
-                                recognizing = true;
-                                statusNote = null;
-                              });
-                              if (widget.ocrEngine.isAvailable) {
-                                final lines = await widget.ocrEngine
-                                    .recognizeLines(picked.path);
-                                textController.text = lines.join('\n');
-                                setModalState(() {
-                                  recognizing = false;
-                                  statusNote = lines.isEmpty
-                                      ? '未在图片中识别到文字，请手动粘贴或补充'
-                                      : '已完成离线 OCR 识别，可校对下方文本';
-                                });
-                              } else {
-                                setModalState(() {
-                                  recognizing = false;
-                                  statusNote =
-                                      '已选择截图（$pickedFileName），当前环境未启用本地 OCR 插件，请粘贴系统/微信识图文本后解析';
-                                });
-                              }
-                            },
-                      icon: Icon(Icons.photo_library_outlined,
-                          size: 18, color: p.primary),
-                      label: Text(
-                        pickedFileName == null ? '选择课表截图' : '重新选择截图',
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.outlined(
-                    tooltip: '从剪贴板粘贴',
-                    onPressed: () async {
-                      final data =
-                          await Clipboard.getData(Clipboard.kTextPlain);
-                      if (data?.text != null && data!.text!.isNotEmpty) {
-                        textController.text = data.text!;
-                      }
-                    },
-                    icon: Icon(Icons.content_paste_rounded,
-                        size: 18, color: p.primary),
-                  ),
-                ],
-              ),
-              if (statusNote != null) ...[
-                const SizedBox(height: 10),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: p.primarySoft,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    statusNote!,
-                    style: TextStyle(color: p.primary, fontSize: 12),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 12),
-              TextField(
-                controller: textController,
-                maxLines: 8,
-                minLines: 5,
-                onChanged: (_) {
-                  if (errorText != null) {
-                    setModalState(() => errorText = null);
-                  }
-                },
-                style: TextStyle(color: p.textPrimary, fontSize: 13),
-                decoration: InputDecoration(
-                  hintText:
-                      '示例：\n周一\n高等数学\n1-2节 1-16周 @教一302 张老师\n\n周三\n大学物理 第3-4节 1-15周(单) 实验楼B208 李教授',
-                  hintStyle: TextStyle(color: p.textTertiary, fontSize: 12),
-                  errorText: errorText,
-                ),
-              ),
-            ],
-          ),
-          footer: SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              onPressed: () {
-                if (textController.text.trim().isEmpty) {
-                  setModalState(() => errorText = '请先选择截图或粘贴 OCR 课表文本');
-                  return;
-                }
-                Navigator.of(ctx).pop(textController.text);
-              },
-              child: const Text('解析并预览'),
-            ),
-          ),
-        ),
-      ),
+      builder: (_) => OcrImportSheet(
+          engine: widget.ocrEngine, pickScreenshot: widget.pickScreenshot),
     );
-
-    textController.dispose();
-    if (rawText == null || rawText.trim().isEmpty || !mounted) return;
-
-    final parsed = OcrTimetableParser.parseText(rawText);
-    if (parsed.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('未能从 OCR 文本中识别到有效课程，请确认包含星期、课程名与节次（如 1-2节）'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
-    }
-
-    await _showPreviewAndConfirm(sourceLabel: 'OCR 文本', courses: parsed);
+    if (!mounted || courses == null || courses.isEmpty) return;
+    await _showPreviewAndConfirm(sourceLabel: '课表截图或文本', courses: courses);
   }
 
   @override
@@ -940,7 +695,7 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '支持教务直连、Excel 表格、ICS 日历、WakeUp、截图 OCR 与学习通同步',
+                        '支持教务直连、Excel 表格、课表文件、截图 OCR 与学习通同步',
                         style: TextStyle(
                           color: p.textSecondary,
                           fontSize: 12.5,
@@ -975,27 +730,10 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
           _ImportChannelCard(
             icon: Icons.event_note_rounded,
             accentColor: AppColors.accent,
-            title: 'ICS 日历导入',
-            subtitle: '支持直接提交 .ics 文件或粘贴日历文本，自动映射节次与单双周',
-            badge: 'iCal',
-            onTap: _openIcsImportDialog,
-          ),
-          const SizedBox(height: 10),
-          _ImportChannelCard(
-            icon: Icons.schedule_send_rounded,
-            accentColor: AppColors.purple,
-            title: 'WakeUp 课表导入',
-            subtitle: '粘贴 WakeUp 导出的 JSON 或课表分享文本',
-            badge: 'WakeUp',
-            onTap: () => _openPasteImportDialog(
-              title: 'WakeUp 课表导入',
-              subtitle: '支持 WakeUp 多行 JSON、课程数组或课表文本块：',
-              hintText:
-                  '[{"courseName":"数据结构","day":1,"startNode":1,"step":2,"startWeek":1,"endWeek":16,"room":"实验楼B208","teacher":"李明"}]',
-              sourceLabel: 'WakeUp 课表',
-              emptyErrorText: '请先粘贴 WakeUp 课表内容',
-              parser: WakeUpParser.parse,
-            ),
+            title: '课表文件导入',
+            subtitle: '选择 ICS 日历或 WakeUp 导出的本地课表文件',
+            badge: '文件',
+            onTap: _openScheduleFileDialog,
           ),
           const SizedBox(height: 10),
           _ImportChannelCard(
