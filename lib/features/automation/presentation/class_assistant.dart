@@ -95,11 +95,124 @@ String _guide(String brand) {
   }
 }
 
-class ClassAssistantPage extends ConsumerWidget {
+class _LeadTimePicker extends StatelessWidget {
+  const _LeadTimePicker({
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+
+  final int value;
+  final List<int> options;
+  final ValueChanged<int> onChanged;
+
+  String _label(int minutes) => minutes == 0 ? '上课时' : '提前 $minutes 分钟';
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      '课前提醒',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '仅在开启课程通知后生效',
+                      style: TextStyle(color: p.textSecondary, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: p.primarySoft,
+                  borderRadius: BorderRadius.circular(99),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  child: Text(
+                    _label(value),
+                    style: TextStyle(
+                      color: p.primary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final option in options)
+                ChoiceChip(
+                  label: Text(_label(option)),
+                  selected: option == value,
+                  onSelected: (_) => onChanged(option),
+                  showCheckmark: false,
+                  labelStyle: TextStyle(
+                    color: option == value ? p.primary : p.textSecondary,
+                    fontSize: 12.5,
+                    fontWeight:
+                        option == value ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                  selectedColor: p.primarySoft,
+                  backgroundColor: p.surfaceMuted.withValues(alpha: 0.55),
+                  side: BorderSide(
+                    color: option == value ? p.primary : p.border,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class ClassAssistantPage extends ConsumerStatefulWidget {
   const ClassAssistantPage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ClassAssistantPage> createState() => _ClassAssistantPageState();
+}
+
+class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
+  final _vendorSectionKey = GlobalKey();
+
+  void _revealVendorGuide() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = _vendorSectionKey.currentContext;
+      if (!mounted || target == null) return;
+      Scrollable.ensureVisible(
+        target,
+        alignment: 0.12,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final state = ref.watch(classAutomationProvider);
     final ctrl = ref.read(classAutomationProvider.notifier);
     final status = state.status;
@@ -164,20 +277,11 @@ class ClassAssistantPage extends ConsumerWidget {
             ],
             _Panel(
                 child: Column(children: [
-              ListTile(
-                  title: const Text('课前提醒'),
-                  subtitle: const Text('仅在开启课程通知后生效'),
-                  trailing: DropdownButton<int>(
-                    value: state.lead,
-                    items: [
-                      for (final n in ClassAutomationController.leadOptions)
-                        DropdownMenuItem(
-                            value: n, child: Text(n == 0 ? '上课时' : '提前 $n 分钟'))
-                    ],
-                    onChanged: (n) {
-                      if (n != null) ctrl.setLead(n);
-                    },
-                  )),
+              _LeadTimePicker(
+                value: state.lead,
+                options: ClassAutomationController.leadOptions,
+                onChanged: ctrl.setLead,
+              ),
               SwitchListTile.adaptive(
                   title: const Text('短课间保持勿扰'),
                   subtitle: const Text('相邻课程间隔不超过 30 分钟时保持勿扰，默认下课就恢复。'),
@@ -209,12 +313,14 @@ class ClassAssistantPage extends ConsumerWidget {
                   () => ctrl.openSettings()),
               ExpansionTile(
                   initiallyExpanded: status['delayed'] == true,
+                  onExpansionChanged: (_) => _revealVendorGuide(),
                   title: const Text('厂商自启动与省电设置'),
                   subtitle: Text(status['delayed'] == true
                       ? '检测到延迟，请允许后台活动和自启动'
                       : '如有延迟，请手动检查后台活动与自启动'),
                   children: [
                     Padding(
+                        key: _vendorSectionKey,
                         padding: const EdgeInsets.all(16),
                         child: Text(
                             '${_guide(status['manufacturer'] as String? ?? '')}\n不同系统菜单可能有差异。默认无需关闭省电优化。强行停止后需重新打开应用。')),
