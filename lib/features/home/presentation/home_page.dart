@@ -128,12 +128,11 @@ class _WaterShortcut extends ConsumerWidget {
                   Icons.account_balance_wallet_outlined,
                   color: p.textSecondary,
                 ),
-                title: const Text('充值 / 换绑：跳转塔内生活小程序'),
+                title: const Text('充值 / 换绑：复制「塔内生活」去微信'),
                 onTap: () {
                   Navigator.pop(ctx);
-                  LaunchService.openWeChatMiniProgram(
+                  LaunchService.openWeChatMiniProgramBySearch(
                     context,
-                    appId: 'wx84732f48e1b8578f',
                     miniProgramName: '塔内生活',
                   );
                 },

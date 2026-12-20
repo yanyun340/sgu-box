@@ -77,10 +77,20 @@ class WaterDevice {
     return displayName.isNotEmpty ? displayName : vendor.displayName;
   }
 
+  /// 塔内生活客户端允许开水的最低预扣门槛（元）
+  static const double taneiMinStartBalance = 2.0;
+
+  /// 实际用于开水校验与提示的预扣门槛（塔内生活忽略服务端返回值与旧缓存，客户端统一按 2.00 元预检；趣智校园沿用服务端值）
+  double? get effectiveWithholdFee {
+    if (vendor == WaterVendor.tanei) return taneiMinStartBalance;
+    return withholdFee;
+  }
+
   /// 余额是否低于预扣门槛（仅在两项均已知时判断）
   bool get isBalanceInsufficient {
-    if (balance == null || withholdFee == null) return false;
-    return balance! < withholdFee!;
+    final threshold = effectiveWithholdFee;
+    if (balance == null || threshold == null) return false;
+    return balance! < threshold;
   }
 
   WaterDevice copyWith({

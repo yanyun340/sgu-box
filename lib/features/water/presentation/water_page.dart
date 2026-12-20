@@ -750,6 +750,15 @@ class _WaterPageState extends ConsumerState<WaterPage>
                 color: p.textSecondary,
               ),
             ),
+          ] else if (!isInUse && device != null && !device.isSupplyOpen) ...[
+            const SizedBox(height: 10),
+            Text(
+              '当前非供水时段，仍可开水（管路剩余热水可能不多）',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: p.textSecondary,
+              ),
+            ),
           ],
         ],
       ),
@@ -878,18 +887,14 @@ class _WaterPageState extends ConsumerState<WaterPage>
     );
   }
 
-  /// 塔内生活微信小程序 AppId（用于余额充值、换绑宿舍等一键直跳）
-  static const String _taneiWeChatAppId = 'wx84732f48e1b8578f';
-
   Widget _buildFallbackCard(BuildContext context, WaterVendor vendor) {
     final p = context.palette;
     final isTanei = vendor == WaterVendor.tanei;
     return TactileCard(
       onTap: () {
         if (isTanei) {
-          LaunchService.openWeChatMiniProgram(
+          LaunchService.openWeChatMiniProgramBySearch(
             context,
-            appId: _taneiWeChatAppId,
             miniProgramName: '塔内生活',
           );
         } else {
@@ -910,7 +915,7 @@ class _WaterPageState extends ConsumerState<WaterPage>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  isTanei ? '余额充值 / 换绑宿舍（跳转塔内生活）' : '余额充值 / 官方小程序（跳转趣智校园）',
+                  isTanei ? '余额充值 / 换绑宿舍（打开塔内生活）' : '余额充值 / 官方小程序（跳转趣智校园）',
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
@@ -920,7 +925,7 @@ class _WaterPageState extends ConsumerState<WaterPage>
                 const SizedBox(height: 2),
                 Text(
                   isTanei
-                      ? '一键直达「塔内生活」微信小程序，支持充值与绑定宿舍'
+                      ? '自动复制「塔内生活」并打开微信，搜索进入充值与换绑宿舍'
                       : '云端水表可直接在本页控水；一键直达支付宝「趣智校园」官方小程序充值，蓝牙款也可在小程序开阀',
                   style: TextStyle(fontSize: 11.5, color: p.textTertiary),
                 ),

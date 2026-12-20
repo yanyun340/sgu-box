@@ -67,6 +67,37 @@ class LaunchService {
     );
   }
 
+  /// 复制小程序名并打开微信（用于未开启明文 URL Scheme 白名单的第三方小程序，避免落入微信报错页）
+  static Future<void> openWeChatMiniProgramBySearch(
+    BuildContext context, {
+    required String miniProgramName,
+    String? hint,
+  }) async {
+    var copied = false;
+    try {
+      await Clipboard.setData(ClipboardData(text: miniProgramName));
+      copied = true;
+    } catch (_) {
+      // 剪贴板写入偶发失败时仍继续拉起微信
+    }
+    if (!context.mounted) return;
+    _showHint(
+      context,
+      copied
+          ? (hint ?? '已复制「$miniProgramName」，请在微信顶部搜索进入')
+          : '未能自动复制名称，请在微信搜索「$miniProgramName」进入',
+    );
+    await openAppByPackages(
+      context,
+      packages: const ['com.tencent.mm'],
+      appName: '微信',
+      fallbackScheme: 'weixin://',
+      notFoundHint: copied
+          ? '未检测到微信客户端，已复制「$miniProgramName」'
+          : '未检测到微信客户端，请先安装',
+    );
+  }
+
   /// 通过微信明文 URL Scheme 直接跳转指定微信小程序；失败时降级为复制名称 + 打开微信
   static Future<void> openWeChatMiniProgram(
     BuildContext context, {
@@ -78,17 +109,13 @@ class LaunchService {
     if (uri != null && await _tryLaunch(uri)) {
       return;
     }
+    if (!context.mounted) return;
 
-    await Clipboard.setData(ClipboardData(text: miniProgramName));
-    if (context.mounted) {
-      _showHint(context, '未能直接跳转，已复制「$miniProgramName」，请在微信搜索进入');
-      await openAppByPackages(
-        context,
-        packages: const ['com.tencent.mm'],
-        appName: '微信',
-        fallbackScheme: 'weixin://',
-      );
-    }
+    await openWeChatMiniProgramBySearch(
+      context,
+      miniProgramName: miniProgramName,
+      hint: '未能直接跳转，已复制「$miniProgramName」，请在微信搜索进入',
+    );
   }
 
   /// 通用按 Android 包名 + URL Scheme 唤起外部 App
@@ -97,6 +124,7 @@ class LaunchService {
     required List<String> packages,
     required String appName,
     String? fallbackScheme,
+    String? notFoundHint,
   }) async {
     if (_isAndroid) {
       final opened = await _openAndroidPackages(packages);
@@ -106,7 +134,7 @@ class LaunchService {
       if (await _tryLaunch(Uri.parse(fallbackScheme))) return;
     }
     if (context.mounted) {
-      _showHint(context, '未检测到 $appName 客户端，请先安装');
+      _showHint(context, notFoundHint ?? '未检测到 $appName 客户端，请先安装');
     }
   }
 

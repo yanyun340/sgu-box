@@ -46,7 +46,7 @@ class VendorWaterState {
     if (!loggedIn || isBusy || isInUse || startCooldownSec > 0) return false;
     final d = device;
     if (d == null || d.imeiOrSn.isEmpty) return false;
-    if (d.isBleOnly || !d.isOnline || !d.isSupplyOpen) return false;
+    if (d.isBleOnly || !d.isOnline) return false;
     if (d.isBalanceInsufficient) return false;
     return true;
   }
@@ -62,13 +62,9 @@ class VendorWaterState {
     }
     if (d.isBleOnly) return '该水表为蓝牙水表，请使用下方「支付宝免广告直达」开启';
     if (!d.isOnline) return '水表当前离线（${d.statusDesc}），请稍后刷新重试';
-    if (!d.isSupplyOpen) {
-      final times =
-          d.supplyTimes.isNotEmpty ? '（${d.supplyTimes.join(' / ')}）' : '';
-      return '当前非供水时段$times';
-    }
     if (d.isBalanceInsufficient) {
-      return '余额不足（当前 ¥${d.balance!.toStringAsFixed(2)}，需 ≥ ¥${d.withholdFee!.toStringAsFixed(2)} 预扣）';
+      final threshold = d.effectiveWithholdFee!;
+      return '余额不足（当前 ¥${d.balance!.toStringAsFixed(2)}，需 ≥ ¥${threshold.toStringAsFixed(2)} 预扣）';
     }
     if (startCooldownSec > 0) {
       return '刚下发过开阀指令，请确认出水状态（${startCooldownSec}s）';
@@ -168,8 +164,12 @@ class WaterState {
     final dev = pref.device;
     if (pref.loggedIn && dev != null && dev.imeiOrSn.isNotEmpty) {
       if (dev.isBleOnly) return '蓝牙表 · 支付宝直达';
-      if (!dev.isSupplyOpen) return '非供水时段';
       if (!dev.isOnline) return '水表离线';
+      if (!dev.isSupplyOpen) {
+        return dev.balance != null
+            ? '非供水 · ¥${dev.balance!.toStringAsFixed(2)}'
+            : '非供水 · 可开水';
+      }
       if (dev.balance != null) {
         return '余额 ¥${dev.balance!.toStringAsFixed(2)}';
       }

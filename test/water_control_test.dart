@@ -1,8 +1,9 @@
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sgu_box/core/services/launch_service.dart';
 import 'package:sgu_box/core/theme/app_theme.dart';
 import 'package:sgu_box/features/home/presentation/home_page.dart';
 import 'package:sgu_box/features/laundry/data/laundry_repository.dart';
@@ -542,6 +543,125 @@ void main() {
       expect(controller.state.stateFor(WaterVendor.tanei).loggedIn, isFalse);
       expect(await store.loadCredentials(WaterVendor.tanei), isNull);
     });
+
+    test('塔内生活预扣门槛按 2.00 元判断，兼容旧缓存的 5.00 元，趣智校园沿用服务端值', () async {
+      // 模拟服务端或旧缓存返回 withholdFee: 5.0，余额 3.94 应允许开水
+      tanei.device = sampleDevice(balance: 3.94);
+      await controller.refreshVendor(WaterVendor.tanei);
+      var st = controller.state.stateFor(WaterVendor.tanei);
+      expect(st.device?.withholdFee, 5.0);
+      expect(st.device?.effectiveWithholdFee, 2.0);
+      expect(st.device?.isBalanceInsufficient, isFalse);
+      expect(st.canStartWater, isTrue);
+      expect(st.startBlockedReason, isNull);
+
+      // 恰好等于 2.00 元应允许开水
+      tanei.device = sampleDevice(balance: 2.00);
+      await controller.refreshVendor(WaterVendor.tanei);
+      expect(controller.state.stateFor(WaterVendor.tanei).canStartWater, isTrue);
+
+      // 低于 2.00 元拦截并提示 ¥2.00 预扣
+      tanei.device = sampleDevice(balance: 1.99);
+      await controller.refreshVendor(WaterVendor.tanei);
+      st = controller.state.stateFor(WaterVendor.tanei);
+      expect(st.canStartWater, isFalse);
+      expect(st.startBlockedReason, '余额不足（当前 ¥1.99，需 ≥ ¥2.00 预扣）');
+
+      // 塔内生活尚未拉取到 withholdFee 时也按 2.00 元拦截
+      tanei.device = const WaterDevice(
+        vendor: WaterVendor.tanei,
+        deviceId: 'dev1',
+        imeiOrSn: '860000000000001',
+        displayName: '丁香苑A 606',
+        balance: 1.50,
+      );
+      await controller.refreshVendor(WaterVendor.tanei);
+      st = controller.state.stateFor(WaterVendor.tanei);
+      expect(st.device?.effectiveWithholdFee, 2.0);
+      expect(st.canStartWater, isFalse);
+      expect(st.startBlockedReason, contains('需 ≥ ¥2.00 预扣'));
+
+      // 余额未知时不误判为不足
+      const nullBalDev = WaterDevice(
+        vendor: WaterVendor.tanei,
+        deviceId: 'dev1',
+        imeiOrSn: '860000000000001',
+        displayName: '丁香苑A 606',
+        withholdFee: 5.0,
+      );
+      expect(nullBalDev.isBalanceInsufficient, isFalse);
+
+      // 趣智校园仍按服务端返回的 withholdFee (5.0) 判定
+      await store.saveCredentials(
+        const WaterCredentials(
+          vendor: WaterVendor.quzhi,
+          phone: '13800138000',
+          token: 'qz_tok',
+          accountId: '1',
+          projectId: '2',
+        ),
+      );
+      quzhi.device = const WaterDevice(
+        vendor: WaterVendor.quzhi,
+        deviceId: 'qz1',
+        imeiOrSn: 'AA:BB:CC:DD:EE:FF',
+        displayName: '丹枫苑3栋405',
+        balance: 3.94,
+        withholdFee: 5.0,
+      );
+      final qzCtrl = WaterController(
+        store: store,
+        clients: {WaterVendor.tanei: tanei, WaterVendor.quzhi: quzhi},
+        clock: () => fakeNow,
+        pollInterval: const Duration(hours: 1),
+        autoInit: false,
+      );
+      addTearDown(qzCtrl.dispose);
+      await qzCtrl.init();
+      await qzCtrl.refreshVendor(WaterVendor.quzhi);
+      final qzSt = qzCtrl.state.stateFor(WaterVendor.quzhi);
+      expect(qzSt.device?.effectiveWithholdFee, 5.0);
+      expect(qzSt.canStartWater, isFalse);
+      expect(qzSt.startBlockedReason, '余额不足（当前 ¥3.94，需 ≥ ¥5.00 预扣）');
+    });
+
+    test('非供水时段允许 24 小时开水，并保留离线拦截与首页摘要状态', () async {
+      // 非供水 + 在线 + 余额 3.94（旧缓存 withholdFee: 5.0）
+      tanei.device = sampleDevice(balance: 3.94).copyWith(isSupplyOpen: false);
+      await controller.refreshVendor(WaterVendor.tanei);
+      expect(controller.state.stateFor(WaterVendor.tanei).canStartWater, isTrue);
+      expect(
+        controller.state.stateFor(WaterVendor.tanei).startBlockedReason,
+        isNull,
+      );
+      expect(controller.state.homeSummaryText, '非供水 · ¥3.94');
+      expect(await controller.startWater(WaterVendor.tanei), isTrue);
+      expect(tanei.startCalls, 1);
+
+      // 停水后验证无余额摘要与离线优先于非供水
+      await controller.stopWater(WaterVendor.tanei);
+      tanei.device = const WaterDevice(
+        vendor: WaterVendor.tanei,
+        deviceId: 'dev1',
+        imeiOrSn: '860000000000001',
+        displayName: '丁香苑A 606',
+        isSupplyOpen: false,
+      );
+      await controller.refreshVendor(WaterVendor.tanei);
+      expect(controller.state.homeSummaryText, '非供水 · 可开水');
+
+      tanei.device = sampleDevice(balance: 10.0).copyWith(
+        isSupplyOpen: false,
+        isOnline: false,
+        statusDesc: '离线',
+      );
+      await controller.refreshVendor(WaterVendor.tanei);
+      expect(controller.state.homeSummaryText, '水表离线');
+      expect(
+        controller.state.stateFor(WaterVendor.tanei).canStartWater,
+        isFalse,
+      );
+    });
   });
 
   testWidgets('首页热水和洗衣卡片独立更新，不重建今日课程', (tester) async {
@@ -668,5 +788,253 @@ void main() {
       expect(find.text('登录趣智校园'), findsOneWidget);
       expect(find.text('改用密码登录'), findsOneWidget);
     });
+
+    testWidgets('塔内生活非供水且余额 ¥3.94 时保留供水时段并允许一键开水，低于 ¥2.00 提示预扣门槛',
+        (tester) async {
+      final store = _MemoryWaterStore();
+      await store.saveCredentials(
+        const WaterCredentials(
+          vendor: WaterVendor.tanei,
+          phone: '13800138000',
+          token: 'valid_jwt',
+        ),
+      );
+      var fakeNow = DateTime(2026, 12, 20, 20, 40);
+      final tanei = _FakeWaterClient(WaterVendor.tanei)
+        ..device = const WaterDevice(
+          vendor: WaterVendor.tanei,
+          deviceId: 'dev1',
+          imeiOrSn: '860000000000001',
+          displayName: '丁香苑A 606',
+          dormitoryName: '丁香苑A',
+          roomName: '606',
+          balance: 3.94,
+          withholdFee: 5.0,
+          autoOffSeconds: 300,
+          isSupplyOpen: false,
+          supplyTimes: ['06:30 - 08:00', '17:00 - 00:00'],
+        );
+      final ctrl = WaterController(
+        store: store,
+        clients: {WaterVendor.tanei: tanei},
+        clock: () => fakeNow,
+        pollInterval: const Duration(hours: 1),
+        autoInit: false,
+      );
+      await ctrl.init();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [waterProvider.overrideWith((_) => ctrl)],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: const WaterPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 供水时段胶囊仍如实展示，且补充非阻塞提醒
+      expect(
+        find.text('非供水时段 · 06:30 - 08:00 / 17:00 - 00:00'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('当前非供水时段，仍可开水（管路剩余热水可能不多）'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('需 ≥ ¥5.00 预扣'), findsNothing);
+
+      // 余额 ¥3.94 可直接点击开水
+      await tester.tap(find.text('一键开始用水'));
+      await tester.pumpAndSettle();
+      expect(tanei.startCalls, 1);
+      expect(find.text('停止用水'), findsOneWidget);
+
+      // 停水并推进冷却时间后，模拟余额低于 ¥2.00：拦截开水并展示 ¥2.00 预扣文案
+      await ctrl.stopWater(WaterVendor.tanei);
+      fakeNow = fakeNow.add(const Duration(seconds: 9));
+      await tester.pump(const Duration(seconds: 9));
+      tanei.device = tanei.device!.copyWith(balance: 1.50);
+      await ctrl.refreshVendor(WaterVendor.tanei);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('余额不足（当前 ¥1.50，需 ≥ ¥2.00 预扣）'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('当前非供水时段，仍可开水（管路剩余热水可能不多）'),
+        findsNothing,
+      );
+      expect(find.text('一键开始用水'), findsOneWidget);
+      await tester.tap(find.text('一键开始用水'));
+      await tester.pumpAndSettle();
+      expect(tanei.startCalls, 1);
+    });
+
+    testWidgets('WaterPage 点击塔内生活充值入口改为复制名称并拉起微信，不再走明文 Scheme',
+        (tester) async {
+      final harness = _mockLaunchChannels();
+      final ctrl = WaterController(
+        store: _MemoryWaterStore(),
+        clients: {WaterVendor.tanei: _FakeWaterClient(WaterVendor.tanei)},
+        pollInterval: const Duration(hours: 1),
+        autoInit: false,
+      );
+      await ctrl.init();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [waterProvider.overrideWith((_) => ctrl)],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: const WaterPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('余额充值 / 换绑宿舍（打开塔内生活）'));
+      await tester.pumpAndSettle();
+
+      expect(harness.copiedText, '塔内生活');
+      expect(harness.launchedPackages, [
+        ['com.tencent.mm'],
+      ]);
+      expect(harness.urlLaunchCalls, 0);
+      expect(find.text('已复制「塔内生活」，请在微信顶部搜索进入'), findsOneWidget);
+    });
+
+    testWidgets('HomePage 长按菜单塔内生活入口改为复制名称并拉起微信，不再走明文 Scheme',
+        (tester) async {
+      // 使用常见手机竖屏尺寸（360x800），避免默认 800x600 横屏测试窗限制底部弹窗高度
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 3.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final harness = _mockLaunchChannels();
+      final ctrl = WaterController(
+        store: _MemoryWaterStore(),
+        clients: {WaterVendor.tanei: _FakeWaterClient(WaterVendor.tanei)},
+        pollInterval: const Duration(hours: 1),
+        autoInit: false,
+      );
+      await ctrl.init();
+      SharedPreferences.setMockInitialValues({});
+      final laundry = LaundryController(LaundryRepository(), autoInit: false);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            waterProvider.overrideWith((_) => ctrl),
+            laundryProvider.overrideWith((_) => laundry),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: const HomePage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.text('宿舍热水'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('充值 / 换绑：复制「塔内生活」去微信'));
+      await tester.pumpAndSettle();
+
+      expect(harness.copiedText, '塔内生活');
+      expect(harness.launchedPackages, [
+        ['com.tencent.mm'],
+      ]);
+      expect(harness.urlLaunchCalls, 0);
+      expect(find.text('已复制「塔内生活」，请在微信顶部搜索进入'), findsOneWidget);
+    });
+
+    testWidgets('未安装微信时仍保留已复制「塔内生活」提示且 mock 可真实拦截 url_launcher',
+        (tester) async {
+      final harness = _mockLaunchChannels(openPackageResult: null);
+      late BuildContext capturedCtx;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) {
+                capturedCtx = ctx;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        ),
+      );
+
+      await LaunchService.openWeChatMiniProgramBySearch(
+        capturedCtx,
+        miniProgramName: '塔内生活',
+      );
+      await tester.pumpAndSettle();
+
+      expect(harness.copiedText, '塔内生活');
+      expect(harness.urlLaunchCalls, 1); // 尝试 weixin:// 兜底且确实命中 mock 通道
+      expect(find.text('未检测到微信客户端，已复制「塔内生活」'), findsOneWidget);
+    });
   });
+}
+
+class _LaunchChannelHarness {
+  String? copiedText;
+  final List<List<dynamic>> launchedPackages = [];
+  int urlLaunchCalls = 0;
+}
+
+_LaunchChannelHarness _mockLaunchChannels({
+  String? openPackageResult = 'com.tencent.mm',
+}) {
+  final harness = _LaunchChannelHarness();
+  const launcherChannel = MethodChannel('sgu_box/app_launcher');
+  const legacyUrlChannel = MethodChannel('plugins.flutter.io/url_launcher');
+  const pigeonChannels = [
+    'dev.flutter.pigeon.url_launcher_android.UrlLauncherApi.launchUrl',
+    'dev.flutter.pigeon.url_launcher_windows.UrlLauncherApi.launchUrl',
+  ];
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    if (call.method == 'Clipboard.setData') {
+      harness.copiedText = (call.arguments as Map)['text']?.toString();
+    }
+    return null;
+  });
+  messenger.setMockMethodCallHandler(launcherChannel, (call) async {
+    if (call.method == 'openPackages') {
+      harness.launchedPackages
+          .add(List<dynamic>.from((call.arguments as Map)['packages']));
+      return openPackageResult;
+    }
+    return null;
+  });
+  messenger.setMockMethodCallHandler(legacyUrlChannel, (call) async {
+    if (call.method == 'launch') {
+      harness.urlLaunchCalls++;
+      return false;
+    }
+    return false;
+  });
+  for (final ch in pigeonChannels) {
+    messenger.setMockMessageHandler(ch, (message) async {
+      harness.urlLaunchCalls++;
+      return const StandardMessageCodec().encodeMessage(<Object?>[false]);
+    });
+  }
+  addTearDown(() {
+    messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+    messenger.setMockMethodCallHandler(launcherChannel, null);
+    messenger.setMockMethodCallHandler(legacyUrlChannel, null);
+    for (final ch in pigeonChannels) {
+      messenger.setMockMessageHandler(ch, null);
+    }
+  });
+  return harness;
 }
