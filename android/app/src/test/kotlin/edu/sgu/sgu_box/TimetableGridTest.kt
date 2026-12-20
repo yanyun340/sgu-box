@@ -51,4 +51,11 @@ class TimetableGridTest {
         assertEquals(3, card.start)
         assertEquals(4, card.end)
     }
+
+    @Test fun calculateSampleSizeAvoidsZeroAndScalesLargeBitmaps() {
+        assertEquals(1, TimetableOcr.calculateSampleSize(1080, 2400))
+        assertEquals(2, TimetableOcr.calculateSampleSize(2400, 3000))
+        assertEquals(4, TimetableOcr.calculateSampleSize(1200, 8000))
+        assertEquals(1, TimetableOcr.calculateSampleSize(0, 0))
+    }
 }

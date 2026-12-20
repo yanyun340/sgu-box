@@ -113,9 +113,7 @@ void main() {
           theme: AppTheme.light(), home: const ClassAssistantPage()),
     ));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('提前 10 分钟'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('提前 15 分钟').last);
+    await tester.tap(find.widgetWithText(ChoiceChip, '提前 15 分钟'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('短课间保持勿扰'));
     await tester.pumpAndSettle();

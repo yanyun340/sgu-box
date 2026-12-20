@@ -89,11 +89,11 @@ class _OcrImportSheetState extends State<OcrImportSheet> {
 
   bool _validGridRow(String line) {
     final match = RegExp(
-      r'^周[一二三四五六日]\s+第?(\d{1,2})-(\d{1,2})节\s+第?(\d{1,2})(?:-(\d{1,2}))?周\s+[^@\s]',
+      r'^周[一二三四五六日]\s+第?(\d{1,2})(?:-(\d{1,2}))?节\s+第?(\d{1,2})(?:-(\d{1,2}))?(?:[单双]周|周(?:\([单双]\)|（[单双]）|[单双])?)\s+[^@\s]',
     ).firstMatch(line);
     if (match == null) return false;
     final start = int.parse(match[1]!);
-    final end = int.parse(match[2]!);
+    final end = int.parse(match[2] ?? match[1]!);
     final first = int.parse(match[3]!);
     final last = int.parse(match[4] ?? match[3]!);
     return start >= 1 &&
@@ -146,8 +146,13 @@ class _OcrImportSheetState extends State<OcrImportSheet> {
             readOnly: _busy,
             minLines: 5,
             maxLines: 10,
-            onChanged: (_) {
-              if (_error != null) setState(() => _error = null);
+            onChanged: (value) {
+              if (_error != null || (_grid && value.trim().isEmpty)) {
+                setState(() {
+                  _error = null;
+                  if (value.trim().isEmpty) _grid = false;
+                });
+              }
             },
             decoration: InputDecoration(
               hintText: '在此粘贴或校对课表文字',

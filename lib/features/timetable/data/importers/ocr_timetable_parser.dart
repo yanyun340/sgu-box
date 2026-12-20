@@ -50,6 +50,7 @@ class OcrTimetableParser {
     final results = <Course>[];
     final colorMap = <String, int>{};
     final baseTs = DateTime.now().millisecondsSinceEpoch;
+    var nextId = 0;
 
     int? activeWeekday;
     _CourseDraft? draft;
@@ -57,7 +58,7 @@ class OcrTimetableParser {
     void flushDraft() {
       if (draft == null) return;
       final built = draft!.toCourse(
-        id: 'ocr_${baseTs}_${results.length}',
+        id: 'ocr_${baseTs}_${nextId++}',
         fallbackWeekday: activeWeekday,
         colorMap: colorMap,
       );
@@ -85,7 +86,7 @@ class OcrTimetableParser {
       final inlineCourse = _tryParseInlineCourse(
         line,
         activeWeekday: activeWeekday,
-        id: 'ocr_${baseTs}_${results.length + (draft?.hasCoreInfo == true ? 1 : 0)}',
+        id: 'ocr_${baseTs}_${nextId++}',
         colorMap: colorMap,
       );
       if (inlineCourse != null) {

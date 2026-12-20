@@ -40,7 +40,8 @@ class NativeOcrEngine implements OfflineOcrEngine {
         .replaceAll('＠', '@');
     final parts = raw.split('@');
     final course = parts.first.isEmpty ? '?' : parts.first;
-    final room = parts.length > 1 ? ' @${parts.skip(1).join()}' : '';
+    final roomText = parts.length > 1 ? parts.skip(1).join() : '';
+    final room = roomText.isNotEmpty ? ' @$roomText' : '';
     return '周$day 第${card['start']}-${card['end'] ?? '?'}节 第$week周 $course$room';
   }
 }

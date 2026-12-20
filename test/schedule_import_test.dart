@@ -157,4 +157,53 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('当前课表已有 0 门课程'), findsOneWidget);
   });
+
+  test('孤立 @ 结尾不污染课程名，且前置无星期草稿不会引发课程 ID 碰撞', () async {
+    messenger.setMockMethodCallHandler(
+        channel,
+        (_) async => {
+              'header': '第8周',
+              'cards': [
+                {'day': 1, 'start': 1, 'end': 2, 'text': '高等数学@'},
+              ],
+            });
+    final lines = await const NativeOcrEngine().recognizeLines('fake.png');
+    expect(lines, ['周一 第1-2节 第8周 高等数学']);
+
+    final courses = OcrTimetableParser.parseText(
+      '无星期草稿\n1-2节\n周一 第3-4节 线性代数\n周二 第5-6节 大学英语',
+    );
+    expect(courses.length, 2);
+    expect(courses.map((c) => c.id).toSet().length, 2);
+  });
+
+  testWidgets('网格校对支持单双周编辑，清空文本后退出网格限制', (tester) async {
+    messenger.setMockMethodCallHandler(
+        channel,
+        (_) async => {
+              'header': '第10周',
+              'cards': [
+                {'day': 1, 'start': 1, 'end': 2, 'text': '高等数学@教一302'},
+              ],
+            });
+    await _open(tester, '截图 / OCR 智能导入');
+    await tester.tap(find.text('选择课表截图'));
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    await tester.enterText(field, '周一 第1-2节 第1-15单周 高等数学 @教一302');
+    await tester.tap(find.text('解析并预览'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('高等数学'), findsWidgets);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    await _open(tester, '截图 / OCR 智能导入');
+    await tester.tap(find.text('选择课表截图'));
+    await tester.pumpAndSettle();
+    await tester.enterText(field, '');
+    await tester.enterText(field, '周一 第3-4节 线性代数');
+    await tester.tap(find.text('解析并预览'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('线性代数'), findsWidgets);
+  });
 }

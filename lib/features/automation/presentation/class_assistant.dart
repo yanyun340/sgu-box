@@ -162,7 +162,9 @@ class _LeadTimePicker extends StatelessWidget {
                 ChoiceChip(
                   label: Text(_label(option)),
                   selected: option == value,
-                  onSelected: (_) => onChanged(option),
+                  onSelected: (_) {
+                    if (option != value) onChanged(option);
+                  },
                   showCheckmark: false,
                   labelStyle: TextStyle(
                     color: option == value ? p.primary : p.textSecondary,
@@ -199,9 +201,10 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
   final _vendorSectionKey = GlobalKey();
 
   void _revealVendorGuide() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    Future<void>.delayed(const Duration(milliseconds: 220), () {
+      if (!mounted) return;
       final target = _vendorSectionKey.currentContext;
-      if (!mounted || target == null) return;
+      if (target == null) return;
       Scrollable.ensureVisible(
         target,
         alignment: 0.12,
@@ -313,7 +316,9 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
                   () => ctrl.openSettings()),
               ExpansionTile(
                   initiallyExpanded: status['delayed'] == true,
-                  onExpansionChanged: (_) => _revealVendorGuide(),
+                  onExpansionChanged: (expanded) {
+                    if (expanded) _revealVendorGuide();
+                  },
                   title: const Text('厂商自启动与省电设置'),
                   subtitle: Text(status['delayed'] == true
                       ? '检测到延迟，请允许后台活动和自启动'
