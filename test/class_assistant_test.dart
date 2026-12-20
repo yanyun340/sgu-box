@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sgu_box/core/router/app_router.dart';
 import 'package:sgu_box/core/theme/app_theme.dart';
+import 'package:sgu_box/core/widgets/telegram_floating_nav_bar.dart';
 import 'package:sgu_box/features/automation/data/class_automation_service.dart';
 import 'package:sgu_box/features/automation/presentation/class_assistant.dart';
 import 'package:sgu_box/features/timetable/data/timetable_repository.dart';
@@ -58,6 +61,50 @@ void main() {
     expect(state.copyWith(nextClassNotifyEnabled: true).limited, isTrue);
     expect(state.copyWith(status: const {'dnd': true, 'exact': false}).limited,
         isTrue);
+  });
+
+  testWidgets('工具箱进入课堂助手后，最后一条运行记录和更早记录均可滚到悬浮栏上方', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 840);
+    tester.view.padding = const FakeViewPadding(bottom: 32);
+    tester.view.viewPadding = const FakeViewPadding(bottom: 32);
+    addTearDown(tester.view.reset);
+    appRouter.go('/toolbox');
+    await tester.pumpWidget(ProviderScope(
+      child:
+          MaterialApp.router(theme: AppTheme.dark(), routerConfig: appRouter),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(AssistantSummary));
+    await tester.pumpAndSettle();
+
+    Future<void> showLogs(int count) async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'sgu_box/class_automation',
+        const StandardMethodCodec().encodeMethodCall(MethodCall('status', {
+          'logs':
+              List.generate(count, (i) => {'at': 1000, 'message': '运行记录 $i'}),
+        })),
+        null,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> checkBottom(String label) async {
+      await tester.drag(find.byType(ListView), const Offset(0, -2000));
+      await tester.pumpAndSettle();
+      final top = tester.getTopLeft(find.byType(TelegramFloatingNavBar)).dy;
+      expect(tester.getBottomLeft(find.text(label)).dy, lessThan(top - 18));
+    }
+
+    await checkBottom('暂无运行记录');
+    await showLogs(1);
+    await checkBottom('运行记录 0');
+    await showLogs(12);
+    await checkBottom('更早记录');
+    await tester.tap(find.text('更早记录'));
+    await tester.pumpAndSettle();
+    await checkBottom('运行记录 11');
   });
 
   testWidgets('设置页可修改提醒时间和课间策略并保存', (tester) async {

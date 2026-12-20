@@ -162,12 +162,13 @@ void main() {
       );
 
       expect(state.buildings, ['全部', '紫竹苑', '黄田坝']);
-      expect(state.idleWashers, 1);
-      expect(state.totalWashers, 1);
-      expect(state.idleDryers, 0);
-      expect(state.totalDryers, 1);
-      expect(state.idleShoeWashers, 1);
-      expect(state.totalShoeWashers, 1);
+      final counts = state.counts;
+      expect(counts.idleWashers, 1);
+      expect(counts.totalWashers, 1);
+      expect(counts.idleDryers, 0);
+      expect(counts.totalDryers, 1);
+      expect(counts.idleShoeWashers, 1);
+      expect(counts.totalShoeWashers, 1);
       expect(state.homeTitleText, '黄田坝 · 洗衣');
       expect(state.homeSummaryText, '空 1洗 0烘 1鞋');
 
@@ -176,6 +177,51 @@ void main() {
       expect(roomPinned.shortRoomLabel('黄田坝10栋1楼'), '10栋1楼');
       expect(roomPinned.homeTitleText, '黄田坝10栋1楼');
       expect(roomPinned.homeSummaryText, '空 1洗 0烘 1鞋');
+
+      final filtered = roomPinned.copyWith(
+        selectedKind: LaundryMachineKind.dryer,
+        idleOnly: true,
+      );
+      expect(filtered.filteredMachines, isEmpty);
+      expect(filtered.counts, counts);
+      expect(filtered.homeSummaryText, '空 1洗 0烘 1鞋');
+    });
+
+    test('刷新保留有效洗衣房，楼层或苑区失效时逐级回退', () async {
+      final requests = <LaundryCampus, Completer<List<LaundryMachine>>>{};
+      final ctrl = LaundryController(
+        _FakeLaundryRepository(requests),
+        autoInit: false,
+      );
+      addTearDown(ctrl.dispose);
+
+      Future<void> refresh(String building, String room) async {
+        requests[LaundryCampus.main] = Completer<List<LaundryMachine>>()
+          ..complete(LaundryRepository.parseMachineList(
+            [
+              {
+                'MachineSn': 1,
+                'BuildingName': building,
+                'Address': room,
+                'RunningStatusDesc': '空闲',
+              },
+            ],
+            kind: LaundryMachineKind.washer,
+          ));
+        await ctrl.refresh();
+      }
+
+      await ctrl.selectBuilding('香樟苑');
+      await ctrl.selectRoom('41栋1楼');
+      await refresh('香樟苑', '41栋1楼');
+      expect(ctrl.state.selectedRoom, '41栋1楼');
+      expect(ctrl.state.homeSummaryText, '空 1洗');
+      await refresh('香樟苑', '42栋2楼');
+      expect(ctrl.state.selectedBuilding, '香樟苑');
+      expect(ctrl.state.selectedRoom, '全部');
+      await refresh('紫竹苑', '42栋2楼');
+      expect(ctrl.state.selectedBuilding, '全部');
+      expect(ctrl.state.selectedRoom, '全部');
     });
 
     test('LaundryController 切换校区后，旧校区晚到失败或成功响应不得污染新校区状态', () async {

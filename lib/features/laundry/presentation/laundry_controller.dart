@@ -3,6 +3,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/laundry_repository.dart';
 import '../domain/laundry_machine.dart';
 
+typedef LaundryCounts = ({
+  int totalWashers,
+  int idleWashers,
+  int totalDryers,
+  int idleDryers,
+  int totalShoeWashers,
+  int idleShoeWashers,
+});
+
 @immutable
 class LaundryState {
   const LaundryState({
@@ -52,9 +61,8 @@ class LaundryState {
     if (selectedBuilding == '全部') return const ['全部'];
     final set = <String>{};
     for (final m in buildingMachines) {
-      if (m.roomGroupTitle.isNotEmpty) {
-        set.add(m.roomGroupTitle);
-      }
+      final room = m.roomGroupTitle;
+      if (room.isNotEmpty) set.add(room);
     }
     final sorted = set.toList()..sort();
     return ['全部', ...sorted];
@@ -78,27 +86,33 @@ class LaundryState {
     }).toList(growable: false);
   }
 
-  int get totalWashers =>
-      scopedMachines.where((m) => m.kind == LaundryMachineKind.washer).length;
-
-  int get idleWashers => scopedMachines
-      .where((m) => m.kind == LaundryMachineKind.washer && m.isIdle)
-      .length;
-
-  int get totalDryers =>
-      scopedMachines.where((m) => m.kind == LaundryMachineKind.dryer).length;
-
-  int get idleDryers => scopedMachines
-      .where((m) => m.kind == LaundryMachineKind.dryer && m.isIdle)
-      .length;
-
-  int get totalShoeWashers => scopedMachines
-      .where((m) => m.kind == LaundryMachineKind.shoeWasher)
-      .length;
-
-  int get idleShoeWashers => scopedMachines
-      .where((m) => m.kind == LaundryMachineKind.shoeWasher && m.isIdle)
-      .length;
+  /// 总览和机型筛选共用同一组统计，不受机型和「只看空闲」影响。
+  LaundryCounts get counts {
+    var washers = 0, idleWashers = 0;
+    var dryers = 0, idleDryers = 0;
+    var shoeWashers = 0, idleShoeWashers = 0;
+    for (final machine in scopedMachines) {
+      switch (machine.kind) {
+        case LaundryMachineKind.washer:
+          washers++;
+          if (machine.isIdle) idleWashers++;
+        case LaundryMachineKind.dryer:
+          dryers++;
+          if (machine.isIdle) idleDryers++;
+        case LaundryMachineKind.shoeWasher:
+          shoeWashers++;
+          if (machine.isIdle) idleShoeWashers++;
+      }
+    }
+    return (
+      totalWashers: washers,
+      idleWashers: idleWashers,
+      totalDryers: dryers,
+      idleDryers: idleDryers,
+      totalShoeWashers: shoeWashers,
+      idleShoeWashers: idleShoeWashers,
+    );
+  }
 
   /// 将完整洗衣房名压缩为简短楼栋/楼层标签（去掉重复苑区名和「洗衣房」后缀）
   String shortRoomLabel(String room) {
@@ -129,10 +143,11 @@ class LaundryState {
       if (isLoading) return '正在查询实时状态…';
       return '查看宿舍实时状态';
     }
+    final stats = counts;
     final parts = <String>[
-      if (totalWashers > 0) '$idleWashers洗',
-      if (totalDryers > 0) '$idleDryers烘',
-      if (totalShoeWashers > 0) '$idleShoeWashers鞋',
+      if (stats.totalWashers > 0) '${stats.idleWashers}洗',
+      if (stats.totalDryers > 0) '${stats.idleDryers}烘',
+      if (stats.totalShoeWashers > 0) '${stats.idleShoeWashers}鞋',
     ];
     if (parts.isEmpty) return '暂无在线设备';
     return '空 ${parts.join(' ')}';
@@ -200,23 +215,18 @@ class LaundryController extends StateNotifier<LaundryState> {
       if (!mounted || reqId != _requestSeq || state.campus != targetCampus) {
         return;
       }
-      final availableBuildings = {
-        '全部',
-        ...list.map((m) => m.buildingName).where((b) => b.isNotEmpty),
-      };
-      final nextBuilding = availableBuildings.contains(state.selectedBuilding)
-          ? state.selectedBuilding
+      final building = state.selectedBuilding;
+      final room = state.selectedRoom;
+      final nextBuilding = building.isNotEmpty &&
+              building != '全部' &&
+              list.any((m) => m.buildingName == building)
+          ? building
           : '全部';
-      final availableRooms = {
-        '全部',
-        ...list
-            .where((m) =>
-                nextBuilding == '全部' || m.buildingName == nextBuilding)
-            .map((m) => m.roomGroupTitle),
-      };
       final nextRoom = nextBuilding != '全部' &&
-              availableRooms.contains(state.selectedRoom)
-          ? state.selectedRoom
+              room != '全部' &&
+              list.any((m) =>
+                  m.buildingName == nextBuilding && m.roomGroupTitle == room)
+          ? room
           : '全部';
       state = state.copyWith(
         machines: list,

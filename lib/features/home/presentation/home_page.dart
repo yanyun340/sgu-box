@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,10 +15,42 @@ import '../../timetable/presentation/timetable_controller.dart';
 import '../../water/domain/water_models.dart';
 import '../../water/presentation/water_controller.dart';
 
-class HomePage extends ConsumerWidget {
-  const HomePage({super.key});
+class _WaterShortcut extends ConsumerWidget {
+  const _WaterShortcut();
 
-  static const _weekDayNames = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isDark = context.isDark;
+    final (active, title, summary) = ref.watch(
+      waterProvider.select(
+        (s) => (s.isAnyWaterActive, s.homeTitleText, s.homeSummaryText),
+      ),
+    );
+    return GestureDetector(
+      onLongPress: () => _showWaterQuickSheet(
+        context,
+        ref,
+        ref.read(waterProvider).preferredVendor,
+      ),
+      child: _QuickActionTile(
+        icon: active ? Icons.water_drop_rounded : Icons.shower_outlined,
+        label: title,
+        sublabel: summary,
+        bg: active
+            ? AppColors.danger.withValues(alpha: isDark ? 0.22 : 0.12)
+            : (isDark ? const Color(0xFF123434) : AppColors.accentSoft),
+        fg: active
+            ? AppColors.danger
+            : (isDark ? const Color(0xFF5EEAD4) : AppColors.accent),
+        onTap: () {
+          final water = ref.read(waterProvider);
+          final target = water.activeVendor ?? water.preferredVendor;
+          ref.read(waterProvider.notifier).selectVendor(target);
+          context.push('/water');
+        },
+      ),
+    );
+  }
 
   Future<void> _showWaterQuickSheet(
     BuildContext context,
@@ -120,17 +153,55 @@ class HomePage extends ConsumerWidget {
       ),
     );
   }
+}
+
+class _LaundryShortcut extends ConsumerWidget {
+  const _LaundryShortcut();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isDark = context.isDark;
+    final (title, summary) = ref.watch(
+      laundryProvider.select((s) => (s.homeTitleText, s.homeSummaryText)),
+    );
+    return _QuickActionTile(
+      icon: Icons.local_laundry_service_outlined,
+      label: title,
+      sublabel: summary,
+      bg: isDark ? const Color(0xFF2B204A) : AppColors.purpleSoft,
+      fg: isDark ? const Color(0xFFC4B5FD) : AppColors.purple,
+      onTap: () => context.push('/laundry'),
+    );
+  }
+}
+
+// 首页常驻导航栈，跨天时独立更新日期与课程，不依赖其他卡片刷新。
+final _todayProvider = Provider.autoDispose<DateTime>((ref) {
+  final now = DateTime.now();
+  final tomorrow = DateTime(now.year, now.month, now.day + 1);
+  final timer = Timer(tomorrow.difference(now), ref.invalidateSelf);
+  final lifecycle = AppLifecycleListener(onResume: () {
+    if (!DateUtils.isSameDay(now, DateTime.now())) ref.invalidateSelf();
+  });
+  ref.onDispose(timer.cancel);
+  ref.onDispose(lifecycle.dispose);
+  return DateUtils.dateOnly(now);
+});
+
+class HomePage extends ConsumerWidget {
+  const HomePage({super.key});
+
+  static const _weekDayNames = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final p = context.palette;
     final isDark = context.isDark;
     final timetable = ref.watch(timetableProvider);
-    final laundry = ref.watch(laundryProvider);
-    final water = ref.watch(waterProvider);
-    final waterActive = water.isAnyWaterActive;
-    final now = DateTime.now();
-    final todayCourses = timetable.coursesForDay(now.weekday);
+    final now = ref.watch(_todayProvider);
+    final week =
+        SemesterCalendar.computeWeekNumber(timetable.semesterStart, now);
+    final todayCourses = timetable.coursesForDay(now.weekday, week: week);
     final dateStr = DateFormat('M月d日').format(now);
     final weekdayStr = _weekDayNames[now.weekday - 1];
 
@@ -184,7 +255,7 @@ class HomePage extends ConsumerWidget {
                     borderRadius: BorderRadius.circular(99),
                   ),
                   child: Text(
-                    '第 ${timetable.currentWeek} 教学周',
+                    '第 $week 教学周',
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
@@ -199,50 +270,9 @@ class HomePage extends ConsumerWidget {
             // 高频宿舍与校园出行直达区（3 格并排：洗澡扫码 / 洗衣烘干 / 学院小白）
             Row(
               children: [
-                Expanded(
-                  child: GestureDetector(
-                    onLongPress: () => _showWaterQuickSheet(
-                      context,
-                      ref,
-                      water.preferredVendor,
-                    ),
-                    child: _QuickActionTile(
-                      icon: waterActive
-                          ? Icons.water_drop_rounded
-                          : Icons.shower_outlined,
-                      label: water.homeTitleText,
-                      sublabel: water.homeSummaryText,
-                      bg: waterActive
-                          ? AppColors.danger
-                              .withValues(alpha: isDark ? 0.22 : 0.12)
-                          : (isDark
-                              ? const Color(0xFF123434)
-                              : AppColors.accentSoft),
-                      fg: waterActive
-                          ? AppColors.danger
-                          : (isDark
-                              ? const Color(0xFF5EEAD4)
-                              : AppColors.accent),
-                      onTap: () {
-                        final target =
-                            water.activeVendor ?? water.preferredVendor;
-                        ref.read(waterProvider.notifier).selectVendor(target);
-                        context.push('/water');
-                      },
-                    ),
-                  ),
-                ),
+                const Expanded(child: _WaterShortcut()),
                 const SizedBox(width: 8),
-                Expanded(
-                  child: _QuickActionTile(
-                    icon: Icons.local_laundry_service_outlined,
-                    label: laundry.homeTitleText,
-                    sublabel: laundry.homeSummaryText,
-                    bg: isDark ? const Color(0xFF2B204A) : AppColors.purpleSoft,
-                    fg: isDark ? const Color(0xFFC4B5FD) : AppColors.purple,
-                    onTap: () => context.push('/laundry'),
-                  ),
-                ),
+                const Expanded(child: _LaundryShortcut()),
                 const SizedBox(width: 8),
                 Expanded(
                   child: _QuickActionTile(

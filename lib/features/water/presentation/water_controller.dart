@@ -230,6 +230,11 @@ class WaterController extends StateNotifier<WaterState> {
 
   WaterProviderClient clientOf(WaterVendor vendor) => _clients[vendor]!;
 
+  Duration elapsedFor(WaterActiveOrder order) {
+    final elapsed = _clock().difference(order.startedAt);
+    return elapsed.isNegative ? Duration.zero : elapsed;
+  }
+
   void _updateVendor(
     WaterVendor vendor,
     VendorWaterState Function(VendorWaterState prev) transform,
