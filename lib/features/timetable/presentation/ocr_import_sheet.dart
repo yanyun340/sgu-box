@@ -19,6 +19,9 @@ class _OcrImportSheetState extends State<OcrImportSheet> {
   bool _busy = false;
   String? _error;
   bool _grid = false;
+  bool _hasEllipsis = false;
+
+  static final _ellipsisRegex = RegExp(r'\.{2,}|…');
 
   @override
   void dispose() {
@@ -55,10 +58,21 @@ class _OcrImportSheetState extends State<OcrImportSheet> {
       _controller.text = text;
       _grid = screenshot &&
           RegExp(r'^周[一二三四五六日] 第\d+-[\d?]+节 第[\d?]+周 ').hasMatch(text);
+      _hasEllipsis = _grid && _ellipsisRegex.hasMatch(text);
       if (_grid && text.contains('?')) {
         _error = '有内容被截断或未识别，请补全问号处，或删除该行';
       } else if (OcrTimetableParser.parseText(text).isEmpty) {
         _error = '未能确定上课时间，请按示例补充星期、节次和课程名';
+      }
+    } on PlatformException catch (e) {
+      if (e.code == 'OCR_CANCELLED') return;
+      final detail = e.code.startsWith('OCR_') ? e.message?.trim() : null;
+      if (mounted) {
+        _error = screenshot
+            ? (detail != null && detail.isNotEmpty
+                ? '截图读取或识别失败：$detail'
+                : '截图读取或识别失败，请重新选择或粘贴文字')
+            : '无法读取剪贴板';
       }
     } catch (_) {
       if (mounted) _error = screenshot ? '截图读取或识别失败，请重新选择或粘贴文字' : '无法读取剪贴板';
@@ -68,6 +82,7 @@ class _OcrImportSheetState extends State<OcrImportSheet> {
   }
 
   void _preview() {
+    if (ModalRoute.of(context)?.isCurrent != true) return;
     final text = _controller.text.trim();
     final rows =
         text.split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty);
@@ -88,9 +103,10 @@ class _OcrImportSheetState extends State<OcrImportSheet> {
   }
 
   bool _validGridRow(String line) {
+    final normalized = OcrTimetableParser.normalizeText(line).trim();
     final match = RegExp(
-      r'^周[一二三四五六日]\s+第?(\d{1,2})(?:-(\d{1,2}))?节\s+第?(\d{1,2})(?:-(\d{1,2}))?(?:[单双]周|周(?:\([单双]\)|（[单双]）|[单双])?)\s+[^@\s]',
-    ).firstMatch(line);
+      r'^周[一二三四五六日天]\s+第?\s*(\d{1,2})\s*(?:[-~至]\s*(\d{1,2}))?\s*节\s+第?\s*(\d{1,2})\s*(?:[-~至]\s*(\d{1,2}))?\s*(?:[单双]\s*周|周(?:\s*\(?[单双]周?\)?)?)\s+[^@\s]',
+    ).firstMatch(normalized);
     if (match == null) return false;
     final start = int.parse(match[1]!);
     final end = int.parse(match[2] ?? match[1]!);
@@ -113,7 +129,7 @@ class _OcrImportSheetState extends State<OcrImportSheet> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(widget.engine.isAvailable
-              ? '在手机上离线识别。请保留周次、左侧节次和完整课程块，七列周视图按周一到周日排列。'
+              ? '在手机上离线识别。支持竖屏 5 列或 7 列周视图，请保留周次、星期表头和左侧节次。'
               : '当前平台仅支持粘贴课表文本。'),
           const SizedBox(height: 12),
           Row(
@@ -147,10 +163,15 @@ class _OcrImportSheetState extends State<OcrImportSheet> {
             minLines: 5,
             maxLines: 10,
             onChanged: (value) {
-              if (_error != null || (_grid && value.trim().isEmpty)) {
+              final nextGrid = _grid && value.trim().isNotEmpty;
+              final nextEllipsis = nextGrid && _ellipsisRegex.hasMatch(value);
+              if (_error != null ||
+                  nextGrid != _grid ||
+                  nextEllipsis != _hasEllipsis) {
                 setState(() {
                   _error = null;
-                  if (value.trim().isEmpty) _grid = false;
+                  _grid = nextGrid;
+                  _hasEllipsis = nextEllipsis;
                 });
               }
             },
@@ -158,6 +179,10 @@ class _OcrImportSheetState extends State<OcrImportSheet> {
               hintText: '在此粘贴或校对课表文字',
               errorText: _error,
               errorMaxLines: 3,
+              helperText: (_error == null && _hasEllipsis)
+                  ? '检测到省略号截断，建议校对补全后导入（不阻止预览）'
+                  : null,
+              helperMaxLines: 2,
             ),
           ),
         ],

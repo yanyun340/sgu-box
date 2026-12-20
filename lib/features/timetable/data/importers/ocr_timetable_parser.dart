@@ -34,7 +34,7 @@ class OcrTimetableParser {
   /// 解析整段 OCR 识别文本
   static List<Course> parseText(String rawText) {
     if (rawText.trim().isEmpty) return const [];
-    final normalized = _normalizeText(rawText);
+    final normalized = normalizeText(rawText);
     return parseLines(normalized.split('\n'));
   }
 
@@ -43,7 +43,7 @@ class OcrTimetableParser {
     if (rawLines.isEmpty) return const [];
 
     final lines = rawLines
-        .map(_normalizeText)
+        .map(normalizeText)
         .map((e) => e.trim())
         .toList();
 
@@ -172,8 +172,8 @@ class OcrTimetableParser {
     return results;
   }
 
-  /// 全角数字/符号归一化，提升 OCR 容错率
-  static String _normalizeText(String input) {
+  /// 全角数字/符号归一化，提升 OCR 与中文输入法校对容错率
+  static String normalizeText(String input) {
     final buffer = StringBuffer();
     for (final code in input.codeUnits) {
       if (code >= 0xFF10 && code <= 0xFF19) {
@@ -181,6 +181,8 @@ class OcrTimetableParser {
         buffer.writeCharCode(code - 0xFF10 + 0x30);
       } else if (code == 0xFF1A) {
         buffer.write(':');
+      } else if (code == 0xFF20) {
+        buffer.write('@');
       } else if (code == 0xFF08) {
         buffer.write('(');
       } else if (code == 0xFF09) {

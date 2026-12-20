@@ -206,4 +206,133 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('线性代数'), findsWidgets);
   });
+
+  testWidgets('原生返回详细错误原因时透出展示', (tester) async {
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => throw PlatformException(
+        code: 'OCR_ENGINE_FAILED',
+        message: '识别引擎异常（IllegalStateException）',
+      ),
+    );
+    await _open(tester, '截图 / OCR 智能导入');
+    await tester.tap(find.text('选择课表截图'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('截图读取或识别失败：识别引擎异常（IllegalStateException）'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('5 列课表含省略号截断教室时给出非阻断提示并可正常预览导入', (tester) async {
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => {
+        'header': '第 16 周',
+        'cards': [
+          {'day': 2, 'start': 3, 'end': 4, 'text': '高等数学A1@科技楼-A102'},
+          {'day': 5, 'start': 5, 'end': 6, 'text': 'C程序设计@西区实验教学...'},
+        ],
+      },
+    );
+    await _open(tester, '截图 / OCR 智能导入');
+    await tester.tap(find.text('选择课表截图'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('检测到省略号截断'), findsOneWidget);
+    await tester.tap(find.text('解析并预览'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('高等数学A1'), findsWidgets);
+    expect(find.textContaining('C程序设计'), findsWidgets);
+    expect(find.textContaining('西区实验教学...'), findsOneWidget);
+  });
+
+  testWidgets('取消二次选图保留省略号提示，网格校对兼容中文输入法全角格式', (tester) async {
+    var pickCount = 0;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => {
+        'header': '第 16 周',
+        'cards': [
+          {'day': 5, 'start': 5, 'end': 6, 'text': 'C程序设计@西区实验教学...'},
+        ],
+      },
+    );
+    SharedPreferences.setMockInitialValues({'sgu_box_courses_v1': '[]'});
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+        home: ImportHubPage(
+          pickScreenshot: () async => pickCount++ == 0 ? 'schedule.jpg' : null,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('截图 / OCR 智能导入'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('截图 / OCR 智能导入'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('选择课表截图'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('检测到省略号截断'), findsOneWidget);
+
+    await tester.tap(find.text('选择课表截图'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('检测到省略号截断'), findsOneWidget);
+
+    await tester.enterText(
+      find.byType(TextField),
+      '周天 第１-２节 第1～16周 高等数学\n周二 第3至4节 第1-15周(单周) 线性代数',
+    );
+    await tester.tap(find.text('解析并预览'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('高等数学'), findsWidgets);
+    expect(find.textContaining('线性代数'), findsWidgets);
+  });
+
+  testWidgets('非 OCR 平台异常不透出英文系统消息', (tester) async {
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => throw PlatformException(
+        code: 'PERMISSION_DENIED',
+        message: 'Raw English gallery error',
+      ),
+    );
+    await _open(tester, '截图 / OCR 智能导入');
+    await tester.tap(find.text('选择课表截图'));
+    await tester.pumpAndSettle();
+    expect(find.text('截图读取或识别失败，请重新选择或粘贴文字'), findsOneWidget);
+    expect(find.textContaining('Raw English'), findsNothing);
+  });
+
+  testWidgets('全角 ＠ 在网格校对中正确归一化并拦截缺课程名行', (tester) async {
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => {
+        'header': '第 16 周',
+        'cards': [
+          {'day': 1, 'start': 1, 'end': 2, 'text': '高等数学@教一302'},
+        ],
+      },
+    );
+    await _open(tester, '截图 / OCR 智能导入');
+    await tester.tap(find.text('选择课表截图'));
+    await tester.pumpAndSettle();
+
+    // 无课程名、仅全角 ＠教室 应被拦截
+    await tester.enterText(find.byType(TextField), '周一 第1-2节 第1-16周 ＠教一302');
+    await tester.tap(find.text('解析并预览'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('请补全问号'), findsOneWidget);
+
+    // 正常全角 ＠教室 应拆出独立课程名与教室
+    await tester.enterText(
+      find.byType(TextField),
+      '周一 第1-2节 第1-16周 高等数学 ＠教一302',
+    );
+    await tester.tap(find.text('解析并预览'));
+    await tester.pumpAndSettle();
+    expect(find.text('高等数学'), findsWidgets);
+    expect(find.textContaining('教一302'), findsWidgets);
+    expect(find.textContaining('＠'), findsNothing);
+  });
 }
