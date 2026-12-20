@@ -1,0 +1,160 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sgu_box/features/timetable/data/importers/native_ocr_engine.dart';
+import 'package:sgu_box/features/timetable/data/importers/ocr_timetable_parser.dart';
+import 'package:sgu_box/features/timetable/data/importers/timetable_file_picker.dart';
+import 'package:sgu_box/features/timetable/data/importers/wakeup_parser.dart';
+import 'package:sgu_box/features/timetable/domain/course_model.dart';
+import 'package:sgu_box/features/timetable/presentation/import_hub_page.dart';
+
+const _export = '''
+{"name":"默认作息"}
+[{"node":1,"startTime":"08:00"}]
+{"maxWeek":20}
+[{"courseName":"代数","id":0}]
+[{"id":0,"day":4,"startNode":3,"step":2,"startWeek":2,"endWeek":14,"type":2}]
+''';
+
+class _SchedulePicker extends TimetableFilePicker {
+  @override
+  Future<PickedTimetableFile?> pickFile(
+      {List<String> allowedExtensions = const []}) async {
+    expect(allowedExtensions, contains('wakeup_schedule'));
+    return PickedTimetableFile(
+      name: '秋季.wakeup_schedule',
+      bytes: utf8.encode('\uFEFF$_export'),
+    );
+  }
+}
+
+Future<void> _open(WidgetTester tester, String title) async {
+  SharedPreferences.setMockInitialValues({'sgu_box_courses_v1': '[]'});
+  await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+          home: ImportHubPage(
+    filePicker: _SchedulePicker(),
+    pickScreenshot: () async => 'schedule.jpg',
+  ))));
+  await tester.pumpAndSettle();
+  await tester.ensureVisible(find.text(title));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(title));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('sgu_box/timetable_ocr');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+  test('WakeUp 课程基础表、口令和作息配置不能生成虚构课程', () {
+    expect(WakeUpParser.parse('[{"id":1,"courseName":"代数"}]'), isEmpty);
+    expect(WakeUpParser.parse('分享口令为「测试」'), isEmpty);
+    expect(WakeUpParser.parse('{"name":"默认作息"}'), isEmpty);
+    final course =
+        WakeUpParser.parse(jsonEncode({'shareData': _export})).single;
+    expect(course.name, '代数');
+    expect(course.parity, WeekParity.even);
+    expect(course.weekday, 4);
+  });
+
+  testWidgets('WakeUp 本地文件可预览，取消预览不会写入课表', (tester) async {
+    await _open(tester, '课表文件导入');
+    expect(find.text('WakeUp 课表导入'), findsNothing);
+    await tester.tap(find.text('选择课表文件'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('预览并导入（1 门）'));
+    await tester.pumpAndSettle();
+    expect(find.text('代数'), findsOneWidget);
+    expect(find.textContaining('周四 第3-4节 · 2-14周 · 双周'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('当前课表已有 0 门课程'), findsOneWidget);
+  });
+
+  test('中文截图按星期分列，周次只限截图所在周，保留拆行的教室编号', () async {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'recognize');
+      expect(call.arguments['path'], 'schedule.jpg');
+      return {
+        'header': '第 15 周 周六',
+        'cards': [
+          for (int day = 2; day <= 4; day++)
+            {'day': day, 'start': 3, 'end': 4, 'text': '课 程A1 ＠理工楼-A10 2'},
+        ],
+      };
+    });
+    final courses = await OcrTimetableParser.parseImage('schedule.jpg',
+        engine: const NativeOcrEngine());
+    expect(courses.map((c) => c.weekday), [2, 3, 4]);
+    for (final c in courses) {
+      expect(c.name, '课程A1');
+      expect(c.location, '理工楼-A102');
+      expect([c.startSection, c.endSection, c.startWeek, c.endWeek],
+          [3, 4, 15, 15]);
+    }
+  });
+
+  testWidgets('截图底部被截断时要求补全，校对后可预览并写入', (tester) async {
+    messenger.setMockMethodCallHandler(
+        channel,
+        (_) async => {
+              'header': '第14周(非本周)',
+              'cards': [
+                {'day': 5, 'start': 7, 'end': null, 'text': '实验课@B201'},
+              ],
+            });
+    await _open(tester, '截图 / OCR 智能导入');
+    await tester.tap(find.text('选择课表截图'));
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    final line = tester.widget<TextField>(field).controller!.text;
+    expect(line, '周五 第7-?节 第14周 实验课 @B201');
+    await tester.tap(find.text('解析并预览'));
+    await tester.pumpAndSettle();
+    expect(find.text('覆盖导入'), findsNothing);
+    await tester.enterText(field, line.replaceFirst('?', '9'));
+    await tester.tap(find.text('解析并预览'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('周五 第7-9节 · 14-14周 · B201'), findsOneWidget);
+    await tester.tap(find.text('追加导入'));
+    await tester.pumpAndSettle();
+    expect(find.text('当前课表已有 1 门课程'), findsOneWidget);
+  });
+
+  testWidgets('离线识别失败可重试，保留手工输入', (tester) async {
+    messenger.setMockMethodCallHandler(
+        channel, (_) async => throw PlatformException(code: 'OCR_FAILED'));
+    await _open(tester, '截图 / OCR 智能导入');
+    await tester.enterText(find.byType(TextField), '手工输入');
+    await tester.tap(find.text('选择课表截图'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('截图读取或识别失败'), findsOneWidget);
+    expect(find.text('手工输入'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+  });
+
+  testWidgets('关闭导入弹窗后忽略迟到的 OCR 结果', (tester) async {
+    final response = Completer<Object?>();
+    messenger.setMockMethodCallHandler(channel, (_) => response.future);
+    await _open(tester, '截图 / OCR 智能导入');
+    await tester.tap(find.text('选择课表截图'));
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    response.complete({
+      'lines': ['周一 第1-2节 数学']
+    });
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('当前课表已有 0 门课程'), findsOneWidget);
+  });
+}

@@ -136,6 +136,13 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "sgu_box/timetable_ocr")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "recognize") {
+                    TimetableOcr.recognize(call.argument<String>("path").orEmpty(), result)
+                } else result.notImplemented()
+            }
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, WATER_QR_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
