@@ -15,6 +15,7 @@ import '../../laundry/presentation/laundry_controller.dart';
 import '../../shuttle/data/shuttle_live_service.dart';
 import '../../shuttle/presentation/live_shuttle_marker.dart';
 import '../data/cached_tile_provider.dart';
+import '../data/campus_location_service.dart';
 import '../data/sgu_campus_pois.dart';
 
 /// 韶关学院交互式校园地图（120fps GPU 渲染 + 高德 @2x Retina 底图 + 磁盘缓存）
@@ -35,15 +36,19 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
   late final CachedDiskTileProvider _satelliteProvider;
   late final CachedDiskTileProvider _roadOverlayProvider;
   late final ShuttleLiveService _shuttleLiveService;
+  final CampusLocationService _locationService = const CampusLocationService();
 
   bool _isSatellite = false;
   bool _showLiveShuttle = false;
+  bool _isLocating = false;
+  CampusLocationFix? _userLocation;
   LaundryCampus _activeCampus = LaundryCampus.main;
   CampusPoiCategory? _selectedCategory;
   String _query = '';
   CampusPoi? _selectedPoi;
   double _currentZoom = 15.5;
   AnimationController? _flyController;
+  int _locationRequestSeq = 0;
 
   @override
   void initState() {
@@ -52,6 +57,84 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
     _satelliteProvider = CachedDiskTileProvider(layerKey: 'amap_sat');
     _roadOverlayProvider = CachedDiskTileProvider(layerKey: 'amap_road');
     _shuttleLiveService = ShuttleLiveService();
+    _silentRefreshLocationIfGranted();
+  }
+
+  Future<void> _silentRefreshLocationIfGranted() async {
+    final granted = await _locationService.hasPermission();
+    if (!granted || !mounted || _isLocating) return;
+    final seq = ++_locationRequestSeq;
+    try {
+      final fix = await _locationService.fetchCurrentLocation();
+      if (!mounted || seq != _locationRequestSeq) return;
+      setState(() => _userLocation = fix);
+    } catch (_) {
+      // 静默刷新失败时不打扰用户
+    }
+  }
+
+  Future<void> _handleLocateTap() async {
+    HapticFeedback.selectionClick();
+    if (_isLocating) return;
+
+    if (!_locationService.isSupported) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('当前平台暂不支持原生校园定位'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      return;
+    }
+
+    final seq = ++_locationRequestSeq;
+    setState(() => _isLocating = true);
+    try {
+      var granted = await _locationService.hasPermission();
+      if (!granted) {
+        granted = await _locationService.requestPermission();
+      }
+      if (!mounted || seq != _locationRequestSeq) return;
+      if (!granted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: const Text('未授予定位权限，无法显示当前位置'),
+              behavior: SnackBarBehavior.floating,
+              action: SnackBarAction(
+                label: '去设置',
+                onPressed: () {
+                  _locationService.openAppSettings();
+                },
+              ),
+            ),
+          );
+        return;
+      }
+
+      final fix = await _locationService.fetchCurrentLocation();
+      if (!mounted || seq != _locationRequestSeq) return;
+      setState(() => _userLocation = fix);
+      _animatedMove(fix.location, 16.8);
+    } on CampusLocationException catch (e) {
+      if (!mounted) return;
+      if (e.code == 'LOCATION_CANCELLED' && seq != _locationRequestSeq) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(e.message),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+    } finally {
+      if (mounted && seq == _locationRequestSeq) {
+        setState(() => _isLocating = false);
+      }
+    }
   }
 
   @override
@@ -218,6 +301,16 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
       query: _query,
     );
     final showSearchDropdown = _query.trim().isNotEmpty && _searchFocus.hasFocus;
+    final regularPoiCount =
+        SguCampusPois.all.where((item) => !item.onDemandOnly).length;
+    final selectedDistanceLabel = _userLocation == null || _selectedPoi == null
+        ? null
+        : CampusLocationService.formatDistance(
+            CampusLocationService.distanceMeters(
+              _userLocation!.location,
+              _selectedPoi!.location,
+            ),
+          );
 
     return Scaffold(
       body: Stack(
@@ -280,15 +373,58 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                   keepBuffer: 3,
                 ),
               ],
+              if (_userLocation != null) ...[
+                CircleLayer(
+                  circles: [
+                    CircleMarker(
+                      point: _userLocation!.location,
+                      radius: _userLocation!.accuracyMeters.clamp(12.0, 80.0),
+                      useRadiusInMeter: true,
+                      color: const Color(0xFF007AFF).withValues(alpha: 0.14),
+                      borderColor:
+                          const Color(0xFF007AFF).withValues(alpha: 0.36),
+                      borderStrokeWidth: 1.2,
+                    ),
+                  ],
+                ),
+                MarkerLayer(
+                  markers: [
+                    Marker(
+                      point: _userLocation!.location,
+                      width: 24,
+                      height: 24,
+                      alignment: Alignment.center,
+                      child: const _UserLocationDot(),
+                    ),
+                  ],
+                ),
+              ],
               MarkerLayer(
-                markers: visiblePois.map((poi) {
+                markers: [
+                  ...visiblePois.where((poi) => poi.id != _selectedPoi?.id),
+                  ...visiblePois.where((poi) => poi.id == _selectedPoi?.id),
+                ].map((poi) {
                   final selected = _selectedPoi?.id == poi.id;
+                  if (poi.onDemandOnly && !selected) {
+                    return Marker(
+                      point: poi.location,
+                      width: 40,
+                      height: 40,
+                      alignment: Alignment.center,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => _selectPoi(poi),
+                        child: Center(child: _FacilityDotMarker(poi: poi)),
+                      ),
+                    );
+                  }
                   return Marker(
                     point: poi.location,
-                    width: selected ? 148 : 124,
+                    width: selected ? 168 : 124,
                     height: selected ? 44 : 36,
                     alignment: Alignment.topCenter,
                     child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
                       onTap: () => _selectPoi(poi),
                       child: _PoiMarkerChip(poi: poi, selected: selected),
                     ),
@@ -368,7 +504,7 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                               color: p.textPrimary,
                             ),
                             decoration: InputDecoration(
-                              hintText: '搜索立德楼、善德楼、味园、思源区…',
+                              hintText: '搜索教学楼、学院、食堂、卫生间或停车场…',
                               hintStyle: TextStyle(
                                 fontSize: 14,
                                 color: p.textTertiary,
@@ -402,7 +538,7 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                       scrollDirection: Axis.horizontal,
                       children: [
                         _CategoryPill(
-                          label: '全部 (${SguCampusPois.all.length})',
+                          label: '全部 ($regularPoiCount)',
                           selected: _selectedCategory == null,
                           color: p.primary,
                           onTap: () => setState(() => _selectedCategory = null),
@@ -460,7 +596,7 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                                   return ListTile(
                                     dense: true,
                                     leading: Icon(
-                                      item.category.icon,
+                                      item.markerIcon ?? item.category.icon,
                                       size: 18,
                                       color: item.category.color,
                                     ),
@@ -524,13 +660,19 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
             ),
           ),
 
-          // 3. 右侧悬浮控制组（小白车叠加、矢量/卫星、校区飞镜、缩放）
-          Positioned(
-            right: 14,
-            bottom: _selectedPoi != null ? 210 : 34,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+          // 3. 右侧悬浮控制组（小白车叠加、矢量/卫星、定位、校区飞镜、缩放）
+          if (!showSearchDropdown)
+            Positioned(
+              right: 14,
+              top: MediaQuery.paddingOf(context).top + 112,
+              bottom: _selectedPoi != null ? 210 : 34,
+              child: Align(
+                alignment: Alignment.bottomRight,
+                child: SingleChildScrollView(
+                  physics: const BouncingScrollPhysics(),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                 ValueListenableBuilder<ShuttleLiveSnapshot>(
                   valueListenable: _shuttleLiveService.notifier,
                   builder: (context, live, _) {
@@ -564,6 +706,14 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                 _FloatingMapButton(
                   isDark: isDark,
                   icon: Icons.my_location_rounded,
+                  label: _isLocating ? '定位中' : '定位',
+                  active: _userLocation != null || _isLocating,
+                  onTap: _handleLocateTap,
+                ),
+                const SizedBox(height: 8),
+                _FloatingMapButton(
+                  isDark: isDark,
+                  icon: Icons.swap_horiz_rounded,
                   label: _activeCampus == LaundryCampus.main ? '黄田坝' : '本校区',
                   onTap: () => _switchCampus(
                     _activeCampus == LaundryCampus.main
@@ -613,12 +763,14 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                           ),
                         ),
                       ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
+        ),
 
           // 4. 底部选中地标详情与导航卡片
           Positioned(
@@ -638,6 +790,7 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                       : _PoiDetailCard(
                           key: ValueKey(_selectedPoi!.id),
                           poi: _selectedPoi!,
+                          distanceLabel: selectedDistanceLabel,
                           onClose: () => setState(() => _selectedPoi = null),
                           onOpenAmap: () => _openAmapNavigation(_selectedPoi!),
                           onOpenBaidu: () => _openBaiduNavigation(_selectedPoi!),
@@ -647,6 +800,9 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                           onOpenPrint: _selectedPoi!.category ==
                                   CampusPoiCategory.printing
                               ? _openPrintMiniProgram
+                              : null,
+                          onOpenPickup: _selectedPoi!.isExpressPoint
+                              ? () => context.go('/code')
                               : null,
                         ),
                 ),
@@ -811,6 +967,73 @@ class _FloatingMapButton extends StatelessWidget {
   }
 }
 
+class _UserLocationDot extends StatelessWidget {
+  const _UserLocationDot();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 22,
+      height: 22,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: Colors.white,
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF007AFF).withValues(alpha: 0.32),
+            blurRadius: 10,
+            spreadRadius: 1,
+          ),
+        ],
+      ),
+      child: Container(
+        width: 14,
+        height: 14,
+        decoration: const BoxDecoration(
+          shape: BoxShape.circle,
+          color: Color(0xFF007AFF),
+        ),
+      ),
+    );
+  }
+}
+
+class _FacilityDotMarker extends StatelessWidget {
+  const _FacilityDotMarker({required this.poi});
+
+  final CampusPoi poi;
+
+  @override
+  Widget build(BuildContext context) {
+    final isParking = poi.markerIcon == Icons.local_parking_rounded;
+    final tint = isParking ? const Color(0xFF0284C7) : poi.category.color;
+    return Center(
+      child: Container(
+        width: 28,
+        height: 28,
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.94),
+          shape: BoxShape.circle,
+          border: Border.all(color: tint.withValues(alpha: 0.55), width: 1.2),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.14),
+              blurRadius: 6,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Icon(
+          poi.markerIcon ?? poi.category.icon,
+          size: 15,
+          color: tint,
+        ),
+      ),
+    );
+  }
+}
+
 class _PoiMarkerChip extends StatelessWidget {
   const _PoiMarkerChip({required this.poi, required this.selected});
 
@@ -819,7 +1042,8 @@ class _PoiMarkerChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = poi.category.color;
+    final isParking = poi.markerIcon == Icons.local_parking_rounded;
+    final color = isParking ? const Color(0xFF0284C7) : poi.category.color;
     return AnimatedScale(
       scale: selected ? 1.08 : 1.0,
       duration: const Duration(milliseconds: 160),
@@ -848,7 +1072,7 @@ class _PoiMarkerChip extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
-                  poi.category.icon,
+                  poi.markerIcon ?? poi.category.icon,
                   size: 13,
                   color: selected ? Colors.white : color,
                 ),
@@ -891,20 +1115,26 @@ class _PoiDetailCard extends StatelessWidget {
     required this.onClose,
     required this.onOpenAmap,
     required this.onOpenBaidu,
+    this.distanceLabel,
     this.onOpenLaundry,
     this.onOpenPrint,
+    this.onOpenPickup,
   });
 
   final CampusPoi poi;
   final VoidCallback onClose;
   final VoidCallback onOpenAmap;
   final VoidCallback onOpenBaidu;
+  final String? distanceLabel;
   final VoidCallback? onOpenLaundry;
   final VoidCallback? onOpenPrint;
+  final VoidCallback? onOpenPickup;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final isParking = poi.markerIcon == Icons.local_parking_rounded;
+    final accentColor = isParking ? const Color(0xFF0284C7) : poi.category.color;
     return TactileCard(
       padding: const EdgeInsets.all(14),
       child: Column(
@@ -917,13 +1147,13 @@ class _PoiDetailCard extends StatelessWidget {
                 width: 34,
                 height: 34,
                 decoration: BoxDecoration(
-                  color: poi.category.color.withValues(alpha: 0.14),
+                  color: accentColor.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Icon(
-                  poi.category.icon,
+                  poi.markerIcon ?? poi.category.icon,
                   size: 18,
-                  color: poi.category.color,
+                  color: accentColor,
                 ),
               ),
               const SizedBox(width: 10),
@@ -961,14 +1191,32 @@ class _PoiDetailCard extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(width: 6),
-                        Text(
-                          '${poi.campus.label} · ${poi.category.label}',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: poi.category.color,
+                        Flexible(
+                          child: Text(
+                            '${poi.campus.label} · ${poi.category.label}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: accentColor,
+                            ),
                           ),
                         ),
+                        if (distanceLabel != null) ...[
+                          Flexible(
+                            child: Text(
+                              ' · $distanceLabel',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: p.primary,
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ],
@@ -1047,6 +1295,21 @@ class _PoiDetailCard extends StatelessWidget {
                   ),
                   icon: const Icon(Icons.print_outlined, size: 16),
                   label: const Text('印点点', style: TextStyle(fontSize: 12.5)),
+                ),
+              ],
+              if (onOpenPickup != null) ...[
+                const SizedBox(width: 8),
+                FilledButton.tonalIcon(
+                  onPressed: onOpenPickup,
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 10,
+                    ),
+                  ),
+                  icon: const Icon(Icons.inventory_2_outlined, size: 16),
+                  label: const Text('取件码', style: TextStyle(fontSize: 12.5)),
                 ),
               ],
             ],

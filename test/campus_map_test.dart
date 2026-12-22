@@ -1,8 +1,12 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:sgu_box/core/services/launch_service.dart';
 import 'package:sgu_box/features/campus_guide/data/sgu_campus_guide_data.dart';
 import 'package:sgu_box/features/campus_map/data/cached_tile_provider.dart';
+import 'package:sgu_box/features/campus_map/data/campus_location_service.dart';
 import 'package:sgu_box/features/campus_map/data/sgu_campus_pois.dart';
 import 'package:sgu_box/features/shuttle/presentation/shuttle_page.dart';
 
@@ -53,6 +57,45 @@ void main() {
 
       final byDorm = SguCampusPois.filter(query: '丁香');
       expect(byDorm.any((p) => p.laundryBuilding == '丁香苑'), isTrue);
+
+      final services = SguCampusPois.filter(
+        category: CampusPoiCategory.service,
+      );
+      expect(services, isNotEmpty);
+      expect(services.any((p) => p.isExpressPoint), isTrue);
+    });
+
+    test('SGU导视核验名称、二级学院别名与生活服务均可检索', () {
+      for (final keyword in [
+        '雷为有网球场',
+        '真思楼',
+        '始兴园',
+        '东南园',
+        '美德楼',
+        '行德楼',
+        '知遇楼',
+        '明湖',
+        '阅湖',
+        '望湖',
+        '西门',
+        '韶乐广场',
+        '工商银行',
+        '中国银行',
+        '万客欢超市',
+        '明德区快递服务点',
+        '体育学院',
+        '教育科学学院',
+        '创新创业学院',
+        '政法学院',
+        '外国语学院',
+        '商学院',
+      ]) {
+        expect(
+          SguCampusPois.filter(query: keyword),
+          isNotEmpty,
+          reason: '应能搜索到核验后的官方地标/学院/生活服务: $keyword',
+        );
+      }
     });
   });
 
@@ -105,7 +148,195 @@ void main() {
       final overview = SguCampusPois.filter(currentZoom: 15.5);
       final zoomedIn = SguCampusPois.filter(currentZoom: 16.6);
       expect(overview.length, lessThan(zoomedIn.length));
-      expect(zoomedIn.length, SguCampusPois.all.length);
+      expect(
+        zoomedIn.length,
+        SguCampusPois.all.where((p) => !p.onDemandOnly).length,
+      );
+      expect(
+        SguCampusPois.filter(category: CampusPoiCategory.facility).length,
+        SguCampusPois.all
+            .where((p) => p.category == CampusPoiCategory.facility)
+            .length,
+      );
+    });
+
+    test('思源区楼栋核对：勤思楼/静思楼/仁思楼可检索，不再包含思德楼', () {
+      for (final keyword in ['勤思楼', '静思楼', '静思楼医学书库', '仁思楼']) {
+        expect(
+          SguCampusPois.filter(query: keyword),
+          isNotEmpty,
+          reason: '应能搜索到思源区核对楼栋: $keyword',
+        );
+      }
+      expect(
+        SguCampusPois.all.any((p) => p.name.contains('思德楼')),
+        isFalse,
+      );
+      expect(SguCampusPois.filter(query: '思德楼'), isEmpty);
+    });
+
+    test('景行苑教师公寓 1–37 栋搜索直达且不误撞黄田坝宿舍', () {
+      for (final keyword in [
+        '景行苑18栋',
+        '景行苑 1 栋',
+        '教师公寓37栋',
+        '教工宿舍',
+        '教师宿舍18栋',
+      ]) {
+        expect(
+          SguCampusPois.filter(query: keyword)
+              .any((p) => p.id == 'jingxing_apartments'),
+          isTrue,
+          reason: '应命中景行苑教师公寓群: $keyword',
+        );
+      }
+      expect(
+        SguCampusPois.filter(query: '景行苑0栋')
+            .any((p) => p.id == 'jingxing_apartments'),
+        isFalse,
+      );
+      expect(
+        SguCampusPois.filter(query: '景行苑38栋')
+            .any((p) => p.id == 'jingxing_apartments'),
+        isFalse,
+      );
+      expect(
+        SguCampusPois.filter(query: '1栋')
+            .any((p) => p.id == 'jingxing_apartments'),
+        isFalse,
+      );
+      expect(
+        SguCampusPois.filter(query: '6栋')
+            .any((p) => p.id == 'huangtianba_campus'),
+        isTrue,
+      );
+    });
+
+    test('便民设施按需图层：全览各缩放级别均隐藏，分类或搜索时展示', () {
+      for (final zoom in [15.5, 17.5]) {
+        final overview = SguCampusPois.filter(currentZoom: zoom);
+        expect(
+          overview.any((p) => p.category == CampusPoiCategory.facility),
+          isFalse,
+          reason: '全览 zoom=$zoom 不应显示按需便民设施',
+        );
+      }
+      final facilities =
+          SguCampusPois.filter(category: CampusPoiCategory.facility);
+      expect(facilities, isNotEmpty);
+      expect(SguCampusPois.filter(query: '卫生间'), isNotEmpty);
+      expect(SguCampusPois.filter(query: '厕所'), isNotEmpty);
+      expect(SguCampusPois.filter(query: '停车场'), isNotEmpty);
+
+      // 全览模式下已选中的 pinnedPoiId 应保留显示
+      final pinned = facilities.first;
+      expect(
+        SguCampusPois.filter(currentZoom: 15.5, pinnedPoiId: pinned.id)
+            .any((p) => p.id == pinned.id),
+        isTrue,
+      );
+    });
+
+    test('WGS-84 → GCJ-02 纠偏、距离计算与格式化边界', () {
+      const wgsLat = 24.7736;
+      const wgsLng = 113.6716;
+      final gcj = CampusLocationService.wgs84ToGcj02(wgsLat, wgsLng);
+      expect(gcj.latitude - wgsLat, inInclusiveRange(-0.0032, -0.0025));
+      expect(gcj.longitude - wgsLng, inInclusiveRange(0.0045, 0.0055));
+
+      final abroad = CampusLocationService.wgs84ToGcj02(37.7749, -122.4194);
+      expect(abroad.latitude, 37.7749);
+      expect(abroad.longitude, -122.4194);
+
+      final dist = CampusLocationService.distanceMeters(
+        const LatLng(24.7736, 113.6716),
+        const LatLng(24.7746, 113.6716),
+      );
+      expect(dist, inInclusiveRange(100, 120));
+
+      expect(CampusLocationService.formatDistance(0), '距您 1m');
+      expect(CampusLocationService.formatDistance(85), '距您 85m');
+      expect(CampusLocationService.formatDistance(999.4), '距您 999m');
+      expect(CampusLocationService.formatDistance(999.6), '距您 1.0km');
+      expect(CampusLocationService.formatDistance(1049.6), '距您 1.0km');
+      expect(CampusLocationService.formatDistance(1450), '距您 1.5km');
+      expect(CampusLocationService.formatDistance(-5), '距您 --');
+      expect(CampusLocationService.formatDistance(double.nan), '距您 --');
+      expect(CampusLocationService.formatDistance(double.infinity), '距您 --');
+    });
+
+    test('CampusLocationService MethodChannel 契约与异常边界', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('sgu_box/campus_location');
+      final prevPlatform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+
+      try {
+        const service = CampusLocationService();
+        Object? mockLocationResult;
+        PlatformException? mockError;
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'hasLocationPermission') return true;
+          if (call.method == 'getCurrentLocation') {
+            if (mockError != null) throw mockError;
+            return mockLocationResult;
+          }
+          return null;
+        });
+
+        expect(await service.hasPermission(), isTrue);
+
+        // 1. 正常坐标返回并纠偏
+        mockLocationResult = <String, dynamic>{
+          'lat': 24.7736,
+          'lng': 113.6716,
+          'accuracy': 18.0,
+          'timestampMs': 1700000000000,
+        };
+        final fix = await service.fetchCurrentLocation();
+        expect(fix.location.latitude - 24.7736, inInclusiveRange(-0.0032, -0.0025));
+        expect(fix.accuracyMeters, 18.0);
+
+        // 2. 越界坐标拦截为 INVALID_COORDS，不抛未捕获 ArgumentError
+        mockLocationResult = <String, dynamic>{'lat': 91.0, 'lng': 113.67};
+        await expectLater(
+          service.fetchCurrentLocation(),
+          throwsA(
+            isA<CampusLocationException>()
+                .having((e) => e.code, 'code', 'INVALID_COORDS'),
+          ),
+        );
+
+        // 3. 空结果映射为 EMPTY_RESULT
+        mockLocationResult = null;
+        await expectLater(
+          service.fetchCurrentLocation(),
+          throwsA(
+            isA<CampusLocationException>()
+                .having((e) => e.code, 'code', 'EMPTY_RESULT'),
+          ),
+        );
+
+        // 4. PlatformException 错误码与文案透传
+        mockError = PlatformException(
+          code: 'LOCATION_DISABLED',
+          message: '请先开启系统定位服务',
+        );
+        await expectLater(
+          service.fetchCurrentLocation(),
+          throwsA(
+            isA<CampusLocationException>()
+                .having((e) => e.code, 'code', 'LOCATION_DISABLED')
+                .having((e) => e.message, 'message', '请先开启系统定位服务'),
+          ),
+        );
+      } finally {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+        debugDefaultTargetPlatformOverride = prevPlatform;
+      }
     });
 
     test('微信明文 URL Scheme 保留斜杠且拦截非法参数', () {

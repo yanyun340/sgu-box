@@ -1,18 +1,28 @@
 package edu.sgu.sgu_box
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.webkit.CookieManager
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -27,11 +37,17 @@ class MainActivity : FlutterActivity() {
         private const val CLASS_AUTOMATION_CHANNEL = "sgu_box/class_automation"
         private const val FILE_PICKER_CHANNEL = "sgu_box/file_picker"
         private const val WATER_QR_CHANNEL = "sgu_box/water_qr"
+        private const val LOCATION_CHANNEL = "sgu_box/campus_location"
         private const val WECHAT_PKG = "com.tencent.mm"
         private const val REQ_SMS_PERMISSION = 4021
         private const val REQ_NOTIFICATION_PERMISSION = 4022
         private const val REQ_PICK_FILE = 4023
+        private const val REQ_LOCATION_PERMISSION = 4024
         private const val MAX_PICKED_FILE_BYTES = 15 * 1024 * 1024
+        private const val FRESH_LOCATION_MAX_AGE_MS = 60_000L
+        private const val FRESH_LOCATION_MAX_ACCURACY_M = 80f
+        private const val FALLBACK_LOCATION_MAX_AGE_MS = 10 * 60_000L
+        private const val LOCATION_TIMEOUT_MS = 8_000L
 
         private val SMS_EXPRESS_FILTER = Regex(
             "取件码|提货码|取货码|取件编号|开箱码|取件密码|开箱密码|货架|驿站|菜鸟|丰巢|兔喜|多多买菜|快递|包裹|自提|待取件"
@@ -43,7 +59,9 @@ class MainActivity : FlutterActivity() {
 
     private var pendingSmsPermissionResult: MethodChannel.Result? = null
     private var pendingNotifyPermissionResult: MethodChannel.Result? = null
+    private var pendingLocationPermissionResult: MethodChannel.Result? = null
     private var pendingFilePickResult: MethodChannel.Result? = null
+    private var activeLocationCancel: (() -> Unit)? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -152,6 +170,17 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LOCATION_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "hasLocationPermission" -> result.success(hasLocationPermission())
+                    "requestLocationPermission" -> requestLocationPermission(result)
+                    "getCurrentLocation" -> getCurrentLocation(result)
+                    "openAppSettings" -> result.success(openAppSettings())
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     private fun decodeQrImage(call: MethodCall, result: MethodChannel.Result) {
@@ -232,13 +261,238 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    private fun hasLocationPermission(): Boolean {
+        val fine = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        return fine || coarse
+    }
+
+    private fun hasFineLocationPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestLocationPermission(result: MethodChannel.Result) {
+        if (hasLocationPermission()) {
+            result.success(true)
+            return
+        }
+        pendingLocationPermissionResult?.success(false)
+        pendingLocationPermissionResult = result
+        ActivityCompat.requestPermissions(
+            this,
+            arrayOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+            ),
+            REQ_LOCATION_PERMISSION
+        )
+    }
+
+    private fun locationAgeMs(location: Location): Long {
+        val elapsedNanos = location.elapsedRealtimeNanos
+        if (elapsedNanos > 0L) {
+            return ((SystemClock.elapsedRealtimeNanos() - elapsedNanos) / 1_000_000L)
+                .coerceAtLeast(0L)
+        }
+        return (System.currentTimeMillis() - location.time).coerceAtLeast(0L)
+    }
+
+    private fun locationToMap(location: Location): Map<String, Any> {
+        val accuracy = if (location.hasAccuracy()) location.accuracy.toDouble() else 50.0
+        val timestampMs = if (location.time > 0L) location.time else System.currentTimeMillis()
+        return mapOf(
+            "lat" to location.latitude,
+            "lng" to location.longitude,
+            "accuracy" to accuracy,
+            "timestampMs" to timestampMs,
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun getCurrentLocation(result: MethodChannel.Result) {
+        if (!hasLocationPermission()) {
+            result.error("PERMISSION_DENIED", "未授予定位权限", null)
+            return
+        }
+
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        if (lm == null) {
+            result.error("LOCATION_UNAVAILABLE", "当前设备不支持定位服务", null)
+            return
+        }
+
+        val hasFine = hasFineLocationPermission()
+        val candidateProviders = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(LocationManager.FUSED_PROVIDER)
+            }
+            if (hasFine) {
+                add(LocationManager.GPS_PROVIDER)
+            }
+            add(LocationManager.NETWORK_PROVIDER)
+        }.filter { provider ->
+            runCatching { lm.isProviderEnabled(provider) }.getOrDefault(false)
+        }
+
+        if (candidateProviders.isEmpty()) {
+            result.error("LOCATION_DISABLED", "请先开启系统定位服务", null)
+            return
+        }
+
+        var bestFresh: Location? = null
+        var bestFallback: Location? = null
+        for (provider in candidateProviders) {
+            val cached = runCatching { lm.getLastKnownLocation(provider) }.getOrNull() ?: continue
+            val age = locationAgeMs(cached)
+            val acc = if (cached.hasAccuracy()) cached.accuracy else Float.MAX_VALUE
+            if (age <= FRESH_LOCATION_MAX_AGE_MS && acc <= FRESH_LOCATION_MAX_ACCURACY_M) {
+                val prevAcc = bestFresh?.let { if (it.hasAccuracy()) it.accuracy else Float.MAX_VALUE } ?: Float.MAX_VALUE
+                if (acc < prevAcc) {
+                    bestFresh = cached
+                }
+            }
+            if (age <= FALLBACK_LOCATION_MAX_AGE_MS) {
+                val prevAcc = bestFallback?.let { if (it.hasAccuracy()) it.accuracy else Float.MAX_VALUE } ?: Float.MAX_VALUE
+                if (bestFallback == null || acc < prevAcc) {
+                    bestFallback = cached
+                }
+            }
+        }
+
+        if (bestFresh != null) {
+            result.success(locationToMap(bestFresh))
+            return
+        }
+
+        // 取消前一次尚未完成的定位请求，避免重叠回调或资源泄漏
+        activeLocationCancel?.invoke()
+
+        val settled = AtomicBoolean(false)
+        val mainHandler = Handler(Looper.getMainLooper())
+        val cleanupActions = mutableListOf<() -> Unit>()
+
+        fun finishWithCleanup(block: () -> Unit) {
+            if (!settled.compareAndSet(false, true)) return
+            mainHandler.removeCallbacksAndMessages(null)
+            for (action in cleanupActions) {
+                runCatching(action)
+            }
+            cleanupActions.clear()
+            activeLocationCancel = null
+            block()
+        }
+
+        val timeoutRunnable = Runnable {
+            finishWithCleanup {
+                if (bestFallback != null) {
+                    result.success(locationToMap(bestFallback))
+                } else {
+                    result.error("LOCATION_TIMEOUT", "定位超时，请移步室外重试", null)
+                }
+            }
+        }
+
+        activeLocationCancel = {
+            if (settled.compareAndSet(false, true)) {
+                mainHandler.removeCallbacks(timeoutRunnable)
+                for (action in cleanupActions) {
+                    runCatching(action)
+                }
+                cleanupActions.clear()
+                result.error("LOCATION_CANCELLED", "定位请求已取消", null)
+            }
+        }
+
+        val requestProviders = candidateProviders
+        val remainingCallbacks = java.util.concurrent.atomic.AtomicInteger(0)
+
+        var startedCount = 0
+        for (provider in requestProviders) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val signal = CancellationSignal()
+                val started = runCatching {
+                    remainingCallbacks.incrementAndGet()
+                    lm.getCurrentLocation(provider, signal, mainExecutor) { loc ->
+                        if (loc != null) {
+                            finishWithCleanup {
+                                result.success(locationToMap(loc))
+                            }
+                        } else if (remainingCallbacks.decrementAndGet() <= 0) {
+                            finishWithCleanup {
+                                if (bestFallback != null) {
+                                    result.success(locationToMap(bestFallback))
+                                } else {
+                                    result.error("LOCATION_UNAVAILABLE", "未能获取当前位置，请移步室外重试", null)
+                                }
+                            }
+                        }
+                    }
+                }.isSuccess
+                if (started) {
+                    startedCount++
+                    cleanupActions.add { signal.cancel() }
+                } else {
+                    remainingCallbacks.decrementAndGet()
+                }
+            } else {
+                val listener = object : LocationListener {
+                    override fun onLocationChanged(loc: Location) {
+                        finishWithCleanup {
+                            result.success(locationToMap(loc))
+                        }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                    override fun onProviderEnabled(provider: String) {}
+                    override fun onProviderDisabled(provider: String) {}
+                }
+                @Suppress("DEPRECATION")
+                val started = runCatching {
+                    lm.requestSingleUpdate(provider, listener, Looper.getMainLooper())
+                }.isSuccess
+                if (started) {
+                    startedCount++
+                    remainingCallbacks.incrementAndGet()
+                    cleanupActions.add { lm.removeUpdates(listener) }
+                }
+            }
+        }
+
+        if (startedCount == 0) {
+            finishWithCleanup {
+                if (bestFallback != null) {
+                    result.success(locationToMap(bestFallback))
+                } else {
+                    result.error("LOCATION_UNAVAILABLE", "无法启动定位服务", null)
+                }
+            }
+            return
+        }
+
+        mainHandler.postDelayed(timeoutRunnable, LOCATION_TIMEOUT_MS)
+    }
+
     override fun onDestroy() {
         ClassAutomationManager.onChanged = null
-        pendingSmsPermissionResult?.success(false)
+        runCatching { activeLocationCancel?.invoke() }
+        activeLocationCancel = null
+        runCatching { pendingSmsPermissionResult?.success(false) }
         pendingSmsPermissionResult = null
-        pendingNotifyPermissionResult?.success(false)
+        runCatching { pendingNotifyPermissionResult?.success(false) }
         pendingNotifyPermissionResult = null
-        pendingFilePickResult?.success(null)
+        runCatching { pendingLocationPermissionResult?.success(false) }
+        pendingLocationPermissionResult = null
+        runCatching { pendingFilePickResult?.success(null) }
         pendingFilePickResult = null
         super.onDestroy()
     }
@@ -393,6 +647,10 @@ class MainActivity : FlutterActivity() {
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
             pendingNotifyPermissionResult?.success(granted)
             pendingNotifyPermissionResult = null
+        } else if (requestCode == REQ_LOCATION_PERMISSION) {
+            val granted = grantResults.any { it == PackageManager.PERMISSION_GRANTED }
+            pendingLocationPermissionResult?.success(granted)
+            pendingLocationPermissionResult = null
         }
     }
 
