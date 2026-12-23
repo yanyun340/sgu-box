@@ -12,6 +12,7 @@ import 'package:sgu_box/features/chaoxing/data/chaoxing_repository.dart';
 import 'package:sgu_box/features/chaoxing/domain/chaoxing_homework_models.dart';
 import 'package:sgu_box/features/chaoxing/domain/chaoxing_models.dart';
 import 'package:sgu_box/features/chaoxing/presentation/chaoxing_homework_detail_page.dart';
+import 'package:sgu_box/features/chaoxing/presentation/chaoxing_homework_page.dart';
 
 class _MockAdapter implements HttpClientAdapter {
   _MockAdapter(this.handler);
@@ -658,6 +659,136 @@ void main() {
 
         expect(scrollable.position.pixels, equals(0.0));
         expect(find.text('实验六、函数的应用'), findsOneWidget);
+      },
+    );
+  });
+
+  group('ChaoxingHomeworkPage course grouping (#8)', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+    });
+
+    test('groupHomeworkByCourse groups by course, falls back cleanly, and sorts by urgency', () {
+      const items = [
+        ChaoxingHomeworkItem(
+          key: '1',
+          name: '高数第4章',
+          courseName: '高等数学',
+          leftText: '剩余 3 天',
+          leftMinutes: 4320,
+        ),
+        ChaoxingHomeworkItem(
+          key: '2',
+          name: 'C语言实验六',
+          courseName: 'C语言程序设计',
+          leftText: '剩余 5 小时',
+          leftMinutes: 300,
+        ),
+        ChaoxingHomeworkItem(
+          key: '3',
+          name: 'C语言第10章',
+          courseName: 'C语言程序设计',
+          leftText: '剩余 10 天',
+          leftMinutes: 14400,
+        ),
+        ChaoxingHomeworkItem(
+          key: '4',
+          name: '未归属任务',
+          courseName: '',
+          leftText: '剩余 2 天',
+          leftMinutes: 2880,
+        ),
+      ];
+
+      final urgentGroups = groupHomeworkByCourse(items, sortByUrgency: true);
+      expect(urgentGroups.map((g) => g.courseName).toList(), [
+        'C语言程序设计',
+        '未分类课程',
+        '高等数学',
+      ]);
+      expect(urgentGroups[0].items.map((e) => e.name).toList(), [
+        'C语言实验六',
+        'C语言第10章',
+      ]);
+      expect(urgentGroups[0].hasUrgentDue, isTrue);
+      expect(urgentGroups[0].nearestLeftText, '剩余 5 小时');
+
+      final countGroups = groupHomeworkByCourse(items, sortByUrgency: false);
+      expect(countGroups.first.courseName, 'C语言程序设计');
+      expect(countGroups.first.items, hasLength(2));
+    });
+
+    testWidgets(
+      'starts collapsed by course, expands course folder on tap, and supports flat mode toggle',
+      (tester) async {
+        final snapshot = ChaoxingHomeworkSnapshot(
+          items: const [
+            ChaoxingHomeworkItem(
+              key: 'a1',
+              name: '数据结构实验三',
+              courseName: '数据结构',
+              leftText: '剩余 6 小时',
+              leftMinutes: 360,
+            ),
+            ChaoxingHomeworkItem(
+              key: 'a2',
+              name: '数据结构第5章',
+              courseName: '数据结构',
+              leftText: '剩余 4 天',
+              leftMinutes: 5760,
+            ),
+            ChaoxingHomeworkItem(
+              key: 'b1',
+              name: '英语阅读作业',
+              courseName: '大学英语',
+              leftText: '剩余 2 天',
+              leftMinutes: 2880,
+            ),
+          ],
+          fetchedAtMs: DateTime.now().millisecondsSinceEpoch,
+          fromCache: true,
+        );
+        SharedPreferences.setMockInitialValues({
+          'sgu_box_chaoxing_hw_snapshot_v1': snapshot.encodeJson(),
+        });
+
+        await tester.pumpWidget(
+          const ProviderScope(
+            child: MaterialApp(home: ChaoxingHomeworkPage()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 默认按课程收纳：课程卡片可见，未点开前具体作业处于收起隐藏状态
+        expect(find.text('数据结构'), findsOneWidget);
+        expect(find.text('大学英语'), findsOneWidget);
+        expect(find.text('数据结构实验三'), findsNothing);
+        expect(find.text('英语阅读作业'), findsNothing);
+
+        // 点开「数据结构」分类，显示该课程下的 2 项作业，另一门课程仍保持收纳
+        await tester.tap(find.text('数据结构'));
+        await tester.pumpAndSettle();
+        expect(find.text('数据结构实验三'), findsOneWidget);
+        expect(find.text('数据结构第5章'), findsOneWidget);
+        expect(find.text('英语阅读作业'), findsNothing);
+
+        // 再次点击「数据结构」重新收纳
+        await tester.tap(find.text('数据结构'));
+        await tester.pumpAndSettle();
+        expect(find.text('数据结构实验三'), findsNothing);
+
+        // 点击「全部展开」展开全部课程
+        await tester.tap(find.text('全部展开'));
+        await tester.pumpAndSettle();
+        expect(find.text('数据结构实验三'), findsOneWidget);
+        expect(find.text('英语阅读作业'), findsOneWidget);
+        expect(find.text('全部收起'), findsOneWidget);
+
+        // 切换「平铺」模式直接展示全部作业卡片
+        await tester.tap(find.text('平铺'));
+        await tester.pumpAndSettle();
+        expect(find.text('数据结构实验三'), findsOneWidget);
+        expect(find.text('英语阅读作业'), findsOneWidget);
       },
     );
   });
