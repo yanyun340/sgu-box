@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:barcode_widget/barcode_widget.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -6,16 +7,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_bottom_sheet.dart';
 import '../../../core/widgets/ios_segmented_control.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../../../core/widgets/telegram_floating_nav_bar.dart';
+import '../../timetable/data/importers/timetable_file_picker.dart';
 import '../data/pdd_webview_session.dart';
+import '../data/tuxi_dynamic_code_provider.dart';
 import '../domain/code_entry.dart';
 import '../domain/dynamic_code_provider.dart';
 import 'identity_code_controller.dart';
@@ -30,18 +33,18 @@ class IdentityCodePage extends ConsumerStatefulWidget {
 }
 
 class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
-  static const _cainiaoUrl =
-      'https://page.cainiao.com/cn-app-web/identity-code/index.html#/?source=&bizEntry=TAOBAO_GUOGUO';
-  static const _taobaoLoginUrl =
-      'https://login.m.taobao.com/login.htm?redirectURL=https%3A%2F%2Fpage.cainiao.com%2Fcn-app-web%2Fidentity-code%2Findex.html%23%2F%3Fsource%3D%26bizEntry%3DTAOBAO_GUOGUO';
+  static const _taobaoStationUrl = LaunchService.taobaoStationIdentityCodeUrl;
+  static const _taobaoLoginUrl = LaunchService.taobaoStationLoginUrl;
   static const _mobileUa =
       'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 
-  /// 三个平台共享同一视觉舞台高度，左右滑动切换时保持完全平行、零高度跳动
-  static const double _cardStageHeight = 384;
+  /// 三个平台共享同一紧凑视觉舞台高度，左右滑动切换时保持完全平行、零高度跳动
+  static const double _cardStageHeight = 356;
 
   late final PageController _pageController;
+  final NativeTimetableFilePicker _filePicker =
+      const NativeTimetableFilePicker();
   Timer? _countdownTimer;
   WebViewController? _cainiaoWebController;
   double _cainiaoProgress = 0;
@@ -50,6 +53,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
   final PddLoginGuardState _pddLoginGuard = PddLoginGuardState();
   double _pddProgress = 0;
   bool _brightnessBoosted = false;
+  bool _manualLandscape = false;
 
   @override
   void initState() {
@@ -58,7 +62,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     _pageController = PageController(initialPage: initialIdx);
 
     if (!kIsWeb) {
-      _cainiaoWebController = WebViewController()
+      final taobaoController = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
         ..setUserAgent(_mobileUa)
         ..setNavigationDelegate(
@@ -91,8 +95,9 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
               return NavigationDecision.navigate;
             },
           ),
-        )
-        ..loadRequest(Uri.parse(_cainiaoUrl));
+        );
+      _cainiaoWebController = taobaoController;
+      _initTaobaoWebView(taobaoController);
 
       final pddController = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
@@ -162,11 +167,68 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 切换底部导航离开身份码页时，自动恢复竖屏与默认亮度，避免影响其它页面
+    if (!TickerMode.valuesOf(context).enabled) {
+      if (_manualLandscape) {
+        _manualLandscape = false;
+        _restoreOrientation();
+      }
+      if (_brightnessBoosted) {
+        _brightnessBoosted = false;
+        _restoreBrightness();
+      }
+    }
+  }
+
+  @override
   void dispose() {
     _countdownTimer?.cancel();
     _pageController.dispose();
+    _restoreOrientation();
     _restoreBrightness();
     super.dispose();
+  }
+
+  Future<void> _initTaobaoWebView(WebViewController controller) async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      final platform = controller.platform;
+      if (platform is AndroidWebViewController) {
+        final cookiePlatform = WebViewCookieManager().platform;
+        if (cookiePlatform is AndroidWebViewCookieManager) {
+          await cookiePlatform.setAcceptThirdPartyCookies(platform, true);
+        }
+        await platform.setUseWideViewPort(true);
+      }
+    }
+    if (!mounted) return;
+    await controller.loadRequest(Uri.parse(_taobaoStationUrl));
+  }
+
+  Future<void> _toggleManualLandscape() async {
+    HapticFeedback.selectionClick();
+    final next = !_manualLandscape;
+    setState(() => _manualLandscape = next);
+    try {
+      await SystemChrome.setPreferredOrientations(
+        next
+            ? const [
+                DeviceOrientation.landscapeLeft,
+                DeviceOrientation.landscapeRight,
+              ]
+            : const [DeviceOrientation.portraitUp],
+      );
+      if (!next) {
+        await SystemChrome.setPreferredOrientations(const []);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _restoreOrientation() async {
+    try {
+      await SystemChrome.setPreferredOrientations(const []);
+    } catch (_) {}
   }
 
   Future<void> _toggleBrightness() async {
@@ -212,9 +274,9 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
       case CodePlatform.pinduoduo:
         LaunchService.openPinduoduoIdentityCode(context);
       case CodePlatform.cainiao:
-        LaunchService.openTaobao(context);
+        LaunchService.openTaobaoIdentityCode(context);
       case CodePlatform.tuxi:
-        LaunchService.openWeChatScan(context, sceneHint: '兔喜生活小程序');
+        LaunchService.openTuxiWeChat(context);
     }
   }
 
@@ -447,7 +509,14 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     final p = context.palette;
     final ctrl = TextEditingController();
     bool saving = false;
+    bool importingFile = false;
     String? feedback;
+    TuxiCredentials? previewCreds;
+
+    void refreshPreview(String raw) {
+      final parsed = TuxiCredentials.parseFromRawInput(raw);
+      previewCreds = parsed.isValid ? parsed : null;
+    }
 
     showAppModalBottomSheet<void>(
       context: context,
@@ -459,9 +528,9 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
                 children: [
                   Expanded(
                     child: Text(
-                      '兔喜原生动态码（可选）',
+                      '兔喜凭证提取助手',
                       style: TextStyle(
-                        fontSize: 18,
+                        fontSize: 17.5,
                         fontWeight: FontWeight.w700,
                         color: p.textPrimary,
                       ),
@@ -478,7 +547,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
                               if (ctx.mounted) Navigator.pop(ctx);
                             },
                       child: const Text(
-                        '清除凭证',
+                        '清除',
                         style: TextStyle(color: AppColors.danger),
                       ),
                     ),
@@ -489,72 +558,185 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '普通使用推荐直接用「支付宝一键亮兔喜码」（零配置）。若希望在软件内离线风格原生渲染动态码，可粘贴一次 Reqable 抓到的 getSignCode cURL 或纯 unionId。',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      height: 1.45,
-                      color: p.textSecondary,
-                    ),
+                    '1. 复制过滤域名并在抓包工具中捕获「兔喜生活」身份码页请求：',
+                    style: TextStyle(fontSize: 12, color: p.textSecondary),
                   ),
-                  const SizedBox(height: 10),
-                  Container(
-                    width: double.infinity,
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-                    decoration: BoxDecoration(
-                      color: p.surfaceMuted,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      '极客绑定步骤：\n1. 微信打开「兔喜生活」小程序进入身份码页\n2. Reqable 抓取 ztwjgateway.zto.com 的 getSignCode 请求并复制 cURL\n3. 粘贴到下方并保存（仅加密存本机，每 20 分钟自动续期）',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        height: 1.5,
-                        color: p.textSecondary,
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ActionChip(
+                        avatar: Icon(
+                          Icons.copy_rounded,
+                          size: 15,
+                          color: p.primary,
+                        ),
+                        label: const Text(
+                          TuxiCredentials.captureFilterHost,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontFamily: 'monospace',
+                          ),
+                        ),
+                        onPressed: () async {
+                          await Clipboard.setData(
+                            const ClipboardData(
+                              text: TuxiCredentials.captureFilterHost,
+                            ),
+                          );
+                          if (mounted) _showSnack('已复制过滤域名，可粘贴到抓包工具过滤栏');
+                        },
                       ),
-                    ),
+                      ActionChip(
+                        avatar: const Icon(Icons.chat_bubble_outline_rounded, size: 15),
+                        label: const Text('微信兔喜', style: TextStyle(fontSize: 12)),
+                        onPressed: () => LaunchService.openTuxiWeChat(context),
+                      ),
+                      ActionChip(
+                        avatar: const Icon(Icons.flash_on_rounded, size: 15),
+                        label: const Text('支付宝兔喜', style: TextStyle(fontSize: 12)),
+                        onPressed: () => LaunchService.openTuxiAlipay(context),
+                      ),
+                    ],
                   ),
-                  if (state.tuxiConfigured) ...[
-                    const SizedBox(height: 10),
-                    _SavedBadge(text: '当前已加密保存：${state.tuxiMaskedUnionId}'),
-                  ],
                   const SizedBox(height: 12),
+                  Text(
+                    '2. 剪贴板一键识别或导入 .har / .txt 抓包文件（支持 cURL / Raw HTTP / HAR / JSON）：',
+                    style: TextStyle(fontSize: 12, color: p.textSecondary),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: saving || importingFile
+                              ? null
+                              : () async {
+                                  final clip =
+                                      await Clipboard.getData('text/plain');
+                                  final text = clip?.text?.trim() ?? '';
+                                  if (text.isEmpty) {
+                                    setModalState(
+                                      () => feedback = '剪贴板为空，请先复制抓包请求',
+                                    );
+                                    return;
+                                  }
+                                  ctrl.text = text;
+                                  setModalState(() {
+                                    feedback = null;
+                                    refreshPreview(text);
+                                    if (previewCreds == null) {
+                                      feedback = '未在剪贴板中识别到 unionId，请确认已复制 getSignCode 请求';
+                                    }
+                                  });
+                                },
+                          icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
+                          label: const Text('识别剪贴板'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: saving || importingFile
+                              ? null
+                              : () async {
+                                  setModalState(() {
+                                    importingFile = true;
+                                    feedback = null;
+                                  });
+                                  try {
+                                    final picked = await _filePicker.pickFile(
+                                      allowedExtensions: const [
+                                        'har',
+                                        'json',
+                                        'txt',
+                                        'log',
+                                      ],
+                                    );
+                                    if (picked == null) return;
+                                    final content = utf8.decode(
+                                      picked.bytes,
+                                      allowMalformed: true,
+                                    );
+                                    final parsed =
+                                        TuxiCredentials.parseFromRawInput(
+                                      content,
+                                    );
+                                    if (!ctx.mounted) return;
+                                    if (parsed.isValid) {
+                                      ctrl.text = content.length > 4000
+                                          ? jsonEncode({
+                                              'unionId': parsed.unionId,
+                                              if (parsed.smallUnionId.isNotEmpty)
+                                                'x-small-unionid':
+                                                    parsed.smallUnionId,
+                                            })
+                                          : content;
+                                      setModalState(() {
+                                        previewCreds = parsed;
+                                        feedback = null;
+                                      });
+                                    } else {
+                                      setModalState(() {
+                                        feedback =
+                                            '文件「${picked.name}」中未找到 getSignCode / unionId';
+                                      });
+                                    }
+                                  } catch (e) {
+                                    if (ctx.mounted) {
+                                      setModalState(
+                                        () => feedback = e.toString(),
+                                      );
+                                    }
+                                  } finally {
+                                    if (ctx.mounted) {
+                                      setModalState(
+                                        () => importingFile = false,
+                                      );
+                                    }
+                                  }
+                                },
+                          icon: importingFile
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.file_open_outlined, size: 16),
+                          label: const Text('导入 .har/.txt'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (previewCreds != null) ...[
+                    const SizedBox(height: 10),
+                    _SavedBadge(
+                      text:
+                          '已解析（${previewCreds!.detectedFormat}）：${previewCreds!.maskedUnionId}'
+                          '${previewCreds!.smallUnionId.isNotEmpty ? ' · 含 x-small-unionid' : ''}',
+                    ),
+                  ] else if (state.tuxiConfigured) ...[
+                    const SizedBox(height: 10),
+                    _SavedBadge(text: '当前已绑定：${state.tuxiMaskedUnionId}'),
+                  ],
+                  const SizedBox(height: 10),
                   TextField(
                     controller: ctrl,
-                    maxLines: 4,
+                    maxLines: 3,
                     minLines: 2,
-                    onChanged: (_) {
-                      if (feedback != null) {
-                        setModalState(() => feedback = null);
-                      }
+                    onChanged: (v) {
+                      setModalState(() {
+                        feedback = null;
+                        refreshPreview(v);
+                      });
                     },
                     decoration: InputDecoration(
-                      labelText: '粘贴 getSignCode cURL 或 unionId',
-                      hintText:
-                          "curl -X POST 'https://ztwjgateway.zto.com/gateway.do' -H 'x-small-unionid: ...'",
+                      labelText: '或手动粘贴 cURL / Raw HTTP / unionId',
                       alignLabelWithHint: true,
                       errorText: feedback,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton.icon(
-                      onPressed: saving
-                          ? null
-                          : () async {
-                              final clip =
-                                  await Clipboard.getData('text/plain');
-                              final text = clip?.text?.trim() ?? '';
-                              if (text.isNotEmpty) {
-                                ctrl.text = text;
-                                if (feedback != null) {
-                                  setModalState(() => feedback = null);
-                                }
-                              }
-                            },
-                      icon: const Icon(Icons.content_paste_rounded, size: 16),
-                      label: const Text('从剪贴板粘贴'),
                     ),
                   ),
                 ],
@@ -567,7 +749,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
                       : () async {
                           if (ctrl.text.trim().isEmpty) {
                             setModalState(
-                              () => feedback = '请先粘贴 getSignCode cURL 或 unionId',
+                              () => feedback = '请先识别剪贴板、导入抓包文件或粘贴内容',
                             );
                             return;
                           }
@@ -601,7 +783,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
                             color: Colors.white,
                           ),
                         )
-                      : const Text('保存并立即获取动态码'),
+                      : const Text('保存并获取动态码'),
                 ),
               ),
             );
@@ -641,122 +823,312 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
         platform == CodePlatform.pinduoduo ||
         state.isConfiguredFor(platform);
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('动态身份码'),
-        actions: [
-          IconButton(
-            tooltip: _brightnessBoosted ? '恢复默认亮度' : '高亮屏幕（便于扫码）',
-            icon: Icon(
-              _brightnessBoosted
-                  ? Icons.brightness_high_rounded
-                  : Icons.brightness_medium_outlined,
-              color: _brightnessBoosted ? AppColors.warning : null,
-            ),
-            onPressed: _toggleBrightness,
-          ),
-          if (hasNativeCode)
-            IconButton(
-              tooltip: rawCurrent.format == CodeFormat.barcode128
-                  ? '切换为二维码'
-                  : '切换为条形码',
-              icon: Icon(
-                rawCurrent.format == CodeFormat.barcode128
-                    ? Icons.qr_code_2_rounded
-                    : Icons.view_week_rounded,
-              ),
-              onPressed: () => notifier.toggleFormat(platform),
-            ),
-          if (platform == CodePlatform.pinduoduo)
-            IconButton(
-              tooltip: '拼多多凭证设置',
-              icon: const Icon(Icons.key_outlined),
-              onPressed: _showPddCredentialSheet,
-            ),
-          if (platform == CodePlatform.tuxi)
-            IconButton(
-              tooltip: '兔喜高级绑定',
-              icon: const Icon(Icons.key_outlined),
-              onPressed: _showTuxiCredentialSheet,
-            ),
-          if (canRefreshCurrent)
-            IconButton(
-              tooltip: '刷新身份码',
-              icon: const Icon(Icons.refresh_rounded),
-              onPressed: () async {
-                if (platform == CodePlatform.cainiao) {
-                  setState(() => _cainiaoNeedsLogin = false);
-                  _cainiaoWebController?.reload();
-                } else if (platform == CodePlatform.pinduoduo &&
-                    !current.hasValue) {
-                  final pddCtrl = _pddWebController;
-                  if (pddCtrl != null) {
-                    final currentUrl = await pddCtrl.currentUrl() ?? '';
-                    final hasToken = await PddWebViewSession.syncCookiesAndFlush(
-                      controller: pddCtrl,
-                    );
-                    if (hasToken &&
-                        PddWebViewSession.isLoginOrVerifyUrl(currentUrl)) {
-                      await pddCtrl.loadRequest(
-                        Uri.parse(PddCodeWebViewPage.identityCodeUrl),
-                      );
-                    } else {
-                      await pddCtrl.reload();
-                    }
-                  }
-                } else {
-                  final res = await notifier.markRefreshed();
-                  if (mounted && res.ok && res.message.isNotEmpty) {
-                    _showSnack(res.message);
-                  }
-                }
-              },
-            ),
-        ],
-      ),
-      body: Column(
-        children: [
-          // 顶部 3 平台 iOS 跟手滑动分段条
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
-            child: IosSlidingSegmentedControl(
-              labels: state.entries.map((e) => e.title).toList(),
-              selectedIndex: state.selectedIndex,
-              pageController: _pageController,
-              onSelected: _animateToTab,
-            ),
-          ),
+    Future<void> handleRefresh() async {
+      if (platform == CodePlatform.cainiao) {
+        setState(() => _cainiaoNeedsLogin = false);
+        _cainiaoWebController?.reload();
+      } else if (platform == CodePlatform.pinduoduo && !current.hasValue) {
+        final pddCtrl = _pddWebController;
+        if (pddCtrl != null) {
+          final currentUrl = await pddCtrl.currentUrl() ?? '';
+          final hasToken = await PddWebViewSession.syncCookiesAndFlush(
+            controller: pddCtrl,
+          );
+          if (hasToken && PddWebViewSession.isLoginOrVerifyUrl(currentUrl)) {
+            await pddCtrl.loadRequest(
+              Uri.parse(PddCodeWebViewPage.identityCodeUrl),
+            );
+          } else {
+            await pddCtrl.reload();
+          }
+        }
+      } else {
+        final res = await notifier.markRefreshed();
+        if (mounted && res.ok && res.message.isNotEmpty) {
+          _showSnack(res.message);
+        }
+      }
+    }
 
-          // 三个平行身份码页：统一卡片框架与等高舞台，支持平滑左右手势滑动切换
-          Expanded(
-            child: PageView.builder(
-              controller: _pageController,
-              physics: const BouncingScrollPhysics(
-                parent: AlwaysScrollableScrollPhysics(),
+    return OrientationBuilder(
+      builder: (context, orientation) {
+        final isLandscape = orientation == Orientation.landscape;
+
+        if (isLandscape) {
+          return Scaffold(
+            body: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                child: Row(
+                  children: [
+                    // 左侧紧凑控制台：平台切换 + 极简常用操作
+                    SizedBox(
+                      width: 148,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (var i = 0; i < state.entries.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 6),
+                            _LandscapePlatformButton(
+                              entry: state.entries[i],
+                              selected: state.selectedIndex == i,
+                              onTap: () => notifier.selectIndex(i),
+                            ),
+                          ],
+                          const Spacer(),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              _LandscapeIconChip(
+                                tooltip: '切回竖屏',
+                                icon: Icons.stay_current_portrait_rounded,
+                                active: _manualLandscape,
+                                onTap: _toggleManualLandscape,
+                              ),
+                              _LandscapeIconChip(
+                                tooltip: _brightnessBoosted ? '恢复亮度' : '高亮屏幕',
+                                icon: _brightnessBoosted
+                                    ? Icons.brightness_high_rounded
+                                    : Icons.brightness_medium_outlined,
+                                active: _brightnessBoosted,
+                                onTap: _toggleBrightness,
+                              ),
+                              if (hasNativeCode)
+                                _LandscapeIconChip(
+                                  tooltip: rawCurrent.format ==
+                                          CodeFormat.barcode128
+                                      ? '切二维码'
+                                      : '切条形码',
+                                  icon: rawCurrent.format ==
+                                          CodeFormat.barcode128
+                                      ? Icons.qr_code_2_rounded
+                                      : Icons.view_week_rounded,
+                                  onTap: () => notifier.toggleFormat(platform),
+                                ),
+                              if (canRefreshCurrent)
+                                _LandscapeIconChip(
+                                  tooltip: '刷新',
+                                  icon: Icons.refresh_rounded,
+                                  onTap: handleRefresh,
+                                ),
+                              if (platform == CodePlatform.tuxi)
+                                _LandscapeIconChip(
+                                  tooltip: '凭证提取助手',
+                                  icon: Icons.key_outlined,
+                                  onTap: _showTuxiCredentialSheet,
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          FilledButton.tonalIcon(
+                            onPressed: () => _openOriginalApp(platform),
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              minimumSize: const Size(0, 36),
+                            ),
+                            icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                            label: Text(
+                              switch (platform) {
+                                CodePlatform.pinduoduo => '拼多多直达',
+                                CodePlatform.cainiao => '淘宝直达',
+                                CodePlatform.tuxi => '微信兔喜',
+                              },
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    // 右侧全宽纯码舞台：零多余文字干扰
+                    Expanded(
+                      child: _buildLandscapeStage(
+                        p: p,
+                        state: state,
+                        notifier: notifier,
+                        rawEntry: rawCurrent,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              itemCount: state.entries.length,
-              onPageChanged: (index) {
-                if (ref.read(identityCodeProvider).selectedIndex != index) {
-                  notifier.selectIndex(index);
-                }
-              },
-              itemBuilder: (context, index) {
-                final entry = state.entries[index];
-                return _buildParallelPlatformPage(
-                  p: p,
-                  state: state,
-                  notifier: notifier,
-                  rawEntry: entry,
-                );
-              },
             ),
+          );
+        }
+
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('身份码'),
+            actions: [
+              IconButton(
+                tooltip: _manualLandscape ? '切回竖屏' : '横屏显示',
+                icon: Icon(
+                  _manualLandscape
+                      ? Icons.stay_current_portrait_rounded
+                      : Icons.stay_current_landscape_rounded,
+                ),
+                onPressed: _toggleManualLandscape,
+              ),
+              IconButton(
+                tooltip: _brightnessBoosted ? '恢复默认亮度' : '高亮屏幕',
+                icon: Icon(
+                  _brightnessBoosted
+                      ? Icons.brightness_high_rounded
+                      : Icons.brightness_medium_outlined,
+                  color: _brightnessBoosted ? AppColors.warning : null,
+                ),
+                onPressed: _toggleBrightness,
+              ),
+              if (hasNativeCode)
+                IconButton(
+                  tooltip: rawCurrent.format == CodeFormat.barcode128
+                      ? '切换为二维码'
+                      : '切换为条形码',
+                  icon: Icon(
+                    rawCurrent.format == CodeFormat.barcode128
+                        ? Icons.qr_code_2_rounded
+                        : Icons.view_week_rounded,
+                  ),
+                  onPressed: () => notifier.toggleFormat(platform),
+                ),
+              if (platform == CodePlatform.pinduoduo)
+                IconButton(
+                  tooltip: '拼多多凭证设置',
+                  icon: const Icon(Icons.key_outlined),
+                  onPressed: _showPddCredentialSheet,
+                ),
+              if (platform == CodePlatform.tuxi)
+                IconButton(
+                  tooltip: '兔喜凭证提取助手',
+                  icon: const Icon(Icons.key_outlined),
+                  onPressed: _showTuxiCredentialSheet,
+                ),
+              if (canRefreshCurrent)
+                IconButton(
+                  tooltip: '刷新身份码',
+                  icon: const Icon(Icons.refresh_rounded),
+                  onPressed: handleRefresh,
+                ),
+            ],
           ),
-        ],
+          body: Column(
+            children: [
+              // 顶部 3 平台 iOS 跟手滑动分段条
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: IosSlidingSegmentedControl(
+                  labels: state.entries.map((e) => e.title).toList(),
+                  selectedIndex: state.selectedIndex,
+                  pageController: _pageController,
+                  onSelected: _animateToTab,
+                ),
+              ),
+
+              // 三个平行身份码页：统一极简卡片与等高舞台
+              Expanded(
+                child: PageView.builder(
+                  controller: _pageController,
+                  physics: const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
+                  ),
+                  itemCount: state.entries.length,
+                  onPageChanged: (index) {
+                    if (ref.read(identityCodeProvider).selectedIndex != index) {
+                      notifier.selectIndex(index);
+                    }
+                  },
+                  itemBuilder: (context, index) {
+                    final entry = state.entries[index];
+                    return _buildParallelPlatformPage(
+                      p: p,
+                      state: state,
+                      notifier: notifier,
+                      rawEntry: entry,
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  /// 横屏专属全宽主舞台（零多余文字）
+  Widget _buildLandscapeStage({
+    required AppSurfacePalette p,
+    required IdentityCodeState state,
+    required IdentityCodeNotifier notifier,
+    required IdentityCodeEntry rawEntry,
+  }) {
+    final platform = rawEntry.platform;
+    final effective = state.effectiveEntry(rawEntry);
+    final token = state.tokenFor(platform);
+    final isLoading = state.isLoadingFor(platform);
+    final error = state.errorFor(platform);
+
+    if (platform == CodePlatform.cainiao) {
+      return _buildTaobaoWebStage(p: p, compact: true);
+    }
+    if (platform == CodePlatform.pinduoduo && !effective.hasValue && !isLoading) {
+      return _buildPddWebStage(p: p);
+    }
+    if (platform == CodePlatform.tuxi && !effective.hasValue && !isLoading) {
+      return _buildTuxiQuickStage(
+        p: p,
+        configured: state.tuxiConfigured,
+        error: error,
+      );
+    }
+    if (isLoading && !effective.hasValue) {
+      return Container(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        alignment: Alignment.center,
+        child: const CircularProgressIndicator(strokeWidth: 2.5),
+      );
+    }
+    return GestureDetector(
+      onDoubleTap: effective.hasValue ? () => _openFullScreen(effective) : null,
+      child: Container(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+        child: Column(
+          children: [
+            Expanded(
+              child: _CodeRenderBox(
+                entry: effective,
+                landscapeStage: true,
+                onCopied: () => _showSnack('已复制身份码'),
+              ),
+            ),
+            if (token != null) ...[
+              const SizedBox(height: 6),
+              _DynamicCountdownBar(
+                token: token,
+                isRefreshing: isLoading,
+                labelPrefix: '剩余',
+                remainingText: _formatRemaining(token.remainingSeconds()),
+                subtitle: '',
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
 
-  /// 拼多多 / 淘宝菜鸟 / 兔喜快递 统一平行页面骨架
+  /// 拼多多 / 淘宝驿站 / 兔喜快递 统一极简页面骨架
   Widget _buildParallelPlatformPage({
     required AppSurfacePalette p,
     required IdentityCodeState state,
@@ -768,8 +1140,6 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     final token = state.tokenFor(platform);
     final isLoading = state.isLoadingFor(platform);
     final error = state.errorFor(platform);
-    final refreshStr = DateFormat('HH:mm:ss')
-        .format(token?.issuedAt ?? state.lastRefreshedAt);
 
     final Widget card;
     if (platform == CodePlatform.cainiao) {
@@ -797,7 +1167,6 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
         token: token,
         isLoading: isLoading,
         error: error,
-        refreshStr: refreshStr,
       );
     }
 
@@ -810,46 +1179,44 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
       ),
       children: [
         card,
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
         _buildUnifiedActionRow(
           rawEntry: rawEntry,
           effective: effective,
         ),
-        const SizedBox(height: 16),
-        const PickupCodesCard(),
+        const SizedBox(height: 12),
+        const PickupCodesCard(
+          collapsible: true,
+          initiallyExpanded: false,
+        ),
       ],
     );
   }
 
-  /// 统一顶部标题条 + 等高舞台 + 底部双胶囊骨架
+  /// 极简顶部标题条 + 等高码区舞台（去除角标与底部冗余提示胶囊）
   Widget _buildParallelCardShell({
     required AppSurfacePalette p,
     required Color dotColor,
     required String title,
-    required String badgeText,
     required Widget? trailing,
     required Widget stage,
-    required String footerLeft,
-    required String footerRight,
     VoidCallback? onTap,
     VoidCallback? onDoubleTap,
   }) {
-    final isDark = context.isDark;
     return TactileCard(
       onTap: onTap,
       onDoubleTap: onDoubleTap,
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
-      borderRadius: 24,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+      borderRadius: 22,
       child: Column(
         children: [
-          // 统一高度 Header 行（40px，保证操作按钮舒适热区）
           SizedBox(
-            height: 40,
+            height: 36,
             child: Row(
               children: [
                 Container(
-                  width: 9,
-                  height: 9,
+                  width: 8,
+                  height: 8,
                   decoration: BoxDecoration(
                     color: dotColor,
                     shape: BoxShape.circle,
@@ -861,32 +1228,9 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 16,
+                    fontSize: 15.5,
                     fontWeight: FontWeight.w700,
                     color: p.textPrimary,
-                  ),
-                ),
-                const SizedBox(width: 7),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? const Color(0xFF123434)
-                        : AppColors.accentSoft,
-                    borderRadius: BorderRadius.circular(99),
-                  ),
-                  child: Text(
-                    badgeText,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: isDark
-                          ? const Color(0xFF5EEAD4)
-                          : AppColors.accent,
-                    ),
                   ),
                 ),
                 const Spacer(),
@@ -894,27 +1238,11 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
               ],
             ),
           ),
-          const SizedBox(height: 12),
-
-          // 统一等高主视觉舞台（384px），左右切换时卡片外框完全齐平
+          const SizedBox(height: 8),
           SizedBox(
             height: _cardStageHeight,
             width: double.infinity,
             child: stage,
-          ),
-          const SizedBox(height: 12),
-
-          // 统一底部双信息胶囊（34px）
-          Row(
-            children: [
-              Expanded(
-                child: _CardMetaPill(text: footerLeft),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _CardMetaPill(text: footerRight),
-              ),
-            ],
           ),
         ],
       ),
@@ -931,7 +1259,6 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     required DynamicCodeToken? token,
     required bool isLoading,
     required String? error,
-    required String refreshStr,
   }) {
     final platform = rawEntry.platform;
     final isPdd = platform == CodePlatform.pinduoduo;
@@ -944,14 +1271,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
           borderRadius: BorderRadius.circular(18),
         ),
         alignment: Alignment.center,
-        child: const Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            CircularProgressIndicator(strokeWidth: 2.5),
-            SizedBox(height: 12),
-            Text('正在拉取动态身份码…'),
-          ],
-        ),
+        child: const CircularProgressIndicator(strokeWidth: 2.5),
       );
     } else if (effective.hasValue) {
       stageContent = Column(
@@ -959,22 +1279,21 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
           Expanded(
             child: _CodeRenderBox(
               entry: effective,
-              onToggleFormat: () => notifier.toggleFormat(platform),
               onCopied: () => _showSnack('已复制身份码'),
             ),
           ),
           if (token != null) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             _DynamicCountdownBar(
               token: token,
               isRefreshing: isLoading,
-              labelPrefix: isPdd ? '本码有效剩余' : '动态码剩余有效',
+              labelPrefix: '剩余',
               remainingText: _formatRemaining(token.remainingSeconds()),
-              subtitle: isPdd ? state.pddMobileDesc : '兔喜生活实时签发',
+              subtitle: isPdd ? state.pddMobileDesc : '',
             ),
           ],
           if (error != null) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             _InlineErrorStrip(
               message: error,
               onAction:
@@ -990,12 +1309,12 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
             ? const Color(0xFF3D1D2E)
             : const Color(0xFFFFEBF0),
         iconColor: const Color(0xFFF43F5E),
-        title: state.pddConfigured ? '点击卡片刷新拼多多动态码' : '登录拼多多获取动态身份码',
-        subtitle: '软件内手机号验证码登录一次即可自动提取凭证，仅加密存本机',
-        primaryLabel: '软件内手机号登录',
+        title: '登录拼多多',
+        subtitle: '',
+        primaryLabel: '手机号登录',
         primaryIcon: Icons.login_rounded,
         onPrimary: () => context.push('/pdd-login'),
-        secondaryLabel: state.pddConfigured ? '更新凭证' : '或粘贴 cURL',
+        secondaryLabel: '凭证设置',
         onSecondary: _showPddCredentialSheet,
         errorText: error,
       );
@@ -1005,27 +1324,18 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
       p: p,
       dotColor: rawEntry.dotColor,
       title: rawEntry.title,
-      badgeText: effective.hasValue
-          ? (isPdd ? '实时身份码' : '原生动态码')
-          : '待登录',
       trailing: TextButton(
         onPressed: isPdd ? _showPddCredentialSheet : _showTuxiCredentialSheet,
         style: TextButton.styleFrom(
           padding: const EdgeInsets.symmetric(horizontal: 10),
-          minimumSize: const Size(44, 44),
+          minimumSize: const Size(40, 36),
         ),
         child: Text(
           state.isConfiguredFor(platform) ? '凭证' : '绑定',
-          style: const TextStyle(fontSize: 14),
+          style: const TextStyle(fontSize: 13.5),
         ),
       ),
       stage: stageContent,
-      footerLeft: effective.hasValue
-          ? (isLoading ? '正在刷新…' : '更新于 $refreshStr')
-          : '仅本机加密保存',
-      footerRight: effective.hasValue
-          ? '单击刷新 · 双击全屏'
-          : (isPdd ? '每 10 分钟自动刷新' : '每 20 分钟自动刷新'),
       onTap: effective.hasValue
           ? () async {
               final res = await notifier.markRefreshed();
@@ -1038,14 +1348,12 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     );
   }
 
-  /// 卡片 2：淘宝菜鸟 官方内置 H5 动态身份码（与拼多多/兔喜完全等高平行）
-  Widget _buildUnifiedCainiaoCard({
+  Widget _buildTaobaoWebStage({
     required AppSurfacePalette p,
-    required IdentityCodeEntry rawEntry,
+    bool compact = false,
   }) {
-    final Widget stage;
     if (kIsWeb || _cainiaoWebController == null) {
-      stage = Container(
+      return Container(
         alignment: Alignment.center,
         padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
@@ -1053,101 +1361,81 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
           borderRadius: BorderRadius.circular(18),
         ),
         child: Text(
-          '淘宝菜鸟内置动态身份码需在手机端 App（Android / iOS）中加载展示',
+          '请在手机端查看淘宝驿站身份码',
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 13, color: p.textSecondary),
         ),
       );
-    } else {
-      stage = ClipRRect(
-        borderRadius: BorderRadius.circular(18),
-        child: Container(
-          color: Colors.white,
-          child: Stack(
-            children: [
-              Column(
-                children: [
-                  if (_cainiaoProgress < 1.0)
-                    LinearProgressIndicator(
-                      value: _cainiaoProgress,
-                      minHeight: 2,
-                      backgroundColor: Colors.transparent,
-                      color: AppColors.primary,
-                    ),
-                  Expanded(
-                    child: WebViewWidget(
-                      controller: _cainiaoWebController!,
-                      // 仅接管纵向滑动，横向手势留给外层 PageView 平滑切换平台
-                      gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
-                        Factory<VerticalDragGestureRecognizer>(
-                          () => VerticalDragGestureRecognizer(),
-                        ),
-                      },
-                    ),
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        color: Colors.white,
+        child: Stack(
+          children: [
+            Column(
+              children: [
+                if (_cainiaoProgress < 1.0)
+                  LinearProgressIndicator(
+                    value: _cainiaoProgress,
+                    minHeight: 2,
+                    backgroundColor: Colors.transparent,
+                    color: AppColors.primary,
                   ),
-                ],
-              ),
-              if (_cainiaoNeedsLogin)
-                Positioned.fill(
-                  child: Container(
-                    color: Colors.white.withValues(alpha: 0.96),
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Container(
-                          width: 52,
-                          height: 52,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFFFF1E6),
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: const Icon(
-                            Icons.login_rounded,
-                            color: Color(0xFFF97316),
-                            size: 26,
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        const Text(
-                          '登录淘宝后即可展示菜鸟动态身份码',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF141824),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        const Text(
-                          '首次登录后 Cookie 仅加密保存在本机，后续打开免重登',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: Color(0xFF5C6475),
-                          ),
-                        ),
-                        const SizedBox(height: 18),
-                        FilledButton.icon(
-                          onPressed: _openCainiaoLogin,
-                          icon: const Icon(Icons.login_rounded, size: 18),
-                          label: const Text('去登录淘宝账号'),
-                        ),
-                      ],
-                    ),
+                Expanded(
+                  child: WebViewWidget(
+                    controller: _cainiaoWebController!,
+                    gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+                      Factory<VerticalDragGestureRecognizer>(
+                        () => VerticalDragGestureRecognizer(),
+                      ),
+                    },
                   ),
                 ),
-            ],
-          ),
+              ],
+            ),
+            if (_cainiaoNeedsLogin)
+              Positioned.fill(
+                child: Container(
+                  color: Colors.white.withValues(alpha: 0.96),
+                  padding: EdgeInsets.all(compact ? 14 : 20),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Text(
+                        '登录淘宝后展示驿站身份码',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF141824),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      FilledButton.icon(
+                        onPressed: _openCainiaoLogin,
+                        icon: const Icon(Icons.login_rounded, size: 17),
+                        label: const Text('登录淘宝'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
         ),
-      );
-    }
+      ),
+    );
+  }
 
+  /// 卡片 2：淘宝内置菜鸟驿站身份码（彻底移除旧版独立菜鸟页）
+  Widget _buildUnifiedCainiaoCard({
+    required AppSurfacePalette p,
+    required IdentityCodeEntry rawEntry,
+  }) {
     return _buildParallelCardShell(
       p: p,
       dotColor: rawEntry.dotColor,
       title: rawEntry.title,
-      badgeText: '官方内置',
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1155,37 +1443,30 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
             onPressed: _openCainiaoLogin,
             style: TextButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              minimumSize: const Size(44, 44),
+              minimumSize: const Size(40, 36),
             ),
-            child: const Text('登录淘宝', style: TextStyle(fontSize: 13.5)),
+            child: const Text('登录', style: TextStyle(fontSize: 13.5)),
           ),
           TextButton(
             onPressed: () {
               setState(() => _cainiaoNeedsLogin = false);
-              _cainiaoWebController?.loadRequest(Uri.parse(_cainiaoUrl));
+              _cainiaoWebController?.loadRequest(Uri.parse(_taobaoStationUrl));
             },
             style: TextButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              minimumSize: const Size(44, 44),
+              minimumSize: const Size(40, 36),
             ),
             child: const Text('重置', style: TextStyle(fontSize: 13.5)),
           ),
         ],
       ),
-      stage: stage,
-      footerLeft: 'Cookie 仅存本机',
-      footerRight: '登录后免重登 · 支持全屏',
+      stage: _buildTaobaoWebStage(p: p),
     );
   }
 
-  /// 卡片 1（默认官方内置态）：拼多多官方 H5 动态身份码（与淘宝菜鸟完全等高平行）
-  Widget _buildUnifiedPddWebCard({
-    required AppSurfacePalette p,
-    required IdentityCodeEntry rawEntry,
-  }) {
-    final Widget stage;
+  Widget _buildPddWebStage({required AppSurfacePalette p}) {
     if (kIsWeb || _pddWebController == null) {
-      stage = Container(
+      return Container(
         alignment: Alignment.center,
         padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
@@ -1193,47 +1474,50 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
           borderRadius: BorderRadius.circular(18),
         ),
         child: Text(
-          '拼多多内置动态身份码需在手机端 App（Android / iOS）中加载展示',
+          '请在手机端查看拼多多身份码',
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 13, color: p.textSecondary),
         ),
       );
-    } else {
-      stage = ClipRRect(
-        borderRadius: BorderRadius.circular(18),
-        child: Container(
-          color: Colors.white,
-          child: Column(
-            children: [
-              if (_pddProgress < 1.0)
-                LinearProgressIndicator(
-                  value: _pddProgress,
-                  minHeight: 2,
-                  backgroundColor: Colors.transparent,
-                  color: AppColors.primary,
-                ),
-              Expanded(
-                child: WebViewWidget(
-                  controller: _pddWebController!,
-                  // 仅接管纵向滑动，横向手势留给外层 PageView 平滑切换平台
-                  gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
-                    Factory<VerticalDragGestureRecognizer>(
-                      () => VerticalDragGestureRecognizer(),
-                    ),
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
     }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        color: Colors.white,
+        child: Column(
+          children: [
+            if (_pddProgress < 1.0)
+              LinearProgressIndicator(
+                value: _pddProgress,
+                minHeight: 2,
+                backgroundColor: Colors.transparent,
+                color: AppColors.primary,
+              ),
+            Expanded(
+              child: WebViewWidget(
+                controller: _pddWebController!,
+                gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+                  Factory<VerticalDragGestureRecognizer>(
+                    () => VerticalDragGestureRecognizer(),
+                  ),
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
+  /// 卡片 1（默认官方内置态）：拼多多官方 H5 动态身份码
+  Widget _buildUnifiedPddWebCard({
+    required AppSurfacePalette p,
+    required IdentityCodeEntry rawEntry,
+  }) {
     return _buildParallelCardShell(
       p: p,
       dotColor: rawEntry.dotColor,
       title: rawEntry.title,
-      badgeText: '官方内置',
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1245,71 +1529,129 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
             },
             style: TextButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              minimumSize: const Size(44, 44),
+              minimumSize: const Size(40, 36),
             ),
-            child: const Text('手机登录', style: TextStyle(fontSize: 13.5)),
+            child: const Text('登录', style: TextStyle(fontSize: 13.5)),
           ),
           TextButton(
             onPressed: _reloadPddCardToIdentityCode,
             style: TextButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              minimumSize: const Size(44, 44),
+              minimumSize: const Size(40, 36),
             ),
             child: const Text('重置', style: TextStyle(fontSize: 13.5)),
           ),
         ],
       ),
-      stage: stage,
-      footerLeft: 'Cookie 仅存本机',
-      footerRight: '登录后免重登 · 支持全屏',
+      stage: _buildPddWebStage(p: p),
     );
   }
 
-  /// 卡片 3（大众默认零配置态）：兔喜快递 支付宝一秒直达签收码（与前两页完全等高平行）
+  Widget _buildTuxiQuickStage({
+    required AppSurfacePalette p,
+    required bool configured,
+    required String? error,
+  }) {
+    final isDark = context.isDark;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF111113) : p.canvas,
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(
+            width: 50,
+            height: 50,
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF102A43) : const Color(0xFFE0F2FE),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: const Icon(
+              Icons.qr_code_2_rounded,
+              size: 26,
+              color: Color(0xFF0EA5E9),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: () => LaunchService.openTuxiAlipay(context),
+                  icon: const Icon(Icons.flash_on_rounded, size: 17),
+                  label: const Text('支付宝直达'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  onPressed: () => LaunchService.openTuxiWeChat(context),
+                  icon: const Icon(Icons.chat_bubble_outline_rounded, size: 16),
+                  label: const Text('微信直达'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          TextButton.icon(
+            onPressed: _showTuxiCredentialSheet,
+            icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
+            label: Text(
+              configured ? '凭证提取助手 / 刷新动态码' : '内置动态码（凭证提取助手）',
+              style: const TextStyle(fontSize: 12.5),
+            ),
+          ),
+          if (error != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              error,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 11.5, color: AppColors.danger),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// 卡片 3（三通道一体）：兔喜快递（支付宝直达 + 微信直达 + 凭证提取助手绑定原生动态码）
   Widget _buildUnifiedTuxiQuickCard({
     required AppSurfacePalette p,
     required IdentityCodeEntry rawEntry,
     required bool configured,
     required String? error,
   }) {
-    final isDark = context.isDark;
     return _buildParallelCardShell(
       p: p,
       dotColor: rawEntry.dotColor,
       title: rawEntry.title,
-      badgeText: '支付宝直达',
       trailing: TextButton(
         onPressed: _showTuxiCredentialSheet,
         style: TextButton.styleFrom(
           padding: const EdgeInsets.symmetric(horizontal: 10),
-          minimumSize: const Size(44, 44),
+          minimumSize: const Size(40, 36),
         ),
         child: Text(
-          configured ? '凭证' : '高级绑定',
-          style: const TextStyle(fontSize: 14),
+          configured ? '凭证' : '提取助手',
+          style: const TextStyle(fontSize: 13.5),
         ),
       ),
-      stage: _UnifiedEmptyStage(
-        icon: Icons.qr_code_2_rounded,
-        iconBg: isDark ? const Color(0xFF102A43) : const Color(0xFFE0F2FE),
-        iconColor: const Color(0xFF0EA5E9),
-        title: '支付宝一键直达兔喜签收码',
-        subtitle: '无需抓包与复杂配置，点一下直接拉起支付宝「兔喜生活+」身份码页',
-        primaryLabel: '支付宝一键亮兔喜码',
-        primaryIcon: Icons.flash_on_rounded,
-        onPrimary: () => LaunchService.openTuxiAlipay(context),
-        secondaryLabel: configured ? '刷新原生动态码 / 更新凭证' : '极客可选：绑定原生动态码',
-        onSecondary: _showTuxiCredentialSheet,
-        errorText: error,
+      stage: _buildTuxiQuickStage(
+        p: p,
+        configured: configured,
+        error: error,
       ),
-      footerLeft: '零配置 · 开箱即用',
-      footerRight: '直达官方签收码页',
     );
   }
 
-  /// 统一底部双操作按钮：
-  /// - 已有码 / 菜鸟内置态：左主「全屏亮码」+ 右次「打开原 App」
-  /// - 空态 / 直达态（卡片舞台内已含主 CTA）：底部自动降级为双次级辅助入口，消除同屏双主 CTA 冲突
+  /// 统一底部双操作按钮：左「横屏亮码」+ 右「原 App 直达」
   Widget _buildUnifiedActionRow({
     required IdentityCodeEntry rawEntry,
     required IdentityCodeEntry effective,
@@ -1321,9 +1663,9 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
         effective.hasValue;
 
     final String secondaryLabel = switch (platform) {
-      CodePlatform.tuxi => '微信打开兔喜',
+      CodePlatform.tuxi => '微信兔喜',
       CodePlatform.pinduoduo => '拼多多直达',
-      CodePlatform.cainiao => '打开${rawEntry.title}',
+      CodePlatform.cainiao => '淘宝直达',
     };
 
     if (primaryIsFullscreen) {
@@ -1332,8 +1674,8 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
           Expanded(
             child: FilledButton.icon(
               onPressed: () => _openFullScreen(effective),
-              icon: const Icon(Icons.fullscreen_rounded, size: 19),
-              label: const Text('全屏亮码'),
+              icon: const Icon(Icons.stay_current_landscape_rounded, size: 18),
+              label: const Text('横屏亮码'),
             ),
           ),
           const SizedBox(width: 12),
@@ -1356,9 +1698,9 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
       children: [
         Expanded(
           child: FilledButton.tonalIcon(
-            onPressed: () => _openOriginalApp(platform),
-            icon: const Icon(Icons.open_in_new_rounded, size: 18),
-            label: Text(secondaryLabel),
+            onPressed: () => LaunchService.openTuxiAlipay(context),
+            icon: const Icon(Icons.flash_on_rounded, size: 18),
+            label: const Text('支付宝亮码'),
             style: FilledButton.styleFrom(
               backgroundColor: p.surface,
               foregroundColor: p.textPrimary,
@@ -1368,11 +1710,9 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
         const SizedBox(width: 12),
         Expanded(
           child: FilledButton.tonalIcon(
-            onPressed: platform == CodePlatform.tuxi
-                ? _showTuxiCredentialSheet
-                : _showPddCredentialSheet,
-            icon: const Icon(Icons.key_rounded, size: 18),
-            label: const Text('绑定原生动态码'),
+            onPressed: _showTuxiCredentialSheet,
+            icon: const Icon(Icons.auto_fix_high_rounded, size: 17),
+            label: const Text('凭证提取助手'),
             style: FilledButton.styleFrom(
               backgroundColor: p.surface,
               foregroundColor: p.primary,
@@ -1384,27 +1724,97 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
   }
 }
 
-class _CardMetaPill extends StatelessWidget {
-  const _CardMetaPill({required this.text});
+class _LandscapePlatformButton extends StatelessWidget {
+  const _LandscapePlatformButton({
+    required this.entry,
+    required this.selected,
+    required this.onTap,
+  });
 
-  final String text;
+  final IdentityCodeEntry entry;
+  final bool selected;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return Container(
-      height: 34,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(
-        color: p.surfaceMuted,
-        borderRadius: BorderRadius.circular(99),
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        decoration: BoxDecoration(
+          color: selected ? p.primarySoft : p.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: selected ? p.primary.withValues(alpha: 0.45) : p.border,
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: entry.dotColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                entry.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? p.primary : p.textPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
-      alignment: Alignment.center,
-      child: Text(
-        text,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: 11.5, color: p.textSecondary),
+    );
+  }
+}
+
+class _LandscapeIconChip extends StatelessWidget {
+  const _LandscapeIconChip({
+    required this.tooltip,
+    required this.icon,
+    required this.onTap,
+    this.active = false,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          width: 40,
+          height: 36,
+          decoration: BoxDecoration(
+            color: active ? p.primarySoft : p.surface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: p.border),
+          ),
+          child: Icon(
+            icon,
+            size: 18,
+            color: active ? p.primary : p.textSecondary,
+          ),
+        ),
       ),
     );
   }
@@ -1661,15 +2071,15 @@ class _DynamicCountdownBar extends StatelessWidget {
 class _CodeRenderBox extends StatelessWidget {
   const _CodeRenderBox({
     required this.entry,
-    this.onToggleFormat,
     this.onCopied,
     this.fullScreen = false,
+    this.landscapeStage = false,
   });
 
   final IdentityCodeEntry entry;
-  final VoidCallback? onToggleFormat;
   final VoidCallback? onCopied;
   final bool fullScreen;
+  final bool landscapeStage;
 
   static String _formatGrouped(String raw) {
     final cleaned = raw.trim();
@@ -1686,15 +2096,20 @@ class _CodeRenderBox extends StatelessWidget {
   Widget build(BuildContext context) {
     final isQr = entry.format == CodeFormat.qrCode;
     final formattedCode = _formatGrouped(entry.codeValue);
-    final screenW = MediaQuery.sizeOf(context).width;
-    final qrSize = fullScreen ? (screenW * 0.70).clamp(240.0, 310.0) : 188.0;
-    final barHeight = fullScreen ? 132.0 : 108.0;
+    final size = MediaQuery.sizeOf(context);
+    final shortSide = size.width < size.height ? size.width : size.height;
+    final qrSize = fullScreen
+        ? (shortSide * 0.62).clamp(180.0, 260.0)
+        : (landscapeStage ? (shortSide * 0.48).clamp(140.0, 200.0) : 196.0);
+    final barHeight = fullScreen
+        ? (shortSide * 0.44).clamp(116.0, 176.0)
+        : (landscapeStage ? 118.0 : 114.0);
 
     return Container(
       width: double.infinity,
       padding: EdgeInsets.symmetric(
-        vertical: fullScreen ? 22 : 14,
-        horizontal: 16,
+        vertical: fullScreen ? 16 : 12,
+        horizontal: fullScreen ? 28 : 16,
       ),
       decoration: BoxDecoration(
         color: Colors.white,
@@ -1712,7 +2127,6 @@ class _CodeRenderBox extends StatelessWidget {
             color: Colors.black,
           ),
           const SizedBox(height: 12),
-          // 使用 FittedBox 自适应缩放 + 等宽分组显示，避免长码值两端裁切
           GestureDetector(
             onTap: () async {
               await Clipboard.setData(ClipboardData(text: entry.codeValue));
@@ -1726,74 +2140,158 @@ class _CodeRenderBox extends StatelessWidget {
                   formattedCode,
                   maxLines: 1,
                   softWrap: false,
-                  style: const TextStyle(
-                    fontSize: 13.5,
+                  style: TextStyle(
+                    fontSize: fullScreen ? 16 : 13.5,
                     fontWeight: FontWeight.w600,
                     fontFamily: 'monospace',
-                    letterSpacing: 0.4,
-                    color: Color(0xFF141824),
+                    letterSpacing: 0.6,
+                    color: const Color(0xFF141824),
                   ),
                 ),
               ),
             ),
           ),
-          if (onToggleFormat != null) ...[
-            const SizedBox(height: 6),
-            TextButton.icon(
-              onPressed: onToggleFormat,
-              style: TextButton.styleFrom(
-                foregroundColor: const Color(0xFF5C6475),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              icon: Icon(
-                isQr ? Icons.view_week_rounded : Icons.qr_code_2_rounded,
-                size: 16,
-              ),
-              label: Text(
-                isQr ? '切换为条形码' : '切换为二维码（推荐）',
-                style: const TextStyle(fontSize: 12),
-              ),
-            ),
-          ],
         ],
       ),
     );
   }
 }
 
-class _FullScreenCodePage extends StatelessWidget {
+/// 沉浸式横屏全屏亮码页（进入自动横屏 + 高亮，零多余文字干扰，退出自动恢复）
+class _FullScreenCodePage extends StatefulWidget {
   const _FullScreenCodePage({required this.entry});
 
   final IdentityCodeEntry entry;
 
   @override
+  State<_FullScreenCodePage> createState() => _FullScreenCodePageState();
+}
+
+class _FullScreenCodePageState extends State<_FullScreenCodePage> {
+  late CodeFormat _format;
+  bool _landscape = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _format = widget.entry.format;
+    _applyOrientation(landscape: true);
+    _boostBrightness();
+  }
+
+  @override
+  void dispose() {
+    _restoreOrientation();
+    _restoreBrightness();
+    super.dispose();
+  }
+
+  Future<void> _applyOrientation({required bool landscape}) async {
+    try {
+      await SystemChrome.setPreferredOrientations(
+        landscape
+            ? const [
+                DeviceOrientation.landscapeLeft,
+                DeviceOrientation.landscapeRight,
+              ]
+            : const [DeviceOrientation.portraitUp],
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _restoreOrientation() async {
+    try {
+      await SystemChrome.setPreferredOrientations(const []);
+    } catch (_) {}
+  }
+
+  Future<void> _boostBrightness() async {
+    try {
+      await ScreenBrightness.instance.setApplicationScreenBrightness(0.95);
+    } catch (_) {}
+  }
+
+  Future<void> _restoreBrightness() async {
+    try {
+      await ScreenBrightness.instance.resetApplicationScreenBrightness();
+    } catch (_) {}
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final displayEntry = widget.entry.copyWith(format: _format);
     return Scaffold(
       backgroundColor: Colors.white,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        foregroundColor: const Color(0xFF141824),
-        title: Text(
-          '${entry.title} · 全屏亮码',
-          style: const TextStyle(color: Color(0xFF141824)),
-        ),
-      ),
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _CodeRenderBox(entry: entry, fullScreen: true),
-              const SizedBox(height: 24),
-              const Text(
-                '屏幕已自动调至最高亮度，请对准驿站扫码枪',
-                style: TextStyle(fontSize: 12.5, color: Color(0xFF8C94A6)),
+      body: SafeArea(
+        child: Stack(
+          children: [
+            Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: _landscape ? 620 : 420,
+                ),
+                child: _CodeRenderBox(
+                  entry: displayEntry,
+                  fullScreen: true,
+                ),
               ),
-            ],
-          ),
+            ),
+            Positioned(
+              top: 8,
+              left: 8,
+              child: IconButton(
+                tooltip: '返回',
+                icon: const Icon(
+                  Icons.arrow_back_rounded,
+                  color: Color(0xFF141824),
+                ),
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+            ),
+            Positioned(
+              top: 8,
+              right: 8,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: _format == CodeFormat.barcode128
+                        ? '切换为二维码'
+                        : '切换为条形码',
+                    icon: Icon(
+                      _format == CodeFormat.barcode128
+                          ? Icons.qr_code_2_rounded
+                          : Icons.view_week_rounded,
+                      color: const Color(0xFF141824),
+                    ),
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _format = _format == CodeFormat.barcode128
+                            ? CodeFormat.qrCode
+                            : CodeFormat.barcode128;
+                      });
+                    },
+                  ),
+                  IconButton(
+                    tooltip: _landscape ? '切回竖屏' : '横屏显示',
+                    icon: Icon(
+                      _landscape
+                          ? Icons.stay_current_portrait_rounded
+                          : Icons.stay_current_landscape_rounded,
+                      color: const Color(0xFF141824),
+                    ),
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      final next = !_landscape;
+                      setState(() => _landscape = next);
+                      _applyOrientation(landscape: next);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );

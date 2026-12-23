@@ -10,7 +10,14 @@ import '../data/pickup_collector_service.dart';
 /// 身份码页下方的「待取快递」取件码汇总卡片
 /// 聚合通知栏监听 + 近 7 天短信扫描 + 剪贴板粘贴（淘宝/拼多多/抖音/京东/驿站）
 class PickupCodesCard extends ConsumerStatefulWidget {
-  const PickupCodesCard({super.key});
+  const PickupCodesCard({
+    super.key,
+    this.collapsible = false,
+    this.initiallyExpanded = true,
+  });
+
+  final bool collapsible;
+  final bool initiallyExpanded;
 
   @override
   ConsumerState<PickupCodesCard> createState() => _PickupCodesCardState();
@@ -20,10 +27,12 @@ class _PickupCodesCardState extends ConsumerState<PickupCodesCard>
     with WidgetsBindingObserver {
   bool _notifEnabled = false;
   bool _scanning = false;
+  late bool _expanded;
 
   @override
   void initState() {
     super.initState();
+    _expanded = !widget.collapsible || widget.initiallyExpanded;
     WidgetsBinding.instance.addObserver(this);
     _syncStatusAndInbox();
   }
@@ -179,6 +188,58 @@ class _PickupCodesCardState extends ConsumerState<PickupCodesCard>
     final pending = records.where((r) => !r.isPickedUp).toList();
     final pickedCount = records.length - pending.length;
 
+    if (widget.collapsible && !_expanded) {
+      return TactileCard(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          setState(() => _expanded = true);
+        },
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        child: Row(
+          children: [
+            Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: p.primarySoft,
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Icon(
+                Icons.local_shipping_outlined,
+                size: 16,
+                color: p.primary,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                pending.isEmpty ? '待取快递' : '待取快递 · ${pending.length} 件',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: p.textPrimary,
+                ),
+              ),
+            ),
+            Text(
+              '展开',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: p.textSecondary,
+              ),
+            ),
+            const SizedBox(width: 2),
+            Icon(
+              Icons.expand_more_rounded,
+              size: 18,
+              color: p.textTertiary,
+            ),
+          ],
+        ),
+      );
+    }
+
     return TactileCard(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -228,6 +289,20 @@ class _PickupCodesCardState extends ConsumerState<PickupCodesCard>
                   ],
                 ),
               ),
+              if (widget.collapsible)
+                IconButton(
+                  tooltip: '收起待取快递',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _expanded = false);
+                  },
+                  icon: Icon(
+                    Icons.expand_less_rounded,
+                    size: 20,
+                    color: p.textSecondary,
+                  ),
+                ),
               IconButton(
                 tooltip: '扫描近 7 天短信',
                 visualDensity: VisualDensity.compact,

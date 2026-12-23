@@ -1,4 +1,8 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sgu_box/core/services/launch_service.dart';
 import 'package:sgu_box/features/chaoxing/domain/chaoxing_models.dart';
 import 'package:sgu_box/features/identity_code/data/pdd_dynamic_code_provider.dart';
 import 'package:sgu_box/features/identity_code/data/pdd_webview_session.dart';
@@ -6,6 +10,8 @@ import 'package:sgu_box/features/identity_code/data/pickup_code_extractor.dart';
 import 'package:sgu_box/features/identity_code/data/tuxi_dynamic_code_provider.dart';
 import 'package:sgu_box/features/identity_code/domain/code_entry.dart';
 import 'package:sgu_box/features/identity_code/domain/dynamic_code_provider.dart';
+import 'package:sgu_box/features/identity_code/presentation/cainiao_code_webview_page.dart';
+import 'package:sgu_box/features/identity_code/presentation/pickup_codes_card.dart';
 
 class _FakeDynamicProvider implements DynamicIdentityCodeProvider {
   _FakeDynamicProvider(this.providerId, this.platform);
@@ -408,6 +414,111 @@ curl -X POST 'https://ztwjgateway.zto.com/gateway.do' ^
       expect(token.codeValue, 'TXM4ECB1RE9');
       expect(token.refreshIntervalSeconds, 1197);
       expect(token.remainingSeconds(localNow: fixedNow), 1197);
+    });
+
+    test('parses HAR export, Raw HTTP request, and x-small-unionid fallback', () {
+      const sampleHar = '''
+      {
+        "log": {
+          "entries": [
+            {
+              "request": {
+                "url": "https://example.com/unrelated",
+                "headers": []
+              }
+            },
+            {
+              "request": {
+                "url": "https://ztwjgateway.zto.com/gateway.do",
+                "headers": [
+                  {"name": "X-Zop-Name", "value": "getSignCode"},
+                  {"name": "x-small-unionid", "value": "HAR_SMALL_UID_01"},
+                  {"name": "User-Agent", "value": "MicroMessenger/8.0.50"}
+                ],
+                "postData": {
+                  "text": "{\\"data\\":{\\"unionId\\":\\"HAR_UNION_ID_9988\\",\\"forceRefresh\\":false}}"
+                }
+              }
+            }
+          ]
+        }
+      }
+      ''';
+      final harCreds = TuxiCredentials.parseFromRawInput(sampleHar);
+      expect(harCreds.isValid, isTrue);
+      expect(harCreds.unionId, 'HAR_UNION_ID_9988');
+      expect(harCreds.smallUnionId, 'HAR_SMALL_UID_01');
+      expect(harCreds.detectedFormat, 'HAR 抓包文件');
+
+      const rawHttp = '''
+POST /gateway.do HTTP/1.1
+Host: ztwjgateway.zto.com
+x-small-unionid: RAW_SMALL_UID_7766
+User-Agent: MicroMessenger/8.0
+
+{"data":{"unionId":"RAW_UNION_ID_1122"}}
+''';
+      final httpCreds = TuxiCredentials.parseFromRawInput(rawHttp);
+      expect(httpCreds.isValid, isTrue);
+      expect(httpCreds.unionId, 'RAW_UNION_ID_1122');
+      expect(httpCreds.smallUnionId, 'RAW_SMALL_UID_7766');
+      expect(httpCreds.detectedFormat, 'Raw HTTP 报文');
+
+      const headerOnly = 'x-small-unionid: FALLBACK_UID_5544';
+      final fallbackCreds = TuxiCredentials.parseFromRawInput(headerOnly);
+      expect(fallbackCreds.isValid, isTrue);
+      expect(fallbackCreds.unionId, 'FALLBACK_UID_5544');
+    });
+  });
+
+  group('IdentityCode Issue #9 Taobao station & collapsible pickup card', () {
+    test('uses Taobao built-in Cainiao Station URL/scheme and Tuxi WeChat AppID', () {
+      expect(
+        CainiaoCodeWebViewPage.identityCodeUrl,
+        contains('pages-fast.m.taobao.com'),
+      );
+      expect(
+        CainiaoCodeWebViewPage.identityCodeUrl,
+        isNot(contains('page.cainiao.com')),
+      );
+      expect(
+        LaunchService.taobaoIdentityCodeScheme,
+        startsWith('taobao://m.taobao.com/tbopen/index.html?h5Url='),
+      );
+      expect(LaunchService.tuxiWeChatAppId, 'wx1da66276970981e8');
+      expect(
+        IdentityCodeEntry.defaults()
+            .firstWhere((e) => e.platform == CodePlatform.cainiao)
+            .title,
+        '淘宝驿站',
+      );
+    });
+
+    testWidgets('PickupCodesCard collapses to a single row when collapsible=true',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: PickupCodesCard(
+                collapsible: true,
+                initiallyExpanded: false,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('待取快递'), findsOneWidget);
+      expect(find.text('展开'), findsOneWidget);
+      expect(find.byTooltip('扫描近 7 天短信'), findsNothing);
+
+      await tester.tap(find.text('展开'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('扫描近 7 天短信'), findsOneWidget);
+      expect(find.byTooltip('收起待取快递'), findsOneWidget);
     });
   });
 

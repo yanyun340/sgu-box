@@ -138,18 +138,46 @@ class LaunchService {
     }
   }
 
-  /// 一键唤起菜鸟 / 淘宝（驿站取件码）
+  /// 淘宝内置菜鸟驿站身份码 H5 地址（生成淘宝 XN 身份码，替代旧版独立菜鸟页）
+  static const String taobaoStationIdentityCodeUrl =
+      'https://pages-fast.m.taobao.com/wow/z/uniapp/1011717/last-mile-fe/end-collect-platform/identity-code';
+
+  /// 淘宝 H5 登录并自动回跳淘宝内置菜鸟驿站身份码页
+  static const String taobaoStationLoginUrl =
+      'https://login.m.taobao.com/login.htm?redirectURL=https%3A%2F%2Fpages-fast.m.taobao.com%2Fwow%2Fz%2Funiapp%2F1011717%2Flast-mile-fe%2Fend-collect-platform%2Fidentity-code';
+
+  /// 淘宝内置菜鸟驿站身份码 DeepLink（直达淘宝 App 内的菜鸟驿站身份码页）
+  static const String taobaoIdentityCodeScheme =
+      'taobao://m.taobao.com/tbopen/index.html?h5Url=https%3A%2F%2Fpages-fast.m.taobao.com%2Fwow%2Fz%2Funiapp%2F1011717%2Flast-mile-fe%2Fend-collect-platform%2Fidentity-code';
+
+  /// 淘宝内置菜鸟驿站身份码备用直达 Scheme
+  static const String taobaoIdentityCodeDirectScheme =
+      'taobao://pages-fast.m.taobao.com/wow/z/uniapp/1011717/last-mile-fe/end-collect-platform/identity-code';
+
+  /// 一键直达淘宝 App 内置菜鸟驿站身份码页（仅拉起淘宝，不再唤起独立菜鸟 App）
+  static Future<void> openTaobaoIdentityCode(BuildContext context) async {
+    final uris = [
+      Uri.parse(taobaoIdentityCodeScheme),
+      Uri.parse(taobaoIdentityCodeDirectScheme),
+    ];
+    for (final uri in uris) {
+      if (await _tryLaunch(uri)) return;
+    }
+    if (context.mounted) {
+      await openTaobao(context);
+    }
+  }
+
+  /// 一键唤起淘宝客户端（优先包名直达 com.taobao.taobao）
   static Future<void> openTaobao(BuildContext context) async {
     if (_isAndroid) {
       final opened = await _openAndroidPackages(const [
-        'com.cainiao.wireless',
         'com.taobao.taobao',
       ]);
       if (opened) return;
     }
 
     final uris = [
-      Uri.parse('cainiao://'),
       Uri.parse('taobao://'),
       Uri.parse('taobao://m.taobao.com'),
     ];
@@ -157,7 +185,7 @@ class LaunchService {
       if (await _tryLaunch(uri)) return;
     }
     if (context.mounted) {
-      _showHint(context, '未检测到菜鸟或淘宝客户端');
+      _showHint(context, '未检测到淘宝客户端');
     }
   }
 
@@ -202,6 +230,19 @@ class LaunchService {
     if (context.mounted) {
       _showHint(context, '未检测到拼多多客户端');
     }
+  }
+
+  /// 兔喜生活官方微信小程序 AppID
+  static const String tuxiWeChatAppId = 'wx1da66276970981e8';
+
+  /// 一键直达微信「兔喜生活」小程序（失败时自动降级为复制名称并打开微信）
+  static Future<void> openTuxiWeChat(BuildContext context) async {
+    await openWeChatMiniProgram(
+      context,
+      appId: tuxiWeChatAppId,
+      miniProgramName: '兔喜生活',
+      path: 'pages/index/index',
+    );
   }
 
   /// 一键直达支付宝「兔喜生活+」小程序签收码 / 身份码页（面向大众，零抓包）

@@ -88,7 +88,7 @@ class IdentityCodeEntry {
         ),
         IdentityCodeEntry(
           platform: CodePlatform.cainiao,
-          title: '淘宝菜鸟',
+          title: '淘宝驿站',
           codeValue: '',
           format: CodeFormat.barcode128,
           dotColorValue: 0xFFF97316,
@@ -97,7 +97,7 @@ class IdentityCodeEntry {
           platform: CodePlatform.tuxi,
           title: '兔喜快递',
           codeValue: '',
-          format: CodeFormat.qrCode,
+          format: CodeFormat.barcode128,
           dotColorValue: 0xFF0EA5E9,
         ),
       ];
