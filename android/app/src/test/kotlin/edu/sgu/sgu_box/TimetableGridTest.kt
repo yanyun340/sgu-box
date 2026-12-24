@@ -274,4 +274,139 @@ class TimetableGridTest {
         assertEquals("离线识别组件缺失，请重新安装最新版本", TimetableOcr.describeEngineError(UnsatisfiedLinkError("lib")))
         assertEquals("识别引擎异常，请重试或粘贴文字", TimetableOcr.describeEngineError(object : RuntimeException() {}))
     }
+
+    @Test fun decemberMonthHeaderNumberDoesNotPoisonAnchorsOrAnchorCap() {
+        val w = 898
+        val h = 2000
+        val buf = IntArray(w * h) { 0xfff3f2f7.toInt() }
+        fun fill(x: Int, y: Int, rw: Int, rh: Int, color: Int) {
+            for (r in y until y + rh) buf.fill(color, r * w + x, r * w + x + rw)
+        }
+        val headers = mapOf(1 to 186, 2 to 346, 3 to 503, 4 to 660, 5 to 818)
+        // 模拟 12 月左上角月份 "12" 落在 y=260，且仅展示 1..11 节
+        val candidates = mutableListOf(12 to 260)
+        for (sec in 1..11) candidates.add(sec to (359 + (sec - 1) * 135))
+        fill(271, 593, 148, 261, 0xfffcecf4.toInt())
+        fill(285, 615, 80, 22, 0xff9d174d.toInt())
+        fill(430, 863, 148, 261, 0xffecf6eb.toInt())
+        fill(444, 885, 80, 22, 0xff166534.toInt())
+
+        val g = TimetableGrid(w, h, buf)
+        val clean = g.selectConsistentAnchors(candidates)
+        assertFalse(clean.containsKey(12))
+        assertEquals(11, clean.size)
+        val cards = g.detect(clean, headers, headerBottom = 290)
+        assertEquals(listOf(Triple(2, 3, 4), Triple(3, 5, 6)), cards.map { Triple(it.day, it.start, it.end) })
+    }
+
+    @Test fun centeredSectionNumbersAndNonAdjacentAnchorsDetectExactSections() {
+        val w = 898
+        val h = 2000
+        val buf = IntArray(w * h) { 0xffffffff.toInt() }
+        fun fill(x: Int, y: Int, rw: Int, rh: Int, color: Int) {
+            for (r in y until y + rh) buf.fill(color, r * w + x, r * w + x + rw)
+        }
+        val headers = mapOf(1 to 186, 2 to 346, 3 to 503, 4 to 660, 5 to 818)
+        // WakeUp/强智风格：第 1 节上沿 y=300、行高 130，节次号居中于 365, 495, 625... 且只识别到奇数跳号锚点
+        val sparseOddAnchors = mapOf(1 to 365, 3 to 625, 5 to 885, 7 to 1145, 9 to 1405)
+        // 第 1-2 节 (top=302, h=256) 与 第 3-4 节 (top=562, h=256)
+        fill(112, 302, 148, 256, 0xfffcecf4.toInt())
+        fill(126, 326, 80, 22, 0xff9d174d.toInt())
+        fill(271, 562, 148, 256, 0xffeaf5fb.toInt())
+        fill(285, 586, 80, 22, 0xff0369a1.toInt())
+
+        val cards = TimetableGrid(w, h, buf).detect(sparseOddAnchors, headers, headerBottom = 285)
+        assertEquals(listOf(Triple(1, 1, 2), Triple(2, 3, 4)), cards.map { Triple(it.day, it.start, it.end) })
+    }
+
+    @Test fun bareWakeUpDayHeadersAndSectionPairTokensParsed() {
+        assertEquals(1, TimetableOcr.parseSectionNumber("01"))
+        assertEquals(3, TimetableOcr.parseSectionNumber("第3-4节"))
+        assertEquals(5, TimetableOcr.parseSectionNumber("第三大节"))
+        assertEquals(1 to false, TimetableOcr.parseDayHeaderToken("周一12/21"))
+        assertEquals(5 to false, TimetableOcr.parseDayHeaderToken("Fri"))
+        assertEquals(2 to true, TimetableOcr.parseDayHeaderToken("二"))
+
+        val bareMatches = listOf(
+            TimetableOcr.HeaderMatch(1, 140, 220, 244, bare = true),
+            TimetableOcr.HeaderMatch(2, 260, 221, 244, bare = true),
+            TimetableOcr.HeaderMatch(3, 380, 220, 244, bare = true),
+            TimetableOcr.HeaderMatch(4, 500, 220, 244, bare = true),
+            TimetableOcr.HeaderMatch(5, 620, 221, 244, bare = true),
+        )
+        val picked = TimetableOcr.pickDayHeaders(bareMatches, 720)
+        assertEquals(listOf(1, 2, 3, 4, 5), picked.dayCenters.keys.sorted())
+    }
+
+    @Test fun adjacentDifferentColorCardsWithoutDividerStaySeparate() {
+        val w = 898
+        val h = 1800
+        val buf = IntArray(w * h) { 0xffffffff.toInt() }
+        fun fill(x: Int, y: Int, rw: Int, rh: Int, color: Int) {
+            for (r in y until y + rh) buf.fill(color, r * w + x, r * w + x + rw)
+        }
+        val fiveAnchors = (1..9).associateWith { 360 + (it - 1) * 135 }
+        val headers = mapOf(1 to 186, 2 to 346, 3 to 503, 4 to 660, 5 to 818)
+        // 周二 3-4（粉色）与 5-6（蓝色）之间只有 4px 白缝、无灰线
+        fill(271, 593, 148, 266, 0xfffcecf4.toInt())
+        fill(285, 615, 80, 22, 0xff9d174d.toInt())
+        fill(271, 863, 148, 266, 0xffe0f2fe.toInt())
+        fill(285, 885, 80, 22, 0xff0369a1.toInt())
+        // 周四 3-4（绿卡）与 5-6（橙卡）0px 紧贴无白缝
+        fill(585, 593, 148, 270, 0xffdcfce7.toInt())
+        fill(599, 615, 80, 22, 0xff166534.toInt())
+        fill(585, 863, 148, 270, 0xffffedd5.toInt())
+        fill(599, 885, 80, 22, 0xffc2410c.toInt())
+
+        val cards = TimetableGrid(w, h, buf).detect(fiveAnchors, headers, headerBottom = 290)
+        assertEquals(
+            listOf(Triple(2, 3, 4), Triple(4, 3, 4), Triple(2, 5, 6), Triple(4, 5, 6)),
+            cards.map { Triple(it.day, it.start, it.end) },
+        )
+    }
+
+    @Test fun plainWhiteTableFallsBackToTextBoxGridDetection() {
+        val w = 898
+        val h = 1600
+        val buf = IntArray(w * h) { 0xffffffff.toInt() }
+        fun fill(x: Int, y: Int, rw: Int, rh: Int, color: Int) {
+            for (r in y until y + rh) buf.fill(color, r * w + x, r * w + x + rw)
+        }
+        val fiveAnchors = (1..8).associateWith { 360 + (it - 1) * 135 }
+        val headers = mapOf(1 to 186, 2 to 346, 3 to 503, 4 to 660, 5 to 818)
+        // 纯白底表格，仅有 1px 浅灰水平分隔线（每 2 节一条）
+        fill(108, 569, 780, 1, 0xffd1d5db.toInt())
+        fill(108, 839, 780, 1, 0xffd1d5db.toInt())
+        fill(108, 1109, 780, 1, 0xffd1d5db.toInt())
+        val boxes = listOf(
+            TimetableGrid.TextBox("高等数学", 285, 320, 400, 348),
+            TimetableGrid.TextBox("笃行楼A302", 285, 358, 405, 384),
+            TimetableGrid.TextBox("数据结构", 445, 600, 555, 628),
+            TimetableGrid.TextBox("科技楼201", 445, 638, 555, 664),
+        )
+        val cards = TimetableGrid(w, h, buf).detect(fiveAnchors, headers, headerBottom = 290, textBoxes = boxes)
+        assertEquals(2, cards.size)
+        assertEquals(TimetableGrid.CardStyle.TEXT_BOX, cards[0].style)
+        assertEquals(Triple(2, 1, 2), Triple(cards[0].day, cards[0].start, cards[0].end))
+        assertEquals("高等数学\n笃行楼A302", cards[0].text)
+        assertEquals(Triple(3, 3, 4), Triple(cards[1].day, cards[1].start, cards[1].end))
+        assertEquals("数据结构\n科技楼201", cards[1].text)
+    }
+
+    @Test fun darkModeSectionCentersRecoverMissingAnchors() {
+        val w = 720
+        val h = 1600
+        val darkBuf = IntArray(w * h) { 0xff0f172a.toInt() }
+        for (sec in 1..9) {
+            val y = 290 + (sec - 1) * 130
+            for (r in (y - 9) until (y + 10)) {
+                darkBuf.fill(0xffcbd5e1.toInt(), r * w + 22, r * w + 30)
+            }
+        }
+        val darkGrid = TimetableGrid(w, h, darkBuf)
+        val recovered = darkGrid.sectionCenters(mapOf(3 to 550))
+        assertEquals(9, recovered.size)
+        assertEquals(290, recovered[1])
+        assertEquals(1330, recovered[9])
+    }
 }
