@@ -181,6 +181,8 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        TiltSensorStream.attach(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 
     private fun decodeQrImage(call: MethodCall, result: MethodChannel.Result) {

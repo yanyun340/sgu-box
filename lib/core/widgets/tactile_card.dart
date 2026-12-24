@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import '../theme/app_theme.dart';
 import 'liquid_glass.dart';
 
-/// iOS 风格克制按压触感卡片（按下 100ms / 回弹 170ms 非对称缓动 + iOS 26 全局液态玻璃 / 经典纯色双模式）
+/// iOS 风格克制按压触感卡片（按下 100ms / 回弹 170ms 非对称缓动 + iOS 26 动态菲涅尔高光 & 指尖液态光斑）
 class TactileCard extends StatefulWidget {
   const TactileCard({
     super.key,
@@ -12,7 +12,7 @@ class TactileCard extends StatefulWidget {
     this.onDoubleTap,
     this.padding,
     this.color,
-    this.borderRadius = 20,
+    this.borderRadius = 22,
     this.borderColor,
     this.showBorder,
     this.enableHaptic = true,
@@ -26,7 +26,7 @@ class TactileCard extends StatefulWidget {
   final double borderRadius;
   final Color? borderColor;
 
-  /// 默认浅色模式无生硬描边（液态玻璃模式使用方向棱镜高光描边；经典深色模式带 0.5pt 柔和细边）
+  /// 默认浅色模式无生硬描边（液态玻璃模式使用动态菲涅尔高光描边；经典深色模式带 0.5pt 柔和细边）
   final bool? showBorder;
   final bool enableHaptic;
 
@@ -51,17 +51,19 @@ class _TactileCardState extends State<TactileCard> {
     final Widget surface;
     if (glassActive && widget.borderColor == null) {
       final Color? tintedGlass = widget.color?.withValues(
-        alpha: widget.color!.a.clamp(0.0, isDark ? 0.72 : 0.78),
+        alpha: widget.color!.a.clamp(0.0, isDark ? 0.78 : 0.84),
       );
       surface = LiquidGlassSurface(
         borderRadius: radius,
         padding: widget.padding,
         color: tintedGlass,
         useBackdropBlur: true,
-        blurSigma: 18,
+        opticalLens: false,
+        blurSigma: 14,
         showShadow: true,
         rimIntensity: 1.08,
         pressed: _pressed && interactive,
+        interactiveGlow: true,
         child: widget.child,
       );
     } else {

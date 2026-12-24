@@ -834,10 +834,14 @@ class _GlassBar extends StatelessWidget {
     if (p.liquidGlassEnabled) {
       return LiquidGlassSurface(
         borderRadius: radius,
+        opticalLens: true,
         useBackdropBlur: true,
-        blurSigma: 20,
+        blurSigma: 9,
+        lensIntensity: 1.08,
+        lensTintAlpha: isDark ? 0.28 : 0.22,
         showShadow: true,
-        rimIntensity: 1.15,
+        rimIntensity: 1.22,
+        interactiveGlow: true,
         color: p.glassFill,
         child: child,
       );

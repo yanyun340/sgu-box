@@ -1,10 +1,10 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/app_theme.dart';
 import 'liquid_glass.dart';
+import 'liquid_glass_optics.dart';
 
-/// Apple iOS 风格平滑滑动分段控件（全面升级 iOS 26 液态玻璃折射槽 + 水晶滑块）
+/// Apple iOS 26 风格平滑滑动液态玻璃分段控件（光学折射槽 + 陀螺仪菲涅尔高光滑块）
 class IosSlidingSegmentedControl extends StatelessWidget {
   const IosSlidingSegmentedControl({
     super.key,
@@ -22,9 +22,9 @@ class IosSlidingSegmentedControl extends StatelessWidget {
   final double height;
 
   static const Curve _easeOutCurve = Cubic(0.23, 1.0, 0.32, 1.0);
-  static const double _outerRadius = 14;
+  static const double _outerRadius = 15;
   static const double _padding = 3.5;
-  static const double _thumbRadius = _outerRadius - _padding; // 同心圆角 10.5
+  static const double _thumbRadius = _outerRadius - _padding; // 同心圆角 11.5
 
   @override
   Widget build(BuildContext context) {
@@ -36,28 +36,11 @@ class IosSlidingSegmentedControl extends StatelessWidget {
     final glassActive = p.liquidGlassEnabled && !highContrast;
     final outerRadius = BorderRadius.circular(_outerRadius);
     final thumbRadius = BorderRadius.circular(_thumbRadius);
+    final optics = LiquidGlassOptics.instance;
 
-    Widget track = CustomPaint(
-      foregroundPainter: glassActive
-          ? LiquidGlassRimPainter(
-              borderRadius: outerRadius,
-              isDark: isDark,
-              strokeWidth: 1.05,
-              intensity: 0.95,
-              accentTint: p.primary,
-            )
-          : null,
-      child: Container(
-        height: height,
-        padding: const EdgeInsets.all(_padding),
-        decoration: BoxDecoration(
-          color: glassActive
-              ? (isDark
-                  ? Colors.white.withValues(alpha: 0.10)
-                  : Colors.white.withValues(alpha: 0.38))
-              : p.surfaceMuted,
-          borderRadius: outerRadius,
-        ),
+    Widget buildInner() {
+      return SizedBox(
+        height: height - (glassActive ? _padding * 2 : 0),
         child: LayoutBuilder(
           builder: (context, constraints) {
             final segmentWidth = count > 0 ? constraints.maxWidth / count : 0.0;
@@ -68,8 +51,9 @@ class IosSlidingSegmentedControl extends StatelessWidget {
                       borderRadius: thumbRadius,
                       isDark: isDark,
                       strokeWidth: 1.05,
-                      intensity: 1.25,
+                      intensity: 1.22,
                       accentTint: p.primary,
+                      lightListenable: optics.lightVector,
                     )
                   : null,
               child: Container(
@@ -79,16 +63,16 @@ class IosSlidingSegmentedControl extends StatelessWidget {
                   color: glassActive ? null : p.surfaceElevated,
                   gradient: glassActive
                       ? LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
                           colors: isDark
                               ? [
-                                  Colors.white.withValues(alpha: 0.28),
-                                  p.primary.withValues(alpha: 0.20),
+                                  Colors.white.withValues(alpha: 0.26),
+                                  Colors.white.withValues(alpha: 0.12),
                                 ]
                               : [
-                                  Colors.white.withValues(alpha: 0.96),
-                                  Colors.white.withValues(alpha: 0.72),
+                                  Colors.white.withValues(alpha: 0.98),
+                                  Colors.white.withValues(alpha: 0.80),
                                 ],
                         )
                       : null,
@@ -101,9 +85,10 @@ class IosSlidingSegmentedControl extends StatelessWidget {
                       : null,
                   boxShadow: [
                     BoxShadow(
-                      color: (glassActive ? p.glassShadow : Colors.black)
-                          .withValues(alpha: isDark ? 0.36 : 0.12),
-                      blurRadius: glassActive ? 10 : 6,
+                      color: Colors.black.withValues(
+                        alpha: isDark ? 0.34 : 0.09,
+                      ),
+                      blurRadius: glassActive ? 9 : 6,
                       offset: const Offset(0, 2),
                     ),
                   ],
@@ -218,16 +203,39 @@ class IosSlidingSegmentedControl extends StatelessWidget {
             );
           },
         ),
-      ),
-    );
+      );
+    }
 
-    if (!glassActive) return track;
+    if (!glassActive) {
+      return Container(
+        height: height,
+        padding: const EdgeInsets.all(_padding),
+        decoration: BoxDecoration(
+          color: p.surfaceMuted,
+          borderRadius: outerRadius,
+        ),
+        child: buildInner(),
+      );
+    }
 
-    return ClipRRect(
-      borderRadius: outerRadius,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: track,
+    return SizedBox(
+      height: height,
+      child: LiquidGlassSurface(
+        borderRadius: outerRadius,
+        padding: const EdgeInsets.all(_padding),
+        opticalLens: true,
+        useBackdropBlur: true,
+        blurSigma: 8,
+        lensIntensity: 0.92,
+        lensTintAlpha: isDark ? 0.24 : 0.26,
+        showShadow: false,
+        rimIntensity: 1.0,
+        rimStrokeWidth: 1.05,
+        interactiveGlow: true,
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.08)
+            : const Color(0x52D8E0EC),
+        child: buildInner(),
       ),
     );
   }

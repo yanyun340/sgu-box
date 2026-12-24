@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_bottom_sheet.dart';
 import '../../../core/widgets/liquid_glass.dart';
+import '../../../core/widgets/liquid_glass_optics.dart';
 import '../../../core/widgets/telegram_floating_nav_bar.dart';
 import '../domain/course_model.dart';
 import 'timetable_appearance_controller.dart';
@@ -112,9 +113,12 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                     horizontal: 12,
                     vertical: 6,
                   ),
+                  opticalLens: true,
                   useBackdropBlur: true,
-                  blurSigma: 14,
-                  showShadow: false,
+                  blurSigma: 8,
+                  lensIntensity: 1.08,
+                  showShadow: true,
+                  interactiveGlow: true,
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -1053,9 +1057,10 @@ class _TimetableCourseBlockState extends State<_TimetableCourseBlock> {
                 ? LiquidGlassRimPainter(
                     borderRadius: radius,
                     isDark: widget.isDark,
-                    strokeWidth: 0.9,
-                    intensity: 0.85,
+                    strokeWidth: 0.95,
+                    intensity: 0.92,
                     accentTint: widget.fg,
+                    lightListenable: LiquidGlassOptics.instance.lightVector,
                   )
                 : null,
             child: Container(

@@ -7,6 +7,7 @@ import 'core/services/quick_actions_service.dart';
 import 'core/services/update_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_controller.dart';
+import 'core/widgets/liquid_glass_optics.dart';
 import 'core/widgets/update_dialog.dart';
 import 'core/widgets/whats_new_dialog.dart';
 import 'features/automation/data/class_automation_service.dart';
@@ -28,6 +29,7 @@ class _SguBoxAppState extends ConsumerState<SguBoxApp> {
   void initState() {
     super.initState();
     ref.read(classAutomationProvider);
+    LiquidGlassOptics.instance.warmUp();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       QuickActionsService.init(rootNavigatorKey);
       _runStartupDialogs();
@@ -58,6 +60,7 @@ class _SguBoxAppState extends ConsumerState<SguBoxApp> {
   Widget build(BuildContext context) {
     final themeMode = ref.watch(themeModeProvider);
     final liquidGlass = ref.watch(liquidGlassProvider);
+    LiquidGlassOptics.instance.setEnabled(liquidGlass);
     return MaterialApp.router(
       title: '韶院盒子',
       debugShowCheckedModeBanner: false,
