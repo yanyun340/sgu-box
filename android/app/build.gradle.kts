@@ -32,6 +32,28 @@ android {
         versionName = flutter.versionName
     }
 
+    androidResources {
+        // 仅保留中英文资源，剔除三方库携带的数十种冗余语言包
+        localeFilters += listOf("zh", "zh-rCN", "en")
+    }
+
+    packaging {
+        jniLibs {
+            // 直装发布 APK 启用原生 .so 压缩（arm64 单包可立省约 20 MB+）
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += setOf(
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+            )
+        }
+    }
+
     signingConfigs {
         if (hasReleaseKeystore) {
             create("release") {
@@ -45,6 +67,8 @@ android {
 
     buildTypes {
         release {
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {
