@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import '../theme/app_theme.dart';
 import 'liquid_glass.dart';
 
-/// iOS 风格克制按压触感卡片（按下 100ms / 回弹 170ms 非对称缓动 + iOS 26 动态菲涅尔高光 & 指尖液态光斑）
+/// iOS 风格克制按压触感卡片（按下 90ms / 回弹 160ms + 120fps 零卡顿丝绸玻璃 / 经典纯色双模式）
 class TactileCard extends StatefulWidget {
   const TactileCard({
     super.key,
@@ -12,7 +12,7 @@ class TactileCard extends StatefulWidget {
     this.onDoubleTap,
     this.padding,
     this.color,
-    this.borderRadius = 22,
+    this.borderRadius = 20,
     this.borderColor,
     this.showBorder,
     this.enableHaptic = true,
@@ -26,7 +26,7 @@ class TactileCard extends StatefulWidget {
   final double borderRadius;
   final Color? borderColor;
 
-  /// 默认浅色模式无生硬描边（液态玻璃模式使用动态菲涅尔高光描边；经典深色模式带 0.5pt 柔和细边）
+  /// 默认浅色模式无生硬描边（液态玻璃模式使用方向镜面高光描边；经典深色模式带 0.5pt 柔和细边）
   final bool? showBorder;
   final bool enableHaptic;
 
@@ -57,13 +57,10 @@ class _TactileCardState extends State<TactileCard> {
         borderRadius: radius,
         padding: widget.padding,
         color: tintedGlass,
-        useBackdropBlur: true,
-        opticalLens: false,
-        blurSigma: 14,
+        useBackdropBlur: false,
         showShadow: true,
-        rimIntensity: 1.08,
+        rimIntensity: 1.0,
         pressed: _pressed && interactive,
-        interactiveGlow: true,
         child: widget.child,
       );
     } else {
@@ -92,11 +89,13 @@ class _TactileCardState extends State<TactileCard> {
       );
     }
 
+    if (!interactive) return surface;
+
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTapDown: interactive ? (_) => setState(() => _pressed = true) : null,
-      onTapUp: interactive ? (_) => setState(() => _pressed = false) : null,
-      onTapCancel: interactive ? () => setState(() => _pressed = false) : null,
+      onTapDown: (_) => setState(() => _pressed = true),
+      onTapUp: (_) => setState(() => _pressed = false),
+      onTapCancel: () => setState(() => _pressed = false),
       onTap: widget.onTap == null
           ? null
           : () {
@@ -110,8 +109,8 @@ class _TactileCardState extends State<TactileCard> {
               widget.onDoubleTap!();
             },
       child: AnimatedScale(
-        scale: (_pressed && !reduceMotion) ? 0.975 : 1.0,
-        duration: Duration(milliseconds: _pressed ? 100 : 170),
+        scale: (_pressed && !reduceMotion) ? 0.98 : 1.0,
+        duration: Duration(milliseconds: _pressed ? 90 : 160),
         curve: _easeOutCurve,
         child: surface,
       ),

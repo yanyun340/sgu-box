@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -10,14 +11,12 @@ String _time(int value, [String format = 'HH:mm']) =>
     DateFormat(format).format(DateTime.fromMillisecondsSinceEpoch(value));
 
 class _Panel extends StatelessWidget {
-  const _Panel({required this.child, this.onTap});
+  const _Panel({required this.child});
   final Widget child;
-  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) => TactileCard(
         padding: EdgeInsets.zero,
-        onTap: onTap,
         child: Material(
           type: MaterialType.transparency,
           child: child,
@@ -69,36 +68,59 @@ class AssistantSummary extends ConsumerWidget {
     final accentBg = limited
         ? (isDark ? const Color(0xFF3C2B16) : const Color(0xFFFFF4E5))
         : palette.primarySoft;
-    return _Panel(
+    return TactileCard(
       onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
         builder: (_) => const ClassAssistantPage(),
       )),
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        leading: Container(
-          width: 38,
-          height: 38,
-          decoration: BoxDecoration(
-            color: accentBg,
-            borderRadius: BorderRadius.circular(11),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+      child: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: accentBg,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(
+              limited ? Icons.info_outline : Icons.schedule_rounded,
+              color: accentFg,
+              size: 20,
+            ),
           ),
-          child: Icon(
-            limited ? Icons.info_outline : Icons.schedule_rounded,
-            color: accentFg,
-            size: 20,
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 15,
+                    color: palette.textPrimary,
+                  ),
+                ),
+                if (details.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    details.join('\n'),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: palette.textSecondary,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
-        ),
-        title: Text(label,
-            style: TextStyle(
-              fontWeight: FontWeight.w600,
-              fontSize: 15,
-              color: palette.textPrimary,
-            )),
-        subtitle: details.isEmpty
-            ? null
-            : Text(details.join('\n'),
-                style: TextStyle(fontSize: 12.5, color: palette.textSecondary)),
-        trailing: Icon(Icons.chevron_right_rounded, color: palette.textTertiary),
+          const SizedBox(width: 8),
+          Icon(
+            CupertinoIcons.chevron_forward,
+            size: 16,
+            color: palette.textTertiary,
+          ),
+        ],
       ),
     );
   }

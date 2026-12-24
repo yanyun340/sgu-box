@@ -1,11 +1,9 @@
-import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import '../theme/app_theme.dart';
 import 'liquid_glass.dart';
-import 'liquid_glass_optics.dart';
 
 class TelegramNavItem {
   const TelegramNavItem({
@@ -19,10 +17,7 @@ class TelegramNavItem {
   final String label;
 }
 
-/// iOS 26 真正光学液态玻璃悬浮胶囊底部导航栏：
-/// - 搭载 Impeller 实时 GLSL 透镜折射 + 边缘棱镜色散 + 陀螺仪动态菲涅尔高光
-/// - 0ms 零延迟跟手指尖光场：点按、长按、轻滑或拖过胶囊时，水滴透镜折射与高光 1:1 锁定指尖
-/// - 拖拽切换时水滴透镜滑块弹性拉伸（`1.09 × 0.94`）并伴随物理弹簧承接初速度
+/// iOS 风格悬浮液态玻璃胶囊底部导航栏（零卡顿原生高斯磨砂 + 精致高光棱边 + 物理弹簧水滴滑块）
 class TelegramFloatingNavBar extends StatefulWidget {
   const TelegramFloatingNavBar({
     super.key,
@@ -62,7 +57,6 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
     ratio: 0.86,
   );
 
-  final GlobalKey _capsuleKey = GlobalKey();
   late final AnimationController _controller;
   late final ValueNotifier<double> _position;
   late final ValueNotifier<bool> _dragging;
@@ -106,39 +100,6 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
     _position.dispose();
     _dragging.dispose();
     super.dispose();
-  }
-
-  RenderBox? _resolveCapsuleBox() {
-    final ro = _capsuleKey.currentContext?.findRenderObject();
-    return ro is RenderBox ? ro : null;
-  }
-
-  (Offset uv, double glow) _resolveDockTouch(LiquidGlassOptics optics) {
-    final globalPos = optics.pointerGlobal.value;
-    final strength = optics.pointerStrength.value;
-    if (globalPos == null || strength <= 0.005) {
-      return (const Offset(0.5, 0.5), 0.0);
-    }
-    final box = _resolveCapsuleBox();
-    if (box == null || !box.attached || !box.hasSize) {
-      return (const Offset(0.5, 0.5), 0.0);
-    }
-    final size = box.size;
-    if (size.width <= 0 || size.height <= 0) {
-      return (const Offset(0.5, 0.5), 0.0);
-    }
-    final local = box.globalToLocal(globalPos);
-    final dx = math.max(0.0, math.max(-local.dx, local.dx - size.width));
-    final dy = math.max(0.0, math.max(-local.dy, local.dy - size.height));
-    final distOutside = math.sqrt(dx * dx + dy * dy);
-    if (distOutside >= 150.0) {
-      return (const Offset(0.5, 0.5), 0.0);
-    }
-    final falloff = 1.0 - distOutside / 150.0;
-    return (
-      Offset(local.dx / size.width, local.dy / size.height),
-      (falloff * falloff) * strength,
-    );
   }
 
   void _animateTo(double target) {
@@ -212,17 +173,16 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
     final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     final highContrast = MediaQuery.maybeOf(context)?.highContrast ?? false;
     final glassActive = p.liquidGlassEnabled && !highContrast;
-    final optics = LiquidGlassOptics.instance;
-    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.5;
 
-    final Color fallbackFill = highContrast
+    final double blurSigma = highContrast ? 0 : (glassActive ? 22 : 16);
+    final Color baseFill = highContrast
         ? p.surface
         : (glassActive ? p.glassFill : p.surface.withValues(alpha: 0.92));
 
     final bottomPad = MediaQuery.paddingOf(context).bottom;
     final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     final scrimHeight =
-        _barHeight + TelegramFloatingNavBar.bottomMargin + bottomPad + 14;
+        _barHeight + TelegramFloatingNavBar.bottomMargin + bottomPad + 16;
     final outerBorderRadius = BorderRadius.circular(_outerRadius);
 
     return IgnorePointer(
@@ -244,7 +204,7 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
           child: Stack(
             alignment: Alignment.bottomCenter,
             children: [
-              // 极轻底部渐变承托：保留清晰的光学折射穿透感
+              // 柔和透明底部承托，保持清晰通透感与零多余 BackdropFilter 开销
               Positioned(
                 left: 0,
                 right: 0,
@@ -256,16 +216,19 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        stops: const [0.0, 0.55, 1.0],
+                        stops: const [0.0, 0.48, 1.0],
                         colors: glassActive
                             ? [
-                                p.canvas.withValues(alpha: 0.0),
-                                p.canvas.withValues(alpha: isDark ? 0.14 : 0.12),
-                                p.canvas.withValues(alpha: isDark ? 0.38 : 0.28),
+                                p.ambientBottom.withValues(alpha: 0.0),
+                                p.ambientBottom
+                                    .withValues(alpha: isDark ? 0.36 : 0.28),
+                                p.ambientBottom
+                                    .withValues(alpha: isDark ? 0.72 : 0.62),
                               ]
                             : [
                                 p.canvas.withValues(alpha: 0.0),
-                                p.canvas.withValues(alpha: isDark ? 0.72 : 0.78),
+                                p.canvas
+                                    .withValues(alpha: isDark ? 0.74 : 0.80),
                                 p.canvas.withValues(alpha: 0.96),
                               ],
                       ),
@@ -288,63 +251,32 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                       constraints: const BoxConstraints(maxWidth: 400),
                       child: RepaintBoundary(
                         child: Container(
-                          key: _capsuleKey,
                           height: _barHeight,
                           decoration: BoxDecoration(
                             borderRadius: outerBorderRadius,
                             boxShadow: [
                               BoxShadow(
                                 color: p.glassShadow,
-                                blurRadius: isDark ? 34 : 26,
-                                offset: const Offset(0, 10),
-                                spreadRadius: -5,
+                                blurRadius: isDark ? 28 : 22,
+                                offset: const Offset(0, 8),
+                                spreadRadius: -4,
                               ),
                               BoxShadow(
                                 color: isDark
                                     ? Colors.white.withValues(alpha: 0.04)
-                                    : Colors.black.withValues(alpha: 0.06),
-                                blurRadius: 5,
-                                offset: const Offset(0, 1.5),
+                                    : Colors.black.withValues(alpha: 0.04),
+                                blurRadius: 4,
+                                offset: const Offset(0, 1),
                               ),
                             ],
                           ),
                           child: ClipRRect(
                             borderRadius: outerBorderRadius,
-                            child: AnimatedBuilder(
-                              animation: Listenable.merge([
-                                optics.shaderReady,
-                                optics.lightVector,
-                                optics.pointerGlobal,
-                                optics.pointerStrength,
-                                _dragging,
-                              ]),
-                              builder: (context, child) {
-                                final (uv, glow) = _resolveDockTouch(optics);
-                                final activeGlow = _dragging.value
-                                    ? math.max(glow, 0.95)
-                                    : glow;
-                                final filter = glassActive
-                                    ? optics.buildFilter(
-                                        blurSigma: 7.5,
-                                        radiusPx: _outerRadius * dpr,
-                                        isDark: isDark,
-                                        intensity: _dragging.value
-                                            ? 1.32
-                                            : (1.15 + activeGlow * 0.14),
-                                        tintAlpha: isDark ? 0.24 : 0.18,
-                                        touchUv: uv,
-                                        touchGlow: activeGlow,
-                                        useOpticalLens: true,
-                                      )
-                                    : ImageFilter.blur(
-                                        sigmaX: highContrast ? 0 : 18,
-                                        sigmaY: highContrast ? 0 : 18,
-                                      );
-                                return BackdropFilter(
-                                  filter: filter,
-                                  child: child,
-                                );
-                              },
+                            child: BackdropFilter(
+                              filter: ImageFilter.blur(
+                                sigmaX: blurSigma,
+                                sigmaY: blurSigma,
+                              ),
                               child: LayoutBuilder(
                                 builder: (context, constraints) {
                                   final totalWidth = constraints.maxWidth;
@@ -398,18 +330,9 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                                           ? LiquidGlassRimPainter(
                                               borderRadius: outerBorderRadius,
                                               isDark: isDark,
-                                              strokeWidth: 1.35,
-                                              intensity: 1.28,
+                                              strokeWidth: 1.05,
+                                              intensity: 1.15,
                                               accentTint: p.primary,
-                                              lightListenable:
-                                                  optics.lightVector,
-                                              pointerGlobalListenable:
-                                                  optics.pointerGlobal,
-                                              pointerStrengthListenable:
-                                                  optics.pointerStrength,
-                                              resolveBox: _resolveCapsuleBox,
-                                              paintTouchSpotlight:
-                                                  !optics.supportsLensShader,
                                             )
                                           : null,
                                       child: Container(
@@ -418,49 +341,30 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                                         decoration: BoxDecoration(
                                           borderRadius: outerBorderRadius,
                                           gradient: LinearGradient(
-                                            begin: Alignment.topCenter,
-                                            end: Alignment.bottomCenter,
-                                            stops: const [0.0, 0.42, 1.0],
-                                            colors: glassActive
-                                                ? (isDark
-                                                    ? [
-                                                        Colors.white
-                                                            .withValues(
-                                                          alpha: 0.12,
-                                                        ),
-                                                        const Color(0x2E141822),
-                                                        const Color(0x450E121B),
-                                                      ]
-                                                    : [
-                                                        Colors.white
-                                                            .withValues(
-                                                          alpha: 0.48,
-                                                        ),
-                                                        Colors.white
-                                                            .withValues(
-                                                          alpha: 0.22,
-                                                        ),
-                                                        Colors.white
-                                                            .withValues(
-                                                          alpha: 0.30,
-                                                        ),
-                                                      ])
-                                                : [
-                                                    fallbackFill,
-                                                    fallbackFill,
-                                                    fallbackFill,
-                                                  ],
+                                            begin: Alignment.topLeft,
+                                            end: Alignment.bottomRight,
+                                            stops: const [0.0, 0.45, 1.0],
+                                            colors: [
+                                              Color.alphaBlend(
+                                                Colors.white.withValues(
+                                                  alpha: isDark ? 0.10 : 0.42,
+                                                ),
+                                                baseFill,
+                                              ),
+                                              baseFill,
+                                              baseFill,
+                                            ],
                                           ),
                                           border: glassActive
                                               ? null
                                               : Border.all(
                                                   color: p.glassBorder,
-                                                  width: isDark ? 0.9 : 1.0,
+                                                  width: isDark ? 0.8 : 0.9,
                                                 ),
                                         ),
                                         child: Stack(
                                           children: [
-                                            // iOS 26 水滴透镜选中滑块（实时陀螺仪 + 指尖跟手棱边 + 拖拽液态拉伸）
+                                            // 选中水滴滑块（GPU Transform 合成 + 拖拽弹性微形变）
                                             AnimatedBuilder(
                                               animation: Listenable.merge([
                                                 _position,
@@ -471,8 +375,8 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                                                 final Matrix4 lensMatrix =
                                                     (isDrag && !reduceMotion)
                                                         ? Matrix4.diagonal3Values(
-                                                            1.09,
-                                                            0.94,
+                                                            1.07,
+                                                            0.95,
                                                             1.0,
                                                           )
                                                         : Matrix4.identity();
@@ -493,120 +397,85 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                                                     transformAlignment:
                                                         Alignment.center,
                                                     transform: lensMatrix,
-                                                    child: CustomPaint(
-                                                      foregroundPainter:
-                                                          glassActive
-                                                              ? LiquidGlassRimPainter(
-                                                                  borderRadius:
-                                                                      thumbRadius,
-                                                                  isDark:
-                                                                      isDark,
-                                                                  strokeWidth:
-                                                                      1.1,
-                                                                  intensity:
-                                                                      isDrag
-                                                                          ? 1.4
-                                                                          : 1.15,
-                                                                  accentTint:
-                                                                      p.primary,
-                                                                  lightListenable:
-                                                                      optics
-                                                                          .lightVector,
-                                                                )
-                                                              : null,
-                                                      child: Container(
-                                                        width: slotWidth,
-                                                        height: _barHeight -
-                                                            _innerPadding * 2,
-                                                        decoration:
-                                                            BoxDecoration(
-                                                          borderRadius:
-                                                              thumbRadius,
-                                                          gradient:
-                                                              LinearGradient(
-                                                            begin: Alignment
-                                                                .topCenter,
-                                                            end: Alignment
-                                                                .bottomCenter,
-                                                            colors: isDark
-                                                                ? [
-                                                                    Colors.white
-                                                                        .withValues(
-                                                                      alpha: isDrag
-                                                                          ? 0.28
-                                                                          : 0.20,
-                                                                    ),
-                                                                    Colors.white
-                                                                        .withValues(
-                                                                      alpha: isDrag
-                                                                          ? 0.14
-                                                                          : 0.08,
-                                                                    ),
-                                                                  ]
-                                                                : [
-                                                                    Colors.white
-                                                                        .withValues(
-                                                                      alpha: isDrag
-                                                                          ? 0.96
-                                                                          : 0.86,
-                                                                    ),
-                                                                    Colors.white
-                                                                        .withValues(
-                                                                      alpha: isDrag
-                                                                          ? 0.72
-                                                                          : 0.56,
-                                                                    ),
-                                                                  ],
-                                                          ),
-                                                          border: glassActive
-                                                              ? null
-                                                              : Border.all(
-                                                                  color: isDark
-                                                                      ? Colors
-                                                                          .white
-                                                                          .withValues(
-                                                                          alpha:
-                                                                              0.18,
-                                                                        )
-                                                                      : Colors
-                                                                          .white
-                                                                          .withValues(
-                                                                          alpha:
-                                                                              0.95,
-                                                                        ),
-                                                                  width: 0.75,
-                                                                ),
-                                                          boxShadow: [
-                                                            BoxShadow(
-                                                              color: Colors
-                                                                  .black
-                                                                  .withValues(
-                                                                alpha: isDark
-                                                                    ? (isDrag
-                                                                        ? 0.36
-                                                                        : 0.22)
-                                                                    : (isDrag
+                                                    child: Container(
+                                                      width: slotWidth,
+                                                      height: _barHeight -
+                                                          _innerPadding * 2,
+                                                      decoration: BoxDecoration(
+                                                        borderRadius:
+                                                            thumbRadius,
+                                                        gradient:
+                                                            LinearGradient(
+                                                          begin: Alignment
+                                                              .topCenter,
+                                                          end: Alignment
+                                                              .bottomCenter,
+                                                          colors: isDark
+                                                              ? [
+                                                                  Colors.white
+                                                                      .withValues(
+                                                                    alpha: isDrag
+                                                                        ? 0.22
+                                                                        : 0.15,
+                                                                  ),
+                                                                  Colors.white
+                                                                      .withValues(
+                                                                    alpha: isDrag
                                                                         ? 0.12
-                                                                        : 0.07),
-                                                              ),
-                                                              blurRadius: isDrag
-                                                                  ? 12
-                                                                  : 7,
-                                                              offset:
-                                                                  const Offset(
-                                                                0,
-                                                                2,
-                                                              ),
-                                                            ),
-                                                          ],
+                                                                        : 0.08,
+                                                                  ),
+                                                                ]
+                                                              : [
+                                                                  Colors.white
+                                                                      .withValues(
+                                                                    alpha: isDrag
+                                                                        ? 0.98
+                                                                        : 0.92,
+                                                                  ),
+                                                                  Colors.white
+                                                                      .withValues(
+                                                                    alpha: isDrag
+                                                                        ? 0.82
+                                                                        : 0.72,
+                                                                  ),
+                                                                ],
                                                         ),
+                                                        border: Border.all(
+                                                          color: isDark
+                                                              ? Colors.white
+                                                                  .withValues(
+                                                                  alpha: 0.18,
+                                                                )
+                                                              : Colors.white
+                                                                  .withValues(
+                                                                  alpha: 0.95,
+                                                                ),
+                                                          width: 0.8,
+                                                        ),
+                                                        boxShadow: [
+                                                          BoxShadow(
+                                                            color: Colors.black
+                                                                .withValues(
+                                                              alpha: isDark
+                                                                  ? 0.26
+                                                                  : 0.07,
+                                                            ),
+                                                            blurRadius:
+                                                                isDrag ? 10 : 7,
+                                                            offset:
+                                                                const Offset(
+                                                              0,
+                                                              2,
+                                                            ),
+                                                          ),
+                                                        ],
                                                       ),
                                                     ),
                                                   ),
                                                 );
                                               },
                                             ),
-                                            // 局部重建的 Tab 图标与标签层（文字 >= 11pt）
+                                            // Tab 图标与标签
                                             AnimatedBuilder(
                                               animation: _position,
                                               builder: (context, _) {

@@ -313,7 +313,11 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
             ),
           );
 
-    return Scaffold(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: _isSatellite
+          ? SystemUiOverlayStyle.light
+          : SystemUiOverlayStyle.dark,
+      child: Scaffold(
       body: Stack(
         children: [
           // 1. 全屏 120fps 交互式校园地图底图（地图区禁用全屏右滑返回，保留左边缘返回与返回键）
@@ -510,7 +514,13 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                                 fontSize: 14,
                                 color: p.textTertiary,
                               ),
+                              filled: false,
                               border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              contentPadding: const EdgeInsets.symmetric(
+                                vertical: 12,
+                              ),
                               isDense: true,
                             ),
                           ),
@@ -812,6 +822,7 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
           ),
         ],
       ),
+      ),
     );
   }
 }
@@ -834,15 +845,11 @@ class _GlassBar extends StatelessWidget {
     if (p.liquidGlassEnabled) {
       return LiquidGlassSurface(
         borderRadius: radius,
-        opticalLens: true,
         useBackdropBlur: true,
-        blurSigma: 9,
-        lensIntensity: 1.08,
-        lensTintAlpha: isDark ? 0.28 : 0.22,
+        blurSigma: 20,
         showShadow: true,
-        rimIntensity: 1.22,
-        interactiveGlow: true,
-        color: p.glassFill,
+        rimIntensity: 1.05,
+        color: isDark ? const Color(0xCC141B2B) : const Color(0xDCFFFFFF),
         child: child,
       );
     }
@@ -897,24 +904,25 @@ class _CategoryPill extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
       decoration: BoxDecoration(
         color: selected
-            ? color.withValues(alpha: glassActive ? 0.88 : 1.0)
+            ? color
             : (glassActive
-                ? p.glassFill
+                ? (isDark ? const Color(0xCC141B2B) : const Color(0xDCFFFFFF))
                 : p.surface.withValues(alpha: 0.92)),
         borderRadius: pillRadius,
         border: Border.all(
           color: selected
-              ? (glassActive
-                  ? Colors.white.withValues(alpha: 0.55)
-                  : color)
-              : (glassActive ? p.glassBorder : p.border),
-          width: glassActive ? 1.0 : 1.0,
+              ? Colors.white.withValues(alpha: 0.45)
+              : (glassActive
+                  ? (isDark
+                      ? Colors.white.withValues(alpha: 0.16)
+                      : Colors.white.withValues(alpha: 0.90))
+                  : p.border),
+          width: 0.85,
         ),
         boxShadow: [
           BoxShadow(
-            color: (glassActive ? p.glassShadow : Colors.black)
-                .withValues(alpha: isDark ? 0.26 : 0.10),
-            blurRadius: glassActive ? 12 : 8,
+            color: Colors.black.withValues(alpha: isDark ? 0.22 : 0.08),
+            blurRadius: 10,
             offset: const Offset(0, 2),
           ),
         ],
@@ -943,15 +951,7 @@ class _CategoryPill extends StatelessWidget {
     );
     return GestureDetector(
       onTap: onTap,
-      child: glassActive
-          ? ClipRRect(
-              borderRadius: pillRadius,
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                child: pillBody,
-              ),
-            )
-          : pillBody,
+      child: pillBody,
     );
   }
 }

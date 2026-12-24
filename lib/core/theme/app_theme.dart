@@ -2,7 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import '../motion/app_page_transitions.dart';
 
-/// 韶院盒子设计系统静态基础色与课程色板（对齐 Apple iOS 26 HIG 语义色系）
+/// 韶院盒子设计系统静态基础色与课程色板（对齐 Apple iOS HIG 语义色系）
 class AppColors {
   AppColors._();
 
@@ -46,7 +46,7 @@ class AppColors {
     Color(0xFF0369A1),
   ];
 
-  /// 深色模式课程色板（OLED 深底柔和色块 + 清晰亮色正文）
+  /// 深色模式课程色板（深底柔和色块 + 清晰亮色正文）
   static const List<Color> courseDarkBgPalette = [
     Color(0xFF162C4E),
     Color(0xFF123635),
@@ -68,7 +68,7 @@ class AppColors {
   ];
 }
 
-/// 亮/暗双模式自适应语义色板（遵循 Apple iOS 26 HIG 纯净底板 + 晶透光学 Liquid Glass 层次）
+/// 亮/暗双模式自适应语义色板（晨雾琉璃浅色 / 午夜极光深色 + 经典纯色回退）
 @immutable
 class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
   const AppSurfacePalette({
@@ -113,25 +113,25 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
   final Color ambientAccent;
   final bool liquidGlassEnabled;
 
-  /// iOS 26 浅色液态玻璃色板：纯净银瓷底色 + 高透光水晶浮层 + 锐利镜面高光棱边
+  /// 晨雾琉璃浅色液态玻璃色板：和谐柔和的冷瓷渐变 + 高通透纯白玻璃卡片
   static const light = AppSurfacePalette(
-    canvas: Color(0xFFF2F4F8),
-    surface: Color(0xD4FFFFFF),
-    surfaceMuted: Color(0x7AE4EAF4),
-    surfaceElevated: Color(0xECFFFFFF),
-    border: Color(0x1E0F172A),
-    textPrimary: Color(0xFF111827),
-    textSecondary: Color(0xFF555E6D),
-    textTertiary: Color(0xFF8A93A2),
+    canvas: Color(0xFFEAF0F9),
+    surface: Color(0xCCFFFFFF),
+    surfaceMuted: Color(0x6BE2E8F2),
+    surfaceElevated: Color(0xEBFFFFFF),
+    border: Color(0x160F172A),
+    textPrimary: Color(0xFF131A26),
+    textSecondary: Color(0xFF525D6E),
+    textTertiary: Color(0xFF8490A3),
     primary: Color(0xFF007AFF),
     primarySoft: Color(0x1A007AFF),
-    glassFill: Color(0x42FFFFFF),
-    glassCardFill: Color(0xBDFFFFFF),
-    glassBorder: Color(0xFCFFFFFF),
+    glassFill: Color(0xB8FFFFFF),
+    glassCardFill: Color(0xC4FFFFFF),
+    glassBorder: Color(0xF5FFFFFF),
     glassHighlight: Color(0xFFFFFFFF),
-    glassShadow: Color(0x180F172A),
-    ambientTop: Color(0xFFECF1FA),
-    ambientBottom: Color(0xFFF4F5F9),
+    glassShadow: Color(0x140F172A),
+    ambientTop: Color(0xFFE1ECFA),
+    ambientBottom: Color(0xFFF3F2F9),
     ambientAccent: Color(0xFF60A5FA),
     liquidGlassEnabled: true,
   );
@@ -159,26 +159,26 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
     liquidGlassEnabled: false,
   );
 
-  /// iOS 26 深色液态玻璃色板：纯正 OLED 碳黑底 + 熏黑水晶透镜 + 银白刀锋高光边
+  /// 午夜极光深色液态玻璃色板：深邃蓝黑丝绒底 + 细腻熏黑玻璃卡片与柔和银边
   static const dark = AppSurfacePalette(
-    canvas: Color(0xFF000000),
-    surface: Color(0xB8181C25),
-    surfaceMuted: Color(0x21FFFFFF),
-    surfaceElevated: Color(0x36FFFFFF),
-    border: Color(0x2EFFFFFF),
-    textPrimary: Color(0xFFFFFFFF),
-    textSecondary: Color(0xFFB5BDC9),
-    textTertiary: Color(0xFF848D9C),
+    canvas: Color(0xFF070B14),
+    surface: Color(0xB0151C2B),
+    surfaceMuted: Color(0x1EFFFFFF),
+    surfaceElevated: Color(0x30FFFFFF),
+    border: Color(0x24FFFFFF),
+    textPrimary: Color(0xFFF8FAFC),
+    textSecondary: Color(0xFFA9B4C7),
+    textTertiary: Color(0xFF7B879B),
     primary: Color(0xFF0A84FF),
-    primarySoft: Color(0x290A84FF),
-    glassFill: Color(0x47121722),
-    glassCardFill: Color(0xA6161B26),
-    glassBorder: Color(0x6BFFFFFF),
-    glassHighlight: Color(0xFFFFFFFF),
-    glassShadow: Color(0xCC000000),
-    ambientTop: Color(0xFF050811),
-    ambientBottom: Color(0xFF000000),
-    ambientAccent: Color(0xFF3B82F6),
+    primarySoft: Color(0x280A84FF),
+    glassFill: Color(0xA6141B2B),
+    glassCardFill: Color(0xA8161E2E),
+    glassBorder: Color(0x47FFFFFF),
+    glassHighlight: Color(0x38FFFFFF),
+    glassShadow: Color(0x9E000000),
+    ambientTop: Color(0xFF070D1C),
+    ambientBottom: Color(0xFF0A0E19),
+    ambientAccent: Color(0xFF2563EB),
     liquidGlassEnabled: true,
   );
 
@@ -318,7 +318,7 @@ class AppTheme {
     final scaffoldBg = hasAmbientBackdrop ? Colors.transparent : p.canvas;
     final appBarBg = hasAmbientBackdrop ? Colors.transparent : p.canvas;
     final dialogGlassBg = glass
-        ? (isDark ? const Color(0xD4141822) : const Color(0xE6FFFFFF))
+        ? (isDark ? const Color(0xDB151C2B) : const Color(0xEBFFFFFF))
         : p.surface;
 
     final colorScheme = ColorScheme.fromSeed(
@@ -389,13 +389,13 @@ class AppTheme {
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(22),
+          borderRadius: BorderRadius.circular(20),
           side: glass
               ? BorderSide(
                   color: isDark
-                      ? Colors.white.withValues(alpha: 0.16)
-                      : Colors.white.withValues(alpha: 0.90),
-                  width: 0.9,
+                      ? Colors.white.withValues(alpha: 0.12)
+                      : Colors.white.withValues(alpha: 0.85),
+                  width: 0.8,
                 )
               : (isDark
                   ? BorderSide(color: p.border, width: 0.5)
@@ -407,13 +407,13 @@ class AppTheme {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(28),
+          borderRadius: BorderRadius.circular(26),
           side: glass
               ? BorderSide(
                   color: isDark
-                      ? Colors.white.withValues(alpha: 0.22)
-                      : Colors.white.withValues(alpha: 0.92),
-                  width: 1.0,
+                      ? Colors.white.withValues(alpha: 0.18)
+                      : Colors.white.withValues(alpha: 0.90),
+                  width: 0.9,
                 )
               : (isDark
                   ? BorderSide(color: p.border, width: 0.5)
@@ -425,28 +425,20 @@ class AppTheme {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          backgroundColor: glass
-              ? p.primary.withValues(alpha: isDark ? 0.92 : 0.94)
-              : p.primary,
+          backgroundColor: p.primary,
           foregroundColor: Colors.white,
           disabledBackgroundColor: p.surfaceMuted,
           disabledForegroundColor: p.textTertiary,
           minimumSize: const Size(44, 46),
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
           elevation: 0,
-          side: glass
-              ? BorderSide(
-                  color: Colors.white.withValues(alpha: isDark ? 0.28 : 0.52),
-                  width: 0.85,
-                )
-              : BorderSide.none,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(14),
           ),
           textStyle: const TextStyle(
             fontSize: 15,
@@ -460,21 +452,14 @@ class AppTheme {
           foregroundColor: p.primary,
           backgroundColor: glass
               ? (isDark
-                  ? Colors.white.withValues(alpha: 0.09)
-                  : Colors.white.withValues(alpha: 0.72))
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : Colors.white.withValues(alpha: 0.65))
               : null,
           minimumSize: const Size(44, 46),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          side: BorderSide(
-            color: glass
-                ? (isDark
-                    ? Colors.white.withValues(alpha: 0.20)
-                    : Colors.black.withValues(alpha: 0.08))
-                : p.border,
-            width: 0.9,
-          ),
+          side: BorderSide(color: p.border, width: 0.9),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(14),
           ),
           textStyle: const TextStyle(
             fontSize: 15,
@@ -508,49 +493,31 @@ class AppTheme {
         fillColor: glass
             ? (isDark
                 ? Colors.white.withValues(alpha: 0.08)
-                : Colors.white.withValues(alpha: 0.76))
+                : Colors.white.withValues(alpha: 0.72))
             : (isDark ? p.surfaceMuted : const Color(0xFFF2F2F7)),
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: glass
-              ? BorderSide(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.16)
-                      : Colors.black.withValues(alpha: 0.07),
-                  width: 0.8,
-                )
-              : BorderSide.none,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: glass
-              ? BorderSide(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.16)
-                      : Colors.black.withValues(alpha: 0.07),
-                  width: 0.8,
-                )
-              : BorderSide.none,
+          borderRadius: BorderRadius.circular(13),
+          borderSide: BorderSide.none,
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(13),
           borderSide: BorderSide(color: p.primary, width: 1.5),
         ),
       ),
       popupMenuTheme: PopupMenuThemeData(
         color: dialogGlassBg,
         surfaceTintColor: Colors.transparent,
-        elevation: isDark ? 12 : 10,
+        elevation: isDark ? 12 : 8,
         shadowColor: p.glassShadow,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(18),
           side: BorderSide(
             color: isDark
-                ? Colors.white.withValues(alpha: 0.22)
+                ? Colors.white.withValues(alpha: 0.16)
                 : Colors.white.withValues(alpha: 0.92),
-            width: 0.9,
+            width: 0.85,
           ),
         ),
         position: PopupMenuPosition.under,
@@ -563,7 +530,7 @@ class AppTheme {
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: glass
-            ? (isDark ? const Color(0xE0181D29) : const Color(0xE0161B26))
+            ? (isDark ? const Color(0xE8171F30) : const Color(0xE81A2232))
             : (isDark ? const Color(0xFF2C2C2E) : const Color(0xFF1C1C1E)),
         contentTextStyle: const TextStyle(
           color: Colors.white,
@@ -571,11 +538,11 @@ class AppTheme {
           fontWeight: FontWeight.w500,
         ),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(16),
           side: glass
               ? BorderSide(
-                  color: Colors.white.withValues(alpha: 0.24),
-                  width: 0.9,
+                  color: Colors.white.withValues(alpha: 0.16),
+                  width: 0.75,
                 )
               : BorderSide.none,
         ),

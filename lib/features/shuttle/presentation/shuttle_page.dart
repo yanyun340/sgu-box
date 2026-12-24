@@ -8,7 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../core/motion/app_page_transitions.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
-import '../../../core/widgets/tactile_card.dart';
+import '../../../core/widgets/liquid_glass.dart';
 import '../../campus_map/data/cached_tile_provider.dart';
 import '../data/shuttle_live_service.dart';
 import 'live_shuttle_marker.dart';
@@ -281,7 +281,9 @@ class _ShuttlePageState extends State<ShuttlePage>
     final isDark = context.isDark;
     const shuttleColor = Color(0xFF059669);
 
-    return Scaffold(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.dark,
+      child: Scaffold(
       body: Stack(
         children: [
           // 1. 校园小白车候车站点地图（隔离全屏右滑返回，避免拖拽地图误触返回）
@@ -598,15 +600,21 @@ class _ShuttlePageState extends State<ShuttlePage>
               top: false,
               child: Padding(
                 padding: const EdgeInsets.only(bottom: 14),
-                child: TactileCard(
+                child: LiquidGlassSurface(
+                  borderRadius: BorderRadius.circular(22),
                   padding: const EdgeInsets.all(14),
+                  useBackdropBlur: true,
+                  blurSigma: 22,
+                  color: isDark
+                      ? const Color(0xD9151C2B)
+                      : const Color(0xE0FFFFFF),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       // 常用候车点横滑选择
                       SizedBox(
-                        height: 32,
+                        height: 34,
                         child: ListView.separated(
                           scrollDirection: Axis.horizontal,
                           itemCount: ShuttleStop.stops.length,
@@ -626,17 +634,24 @@ class _ShuttlePageState extends State<ShuttlePage>
                                 fontSize: 12,
                                 fontWeight:
                                     active ? FontWeight.w700 : FontWeight.w500,
-                                color: active ? shuttleColor : p.textSecondary,
+                                color: active
+                                    ? (isDark
+                                        ? const Color(0xFF6EE7B7)
+                                        : shuttleColor)
+                                    : p.textPrimary,
                               ),
-                              selectedColor:
-                                  shuttleColor.withValues(alpha: 0.14),
-                              backgroundColor: p.surfaceMuted.withValues(
-                                alpha: 0.5,
+                              selectedColor: shuttleColor.withValues(
+                                alpha: isDark ? 0.28 : 0.14,
                               ),
+                              backgroundColor: isDark
+                                  ? Colors.white.withValues(alpha: 0.12)
+                                  : const Color(0xFFE8EEF6),
                               side: BorderSide(
                                 color: active
-                                    ? shuttleColor.withValues(alpha: 0.45)
-                                    : Colors.transparent,
+                                    ? shuttleColor.withValues(alpha: 0.55)
+                                    : (isDark
+                                        ? Colors.white.withValues(alpha: 0.12)
+                                        : Colors.transparent),
                               ),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(99),
@@ -789,6 +804,7 @@ class _ShuttlePageState extends State<ShuttlePage>
             ),
           ),
         ],
+      ),
       ),
     );
   }

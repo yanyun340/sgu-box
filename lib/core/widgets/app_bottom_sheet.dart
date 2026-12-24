@@ -1,11 +1,9 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 import 'liquid_glass.dart';
-import 'liquid_glass_optics.dart';
 
-/// 统一根导航底部弹层入口（iOS 26 光学液态玻璃弹层 + 陀螺仪高光顶边 + 阻尼曲线 + 同心圆角）
-/// - 强制 `useRootNavigator: true`，避免在 `StatefulShellRoute` 中被悬浮导航栏遮挡
-/// - 强制 `useSafeArea: true` 与 `isScrollControlled: true`，适配键盘弹起与全面屏手势区
+/// 统一根导航底部弹层入口（iOS 风格原生高斯磨砂弹层 + 精致高光顶边 + 阻尼曲线 + 同心圆角）
 Future<T?> showAppModalBottomSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
@@ -21,7 +19,7 @@ Future<T?> showAppModalBottomSheet<T>({
   final glassActive =
       p.liquidGlassEnabled && !highContrast && backgroundColor == null;
   const iosDrawerCurve = Cubic(0.32, 0.72, 0.0, 1.0);
-  const sheetRadius = BorderRadius.vertical(top: Radius.circular(30));
+  const sheetRadius = BorderRadius.vertical(top: Radius.circular(28));
 
   return showModalBottomSheet<T>(
     context: context,
@@ -32,7 +30,7 @@ Future<T?> showAppModalBottomSheet<T>({
     isDismissible: isDismissible,
     enableDrag: enableDrag,
     clipBehavior: Clip.antiAlias,
-    barrierColor: Colors.black.withValues(alpha: isDark ? 0.52 : 0.30),
+    barrierColor: Colors.black.withValues(alpha: isDark ? 0.50 : 0.30),
     backgroundColor:
         glassActive ? Colors.transparent : (backgroundColor ?? p.surface),
     sheetAnimationStyle: AnimationStyle(
@@ -55,13 +53,13 @@ Future<T?> showAppModalBottomSheet<T>({
                 Padding(
                   padding: const EdgeInsets.only(top: 10, bottom: 8),
                   child: Container(
-                    width: 40,
+                    width: 38,
                     height: 5,
                     decoration: BoxDecoration(
                       color: glassActive
                           ? (isDark
-                              ? Colors.white.withValues(alpha: 0.36)
-                              : Colors.black.withValues(alpha: 0.20))
+                              ? Colors.white.withValues(alpha: 0.32)
+                              : Colors.black.withValues(alpha: 0.18))
                           : ctx.palette.textTertiary.withValues(alpha: 0.36),
                       borderRadius: BorderRadius.circular(99),
                     ),
@@ -73,39 +71,25 @@ Future<T?> showAppModalBottomSheet<T>({
 
       if (!glassActive) return content;
 
-      final optics = LiquidGlassOptics.instance;
-      final dpr = MediaQuery.maybeDevicePixelRatioOf(ctx) ?? 2.5;
       final sheetFill = isDark
-          ? const Color(0xBA121722)
-          : const Color(0xCCFFFFFF);
+          ? const Color(0xCC141B2B)
+          : const Color(0xDBFFFFFF);
       final topSheen = Color.alphaBlend(
-        Colors.white.withValues(alpha: isDark ? 0.14 : 0.52),
+        Colors.white.withValues(alpha: isDark ? 0.10 : 0.48),
         sheetFill,
       );
 
       return ClipRRect(
         borderRadius: sheetRadius,
-        child: AnimatedBuilder(
-          animation: Listenable.merge([optics.shaderReady, optics.lightVector]),
-          builder: (context, child) {
-            final filter = optics.buildFilter(
-              blurSigma: 16,
-              radiusPx: 30 * dpr,
-              isDark: isDark,
-              intensity: 0.72,
-              tintAlpha: isDark ? 0.42 : 0.50,
-              useOpticalLens: true,
-            );
-            return BackdropFilter(filter: filter, child: child);
-          },
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
           child: CustomPaint(
             foregroundPainter: LiquidGlassRimPainter(
               borderRadius: sheetRadius,
               isDark: isDark,
-              strokeWidth: 1.3,
-              intensity: 1.24,
+              strokeWidth: 1.05,
+              intensity: 1.12,
               accentTint: p.primary,
-              lightListenable: optics.lightVector,
             ),
             child: DecoratedBox(
               decoration: BoxDecoration(
@@ -198,13 +182,13 @@ class AppBottomSheetScaffold extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: glassActive
                       ? (isDark
-                          ? const Color(0x52141822)
+                          ? const Color(0x52141B2B)
                           : const Color(0x88FFFFFF))
                       : p.surface,
                   border: Border(
                     top: BorderSide(
                       color: glassActive ? p.glassBorder : p.border,
-                      width: 0.7,
+                      width: 0.6,
                     ),
                   ),
                 ),
