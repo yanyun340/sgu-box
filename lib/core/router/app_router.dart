@@ -97,11 +97,15 @@ final appRouter = GoRouter(
     ),
     GoRoute(
       path: '/cainiao-code',
-      builder: (context, state) => const CainiaoCodeWebViewPage(),
+      builder: (context, state) => CainiaoCodeWebViewPage(
+        initialOpenLogin: state.uri.queryParameters['login'] == '1',
+      ),
     ),
     GoRoute(
       path: '/pdd-code',
-      builder: (context, state) => const PddCodeWebViewPage(),
+      builder: (context, state) => PddCodeWebViewPage(
+        initialOpenLogin: state.uri.queryParameters['login'] == '1',
+      ),
     ),
     GoRoute(
       path: '/pdd-login',

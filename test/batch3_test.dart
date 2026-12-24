@@ -468,24 +468,41 @@ User-Agent: MicroMessenger/8.0
       final fallbackCreds = TuxiCredentials.parseFromRawInput(headerOnly);
       expect(fallbackCreds.isValid, isTrue);
       expect(fallbackCreds.unionId, 'FALLBACK_UID_5544');
+
+      // 拒绝将抓包过滤域名误判为纯 unionId
+      final domainCreds =
+          TuxiCredentials.parseFromRawInput(TuxiCredentials.captureFilterHost);
+      expect(domainCreds.isValid, isFalse);
+
+      // 压缩 JSON 保留 x-small-unionid 与 userAgent
+      final compactJson = TuxiCredentials.parseFromRawInput(
+        '{"unionId":"COMPACT_UID_8888","x-small-unionid":"COMPACT_SMALL_9999","userAgent":"UA_TEST"}',
+      );
+      expect(compactJson.isValid, isTrue);
+      expect(compactJson.unionId, 'COMPACT_UID_8888');
+      expect(compactJson.smallUnionId, 'COMPACT_SMALL_9999');
+      expect(compactJson.userAgent, 'UA_TEST');
     });
   });
 
   group('IdentityCode Issue #9 Taobao station & collapsible pickup card', () {
-    test('uses Taobao built-in Cainiao Station URL/scheme and Tuxi WeChat AppID', () {
+    test('uses pure-H5 Taobao station URL, Taobao App DeepLink, and Tuxi IDs',
+        () {
       expect(
         CainiaoCodeWebViewPage.identityCodeUrl,
-        contains('pages-fast.m.taobao.com'),
+        contains('bizEntry=TAOBAO_GUOGUO'),
       );
       expect(
-        CainiaoCodeWebViewPage.identityCodeUrl,
-        isNot(contains('page.cainiao.com')),
+        LaunchService.taobaoAppIdentityCodeUrl,
+        contains('1100410/last-mile-fe/m-end-identity-code/home'),
       );
       expect(
         LaunchService.taobaoIdentityCodeScheme,
-        startsWith('taobao://m.taobao.com/tbopen/index.html?h5Url='),
+        startsWith('taobao://pages-fast.m.taobao.com/'),
       );
       expect(LaunchService.tuxiWeChatAppId, 'wx1da66276970981e8');
+      expect(LaunchService.tuxiWeChatMiniLink, startsWith('#小程序://兔喜生活/'));
+      expect(LaunchService.tuxiAlipayAppId, '2021002175698278');
       expect(
         IdentityCodeEntry.defaults()
             .firstWhere((e) => e.platform == CodePlatform.cainiao)

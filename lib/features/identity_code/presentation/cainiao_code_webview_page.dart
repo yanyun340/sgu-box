@@ -10,7 +10,12 @@ import '../../../core/theme/app_theme.dart';
 /// 淘宝内置菜鸟驿站动态身份码（横屏亮码 + 免重登持久化 WebView）
 /// 登录态 Cookie 仅保留在用户手机本地 WebView 容器中，不经过任何第三方服务器
 class CainiaoCodeWebViewPage extends StatefulWidget {
-  const CainiaoCodeWebViewPage({super.key});
+  const CainiaoCodeWebViewPage({
+    super.key,
+    this.initialOpenLogin = false,
+  });
+
+  final bool initialOpenLogin;
 
   static const String identityCodeUrl =
       LaunchService.taobaoStationIdentityCodeUrl;
@@ -27,19 +32,36 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
 
   late final WebViewController _controller;
   double _progress = 0;
-  bool _landscape = true;
+  late bool _landscape;
   bool _brightnessBoosted = true;
+  bool _userManualOrientation = false;
+
+  static bool _isLoginUrl(String url) {
+    final lower = url.toLowerCase();
+    return lower.contains('login.m.taobao.com') ||
+        lower.contains('login.taobao.com') ||
+        lower.contains('passport.taobao.com');
+  }
 
   @override
   void initState() {
     super.initState();
-    _applyOrientation(landscape: true);
+    _landscape = !widget.initialOpenLogin;
+    _applyOrientation(landscape: _landscape);
     _boostBrightness();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setUserAgent(_mobileUa)
       ..setNavigationDelegate(
         NavigationDelegate(
+          onPageStarted: (url) {
+            if (!mounted || _userManualOrientation) return;
+            final shouldLandscape = !_isLoginUrl(url);
+            if (shouldLandscape != _landscape) {
+              setState(() => _landscape = shouldLandscape);
+              _applyOrientation(landscape: shouldLandscape);
+            }
+          },
           onProgress: (p) {
             if (mounted) setState(() => _progress = p / 100);
           },
@@ -70,7 +92,11 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
     }
     if (!mounted) return;
     await _controller.loadRequest(
-      Uri.parse(CainiaoCodeWebViewPage.identityCodeUrl),
+      Uri.parse(
+        widget.initialOpenLogin
+            ? CainiaoCodeWebViewPage.taobaoLoginUrl
+            : CainiaoCodeWebViewPage.identityCodeUrl,
+      ),
     );
   }
 
@@ -103,6 +129,7 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
   Future<void> _toggleLandscape() async {
     HapticFeedback.selectionClick();
     final next = !_landscape;
+    _userManualOrientation = true;
     setState(() => _landscape = next);
     await _applyOrientation(landscape: next);
   }
@@ -131,6 +158,7 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
   }
 
   Future<void> _openLoginPage() async {
+    _userManualOrientation = false;
     if (_landscape) {
       setState(() => _landscape = false);
       await _applyOrientation(landscape: false);
@@ -141,6 +169,7 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
   }
 
   Future<void> _openCodePage() async {
+    _userManualOrientation = false;
     if (!_landscape) {
       setState(() => _landscape = true);
       await _applyOrientation(landscape: true);

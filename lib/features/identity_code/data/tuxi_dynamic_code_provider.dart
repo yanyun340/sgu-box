@@ -63,6 +63,10 @@ class TuxiCredentials {
     ).hasMatch(normalized);
 
     if (!hasStructured) {
+      // 拒绝将域名（如 ztwjgateway.zto.com）、URL 或普通带空格/中文的文本误判为纯 unionId
+      if (!_looksLikePlainUnionId(normalized)) {
+        return const TuxiCredentials(unionId: '');
+      }
       return TuxiCredentials(
         unionId: normalized,
         detectedFormat: '纯 unionId',
@@ -150,16 +154,44 @@ class TuxiCredentials {
         return fallback;
       }
 
-      // 1b. 普通 JSON 对象：{ "data": { "unionId": "..." } } 或 { "unionId": "..." }
+      // 1b. 普通 JSON 对象：{ "data": { "unionId": "..." } } 或 { "unionId": "...", "x-small-unionid": "..." }
       final directUnion = _extractUnionIdFromMap(decoded);
       if (directUnion.isNotEmpty) {
+        final smallUnion = _extractStringField(decoded, const [
+          'x-small-unionid',
+          'smallUnionId',
+        ]);
+        final ua = _extractStringField(decoded, const [
+          'userAgent',
+          'user-agent',
+          'User-Agent',
+        ]);
         return TuxiCredentials(
           unionId: directUnion,
+          smallUnionId: smallUnion,
+          userAgent: ua,
           detectedFormat: 'JSON 载荷',
         );
       }
     } catch (_) {}
     return null;
+  }
+
+  static bool _looksLikePlainUnionId(String candidate) {
+    if (candidate.length < 8 || candidate.length > 128) return false;
+    if (candidate.contains('://') || candidate.contains('.')) return false;
+    return RegExp(r'^[A-Za-z0-9_\-=+/]+$').hasMatch(candidate);
+  }
+
+  static String _extractStringField(
+    Map<dynamic, dynamic> map,
+    List<String> keys,
+  ) {
+    for (final key in keys) {
+      final v = map[key];
+      if (v is String && v.trim().isNotEmpty) return v.trim();
+    }
+    return '';
   }
 
   static Map<String, String> _readHarHeaders(dynamic rawHeaders) {

@@ -138,31 +138,44 @@ class LaunchService {
     }
   }
 
-  /// 淘宝内置菜鸟驿站身份码 H5 地址（生成淘宝 XN 身份码，替代旧版独立菜鸟页）
+  /// 淘宝内置菜鸟驿站身份码 H5 地址（官方纯 H5 兼容通道，第三方 WebView 登录后可正常出码）
+  /// 说明：market.m.taobao.com/app/cn-yz/multi-activity/authCode.html?bizEntry=TAOBAO_GUOGUO
+  /// 官方源码会直接重定向到此地址；pages-fast.m.taobao.com/.../uniapp/... 依赖淘宝原生 WindVane 桥接仅限淘宝 App 内打开
   static const String taobaoStationIdentityCodeUrl =
-      'https://pages-fast.m.taobao.com/wow/z/uniapp/1011717/last-mile-fe/end-collect-platform/identity-code';
+      'https://page.cainiao.com/cn-app-web/identity-code/index.html#/?source=&bizEntry=TAOBAO_GUOGUO';
 
-  /// 淘宝 H5 登录并自动回跳淘宝内置菜鸟驿站身份码页
+  /// 淘宝 H5 登录并自动回跳淘宝菜鸟驿站身份码页
   static const String taobaoStationLoginUrl =
-      'https://login.m.taobao.com/login.htm?redirectURL=https%3A%2F%2Fpages-fast.m.taobao.com%2Fwow%2Fz%2Funiapp%2F1011717%2Flast-mile-fe%2Fend-collect-platform%2Fidentity-code';
+      'https://login.m.taobao.com/login.htm?redirectURL=https%3A%2F%2Fpage.cainiao.com%2Fcn-app-web%2Fidentity-code%2Findex.html%23%2F%3Fsource%3D%26bizEntry%3DTAOBAO_GUOGUO';
 
-  /// 淘宝内置菜鸟驿站身份码 DeepLink（直达淘宝 App 内的菜鸟驿站身份码页）
+  /// 淘宝 App 内置浏览器直达「菜鸟驿站身份码」页地址（需由淘宝 BrowserActivity + Themis 容器加载）
+  static const String taobaoAppIdentityCodeUrl =
+      'https://pages-fast.m.taobao.com/wow/z/uniapp/1100410/last-mile-fe/m-end-identity-code/home'
+      '?x-ssr=true&skeleton=true&forceThemis=true';
+
+  /// 淘宝内置菜鸟驿站身份码 DeepLink（iOS/通用兜底 Scheme）
   static const String taobaoIdentityCodeScheme =
-      'taobao://m.taobao.com/tbopen/index.html?h5Url=https%3A%2F%2Fpages-fast.m.taobao.com%2Fwow%2Fz%2Funiapp%2F1011717%2Flast-mile-fe%2Fend-collect-platform%2Fidentity-code';
+      'taobao://pages-fast.m.taobao.com/wow/z/uniapp/1100410/last-mile-fe/m-end-identity-code/home';
 
-  /// 淘宝内置菜鸟驿站身份码备用直达 Scheme
-  static const String taobaoIdentityCodeDirectScheme =
-      'taobao://pages-fast.m.taobao.com/wow/z/uniapp/1011717/last-mile-fe/end-collect-platform/identity-code';
-
-  /// 一键直达淘宝 App 内置菜鸟驿站身份码页（仅拉起淘宝，不再唤起独立菜鸟 App）
+  /// 一键直达淘宝 App 内置菜鸟驿站身份码页（Android 优先显式启动 com.taobao.browser.BrowserActivity，不再唤起独立菜鸟 App）
   static Future<void> openTaobaoIdentityCode(BuildContext context) async {
-    final uris = [
-      Uri.parse(taobaoIdentityCodeScheme),
-      Uri.parse(taobaoIdentityCodeDirectScheme),
-    ];
-    for (final uri in uris) {
-      if (await _tryLaunch(uri)) return;
+    if (_isAndroid) {
+      try {
+        final status = await _channel.invokeMethod<String>(
+          'openTaobaoIdentityCode',
+          {'url': taobaoAppIdentityCodeUrl},
+        );
+        if (status == 'direct') return;
+        if (status == 'app') {
+          if (context.mounted) {
+            _showHint(context, '已打开淘宝，请从「我的淘宝 → 菜鸟」进入身份码');
+          }
+          return;
+        }
+      } catch (_) {}
     }
+
+    if (await _tryLaunch(Uri.parse(taobaoIdentityCodeScheme))) return;
     if (context.mounted) {
       await openTaobao(context);
     }
@@ -193,6 +206,10 @@ class LaunchService {
   static const String pddIdentityCodeScheme =
       'pinduoduo://com.xunmeng.pinduoduo/mdkd/package?tab=ID_CODE&needs_login=1';
 
+  /// 拼多多快递身份码备用 DeepLink（带 entry_source 参数，多版本兼容）
+  static const String pddIdentityCodeEntryScheme =
+      'pinduoduo://com.xunmeng.pinduoduo/mdkd/package?tab=ID_CODE&entry_source=11&refer_page_name=login&refer_page_sn=10169';
+
   /// 拼多多快递包裹 / 取件页 DeepLink（二级兜底）
   static const String pddPackageScheme =
       'pinduoduo://com.xunmeng.pinduoduo/mdkd/package';
@@ -200,6 +217,7 @@ class LaunchService {
   /// 一键直达拼多多 App「快递身份码」页（零配置，跳过首页）
   static Future<void> openPinduoduoIdentityCode(BuildContext context) async {
     final uris = [
+      Uri.parse(pddIdentityCodeEntryScheme),
       Uri.parse(pddIdentityCodeScheme),
       Uri.parse(pddPackageScheme),
     ];
@@ -232,31 +250,28 @@ class LaunchService {
     }
   }
 
-  /// 兔喜生活官方微信小程序 AppID
+  /// 兔喜生活官方微信小程序 AppID 与微信端内短链
   static const String tuxiWeChatAppId = 'wx1da66276970981e8';
+  static const String tuxiWeChatMiniLink = '#小程序://兔喜生活/OcNmpwU98COjZ1C';
 
-  /// 一键直达微信「兔喜生活」小程序（失败时自动降级为复制名称并打开微信）
+  /// 兔喜生活+ 官方支付宝小程序 AppID
+  static const String tuxiAlipayAppId = '2021002175698278';
+
+  /// 复制兔喜生活微信小程序短链并拉起微信（在微信聊天粘贴发送点开即可直达，避免明文 Scheme 报错）
   static Future<void> openTuxiWeChat(BuildContext context) async {
-    await openWeChatMiniProgram(
+    await openWeChatMiniProgramBySearch(
       context,
-      appId: tuxiWeChatAppId,
-      miniProgramName: '兔喜生活',
-      path: 'pages/index/index',
+      miniProgramName: tuxiWeChatMiniLink,
+      hint: '已复制兔喜小程序链接，在微信聊天粘贴发送后点开即可',
     );
   }
 
-  /// 一键直达支付宝「兔喜生活+」小程序签收码 / 身份码页（面向大众，零抓包）
+  /// 一键直达支付宝「兔喜生活+」小程序首页（旧版 picker-code 子路径已失效，改直达首页取身份码）
   static Future<void> openTuxiAlipay(BuildContext context) async {
-    final tuxiPickerCodeUri = Uri.parse(
-      'alipays://platformapi/startapp'
-      '?appId=2021002175698278'
-      '&page=alipay%2Fpages%2Fmy%2Fpicker-code%2Fpicker-code',
-    );
     final tuxiHomeUri = Uri.parse(
-      'alipays://platformapi/startapp?appId=2021002175698278',
+      'alipays://platformapi/startapp?appId=$tuxiAlipayAppId',
     );
 
-    if (await _tryLaunch(tuxiPickerCodeUri)) return;
     if (await _tryLaunch(tuxiHomeUri)) return;
 
     if (context.mounted) {

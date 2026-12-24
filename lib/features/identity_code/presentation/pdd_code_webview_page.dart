@@ -9,7 +9,12 @@ import '../data/pdd_webview_session.dart';
 /// 拼多多官方 H5 动态身份码（内置免重登持久化 WebView）
 /// 登录态 Cookie 仅保留在用户手机本地 WebView 容器中，不经过任何第三方服务器
 class PddCodeWebViewPage extends StatefulWidget {
-  const PddCodeWebViewPage({super.key});
+  const PddCodeWebViewPage({
+    super.key,
+    this.initialOpenLogin = false,
+  });
+
+  final bool initialOpenLogin;
 
   static const String identityCodeUrl = PddWebViewSession.identityCodeUrl;
   static const String loginUrl = PddWebViewSession.loginUrl;
@@ -22,18 +27,28 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
   late final WebViewController _controller;
   final PddLoginGuardState _loginGuard = PddLoginGuardState();
   double _progress = 0;
-  bool _landscape = true;
+  late bool _landscape;
   bool _brightnessBoosted = false;
+  bool _userManualOrientation = false;
 
   @override
   void initState() {
     super.initState();
-    _applyOrientation(landscape: true);
+    _landscape = !widget.initialOpenLogin;
+    _applyOrientation(landscape: _landscape);
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setUserAgent(PddWebViewSession.mobileUserAgent)
       ..setNavigationDelegate(
         NavigationDelegate(
+          onPageStarted: (url) {
+            if (!mounted || _userManualOrientation) return;
+            final shouldLandscape = !PddWebViewSession.isLoginOrVerifyUrl(url);
+            if (shouldLandscape != _landscape) {
+              setState(() => _landscape = shouldLandscape);
+              _applyOrientation(landscape: shouldLandscape);
+            }
+          },
           onProgress: (p) {
             if (mounted) setState(() => _progress = p / 100);
           },
@@ -87,10 +102,17 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
     await PddWebViewSession.configureController(_controller);
     await PddWebViewSession.syncCookiesAndFlush();
     if (!mounted) return;
-    await _controller.loadRequest(Uri.parse(PddCodeWebViewPage.identityCodeUrl));
+    if (widget.initialOpenLogin) {
+      _loginGuard.markManualLoginStart();
+      await _controller.loadRequest(Uri.parse(PddCodeWebViewPage.loginUrl));
+    } else {
+      await _controller
+          .loadRequest(Uri.parse(PddCodeWebViewPage.identityCodeUrl));
+    }
   }
 
   Future<void> _openLoginPage() async {
+    _userManualOrientation = false;
     if (_landscape) {
       setState(() => _landscape = false);
       await _applyOrientation(landscape: false);
@@ -100,6 +122,7 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
   }
 
   Future<void> _openIdentityCodePage() async {
+    _userManualOrientation = false;
     if (!_landscape) {
       setState(() => _landscape = true);
       await _applyOrientation(landscape: true);
@@ -152,6 +175,7 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
   Future<void> _toggleLandscape() async {
     HapticFeedback.selectionClick();
     final next = !_landscape;
+    _userManualOrientation = true;
     setState(() => _landscape = next);
     await _applyOrientation(landscape: next);
   }
