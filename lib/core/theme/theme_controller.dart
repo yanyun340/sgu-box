@@ -31,3 +31,30 @@ class ThemeModeNotifier extends Notifier<ThemeMode> {
 
 final themeModeProvider =
     NotifierProvider<ThemeModeNotifier, ThemeMode>(ThemeModeNotifier.new);
+
+/// iOS 风格液态玻璃材质开关（默认开启，用户可在工具箱随时切回经典纯色模式）
+class LiquidGlassNotifier extends Notifier<bool> {
+  static const _storageKey = 'sgu_box_liquid_glass_v1';
+
+  @override
+  bool build() {
+    _load();
+    return true;
+  }
+
+  Future<void> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getBool(_storageKey);
+    if (saved == null) return;
+    state = saved;
+  }
+
+  Future<void> setEnabled(bool enabled) async {
+    state = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_storageKey, enabled);
+  }
+}
+
+final liquidGlassProvider =
+    NotifierProvider<LiquidGlassNotifier, bool>(LiquidGlassNotifier.new);

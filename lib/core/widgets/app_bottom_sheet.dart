@@ -1,7 +1,9 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
+import 'liquid_glass.dart';
 
-/// 统一根导航底部弹层入口（iOS Sheet 阻尼曲线 + 非对称入/出时长 + 同心圆角）
+/// 统一根导航底部弹层入口（iOS 26 液态玻璃弹层 + 阻尼曲线 + 非对称入/出时长 + 同心圆角）
 /// - 强制 `useRootNavigator: true`，避免在 `StatefulShellRoute` 中被悬浮导航栏遮挡
 /// - 强制 `useSafeArea: true` 与 `isScrollControlled: true`，适配键盘弹起与全面屏手势区
 Future<T?> showAppModalBottomSheet<T>({
@@ -13,8 +15,13 @@ Future<T?> showAppModalBottomSheet<T>({
   bool enableDrag = true,
 }) {
   final p = context.palette;
+  final isDark = context.isDark;
   final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+  final highContrast = MediaQuery.maybeOf(context)?.highContrast ?? false;
+  final glassActive =
+      p.liquidGlassEnabled && !highContrast && backgroundColor == null;
   const iosDrawerCurve = Cubic(0.32, 0.72, 0.0, 1.0);
+  const sheetRadius = BorderRadius.vertical(top: Radius.circular(28));
 
   return showModalBottomSheet<T>(
     context: context,
@@ -25,8 +32,9 @@ Future<T?> showAppModalBottomSheet<T>({
     isDismissible: isDismissible,
     enableDrag: enableDrag,
     clipBehavior: Clip.antiAlias,
-    barrierColor: Colors.black.withValues(alpha: 0.42),
-    backgroundColor: backgroundColor ?? p.surface,
+    barrierColor: Colors.black.withValues(alpha: isDark ? 0.50 : 0.36),
+    backgroundColor:
+        glassActive ? Colors.transparent : (backgroundColor ?? p.surface),
     sheetAnimationStyle: AnimationStyle(
       duration: reduceMotion
           ? Duration.zero
@@ -37,27 +45,66 @@ Future<T?> showAppModalBottomSheet<T>({
       curve: iosDrawerCurve,
       reverseCurve: iosDrawerCurve,
     ),
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-    ),
+    shape: const RoundedRectangleBorder(borderRadius: sheetRadius),
     builder: (ctx) {
-      if (!showDragHandle) return builder(ctx);
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 10, bottom: 8),
-            child: Container(
-              width: 36,
-              height: 5,
+      final Widget content = !showDragHandle
+          ? builder(ctx)
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 10, bottom: 8),
+                  child: Container(
+                    width: 38,
+                    height: 5,
+                    decoration: BoxDecoration(
+                      color: ctx.palette.textTertiary.withValues(
+                        alpha: glassActive ? 0.44 : 0.36,
+                      ),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                ),
+                Flexible(child: builder(ctx)),
+              ],
+            );
+
+      if (!glassActive) return content;
+
+      final sheetFill = isDark
+          ? const Color(0xD6181C26)
+          : const Color(0xDEFFFFFF);
+      final topSheen = Color.alphaBlend(
+        p.glassHighlight.withValues(alpha: isDark ? 0.14 : 0.50),
+        sheetFill,
+      );
+
+      return ClipRRect(
+        borderRadius: sheetRadius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+          child: CustomPaint(
+            foregroundPainter: LiquidGlassRimPainter(
+              borderRadius: sheetRadius,
+              isDark: isDark,
+              strokeWidth: 1.1,
+              intensity: 1.15,
+              accentTint: p.primary,
+            ),
+            child: DecoratedBox(
               decoration: BoxDecoration(
-                color: ctx.palette.textTertiary.withValues(alpha: 0.36),
-                borderRadius: BorderRadius.circular(99),
+                borderRadius: sheetRadius,
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: const [0.0, 0.25, 1.0],
+                  colors: [topSheen, sheetFill, sheetFill],
+                ),
               ),
+              child: content,
             ),
           ),
-          Flexible(child: builder(ctx)),
-        ],
+        ),
       );
     },
   );
@@ -85,7 +132,10 @@ class AppBottomSheetScaffold extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final isDark = context.isDark;
     final mq = MediaQuery.of(context);
+    final highContrast = mq.highContrast;
+    final glassActive = p.liquidGlassEnabled && !highContrast;
     final keyboardInset = mq.viewInsets.bottom;
     final safeBottom = mq.padding.bottom;
     final bottomSpace = keyboardInset > 0 ? keyboardInset : safeBottom;
@@ -130,11 +180,15 @@ class AppBottomSheetScaffold extends StatelessWidget {
                   14,
                 ),
                 decoration: BoxDecoration(
-                  color: p.surface,
+                  color: glassActive
+                      ? (isDark
+                          ? const Color(0x661C202B)
+                          : const Color(0x99FFFFFF))
+                      : p.surface,
                   border: Border(
                     top: BorderSide(
-                      color: p.border,
-                      width: 0.5,
+                      color: glassActive ? p.glassBorder : p.border,
+                      width: 0.6,
                     ),
                   ),
                 ),

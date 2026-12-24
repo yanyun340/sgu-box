@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_bottom_sheet.dart';
+import '../../../core/widgets/liquid_glass.dart';
 import '../../../core/widgets/telegram_floating_nav_bar.dart';
 import '../domain/course_model.dart';
 import 'timetable_appearance_controller.dart';
@@ -105,18 +106,15 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
               child: Container(
                 constraints: const BoxConstraints(minHeight: 44),
                 alignment: Alignment.center,
-                child: Container(
+                child: LiquidGlassSurface(
+                  borderRadius: BorderRadius.circular(99),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 6,
                   ),
-                  decoration: BoxDecoration(
-                    color: p.surface,
-                    borderRadius: BorderRadius.circular(99),
-                    border: isDark
-                        ? Border.all(color: p.border, width: 0.5)
-                        : null,
-                  ),
+                  useBackdropBlur: true,
+                  blurSigma: 14,
+                  showShadow: false,
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -216,8 +214,16 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                     decoration: BoxDecoration(
                       color: hasBg
                           ? p.surface.withValues(alpha: 0.82)
-                          : p.surface,
-                      border: Border(bottom: BorderSide(color: p.border)),
+                          : (p.liquidGlassEnabled
+                              ? p.glassCardFill
+                              : p.surface),
+                      border: Border(
+                        bottom: BorderSide(
+                          color: p.liquidGlassEnabled
+                              ? p.glassBorder
+                              : p.border,
+                        ),
+                      ),
                     ),
                     child: Row(
                       children: [

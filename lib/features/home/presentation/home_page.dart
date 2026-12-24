@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/liquid_glass.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../../../core/widgets/telegram_floating_nav_bar.dart';
 import '../../chaoxing/presentation/chaoxing_dashboard_card.dart';
@@ -247,12 +248,8 @@ class HomePage extends ConsumerWidget {
                   ],
                 ),
                 const Spacer(),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: p.primarySoft,
-                    borderRadius: BorderRadius.circular(99),
-                  ),
+                LiquidGlassPill(
+                  onTap: () => context.go('/timetable'),
                   child: Text(
                     '第 $week 教学周',
                     style: TextStyle(

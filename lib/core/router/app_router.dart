@@ -20,6 +20,7 @@ import '../../features/timetable/presentation/timetable_page.dart';
 import '../../features/toolbox/presentation/toolbox_page.dart';
 import '../../features/water/presentation/quzhi_qr_scan_page.dart';
 import '../../features/water/presentation/water_page.dart';
+import '../widgets/liquid_glass.dart';
 import '../widgets/telegram_floating_nav_bar.dart';
 
 final rootNavigatorKey = GlobalKey<NavigatorState>();
@@ -141,10 +142,12 @@ class _MainShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      extendBody: true,
-      body: navigationShell,
-      bottomNavigationBar: TelegramFloatingNavBar(
+    return LiquidGlassAmbientBackdrop(
+      forcePaint: true,
+      child: Scaffold(
+        extendBody: true,
+        body: navigationShell,
+        bottomNavigationBar: TelegramFloatingNavBar(
         currentIndex: navigationShell.currentIndex,
         onSelected: (idx) {
           navigationShell.goBranch(
@@ -174,6 +177,7 @@ class _MainShell extends StatelessWidget {
             label: '工具箱',
           ),
         ],
+      ),
       ),
     );
   }

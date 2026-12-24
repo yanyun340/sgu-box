@@ -3,6 +3,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
+import '../widgets/liquid_glass.dart';
 
 /// 标记子树区域不触发「全屏内容区右滑返回」（例如校园地图自由拖拽区）。
 /// 左边缘返回热区与 Android 系统边缘返回不受此标记影响，仍可正常返回。
@@ -102,6 +103,10 @@ class AppParallaxPageTransitionsBuilder extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    final Widget themedChild = route.isFirst
+        ? child
+        : LiquidGlassAmbientBackdrop(forcePaint: true, child: child);
+
     final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
     if (reduceMotion) {
       return FadeTransition(
@@ -110,7 +115,7 @@ class AppParallaxPageTransitionsBuilder extends PageTransitionsBuilder {
           curve: Curves.easeOut,
           reverseCurve: Curves.easeOut,
         ),
-        child: child,
+        child: themedChild,
       );
     }
 
@@ -124,7 +129,7 @@ class AppParallaxPageTransitionsBuilder extends PageTransitionsBuilder {
       ).drive(
         Tween<Offset>(begin: const Offset(0.0, 1.0), end: Offset.zero),
       );
-      return SlideTransition(position: modalOffset, child: child);
+      return SlideTransition(position: modalOffset, child: themedChild);
     }
 
     return _TelegramRouteMotionHost<T>(
@@ -135,7 +140,7 @@ class AppParallaxPageTransitionsBuilder extends PageTransitionsBuilder {
       enableFullScreenSwipe: enableFullScreenSwipe,
       backgroundOffset: backgroundOffset,
       maxBackdropScrimOpacity: maxBackdropScrimOpacity,
-      child: child,
+      child: themedChild,
     );
   }
 

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/app_theme.dart';
+import 'liquid_glass.dart';
 
 /// Apple iOS 风格平滑滑动分段控件
 /// - 支持独立切换模式，或绑定 PageController 实现跟手滑动 + 文字连续插值
@@ -33,39 +34,85 @@ class IosSlidingSegmentedControl extends StatelessWidget {
     final isDark = context.isDark;
     final count = labels.length;
     final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    final highContrast = MediaQuery.maybeOf(context)?.highContrast ?? false;
+    final glassActive = p.liquidGlassEnabled && !highContrast;
+    final outerRadius = BorderRadius.circular(_outerRadius);
+    final thumbRadius = BorderRadius.circular(_thumbRadius);
 
-    return Container(
-      height: height,
-      padding: const EdgeInsets.all(_padding),
-      decoration: BoxDecoration(
-        color: p.surfaceMuted,
-        borderRadius: BorderRadius.circular(_outerRadius),
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final segmentWidth = count > 0 ? constraints.maxWidth / count : 0.0;
+    return CustomPaint(
+      foregroundPainter: glassActive
+          ? LiquidGlassRimPainter(
+              borderRadius: outerRadius,
+              isDark: isDark,
+              strokeWidth: 0.9,
+              intensity: 0.82,
+              accentTint: p.primary,
+            )
+          : null,
+      child: Container(
+        height: height,
+        padding: const EdgeInsets.all(_padding),
+        decoration: BoxDecoration(
+          color: glassActive
+              ? (isDark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : Colors.white.withValues(alpha: 0.46))
+              : p.surfaceMuted,
+          borderRadius: outerRadius,
+        ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final segmentWidth = count > 0 ? constraints.maxWidth / count : 0.0;
 
-          final Widget thumbBox = Container(
-            width: segmentWidth,
-            height: double.infinity,
-            decoration: BoxDecoration(
-              color: p.surfaceElevated,
-              borderRadius: BorderRadius.circular(_thumbRadius),
-              border: isDark
-                  ? Border.all(
-                      color: Colors.white.withValues(alpha: 0.08),
-                      width: 0.5,
+            final Widget thumbBox = CustomPaint(
+              foregroundPainter: glassActive
+                  ? LiquidGlassRimPainter(
+                      borderRadius: thumbRadius,
+                      isDark: isDark,
+                      strokeWidth: 0.95,
+                      intensity: 1.12,
+                      accentTint: p.primary,
                     )
                   : null,
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.32 : 0.08),
-                  blurRadius: 6,
-                  offset: const Offset(0, 1.5),
+              child: Container(
+                width: segmentWidth,
+                height: double.infinity,
+                decoration: BoxDecoration(
+                  color: glassActive ? null : p.surfaceElevated,
+                  gradient: glassActive
+                      ? LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: isDark
+                              ? [
+                                  Colors.white.withValues(alpha: 0.22),
+                                  Colors.white.withValues(alpha: 0.11),
+                                ]
+                              : [
+                                  Colors.white.withValues(alpha: 0.96),
+                                  Colors.white.withValues(alpha: 0.80),
+                                ],
+                        )
+                      : null,
+                  borderRadius: thumbRadius,
+                  border: !glassActive && isDark
+                      ? Border.all(
+                          color: Colors.white.withValues(alpha: 0.08),
+                          width: 0.5,
+                        )
+                      : null,
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(
+                        alpha: isDark ? 0.32 : 0.08,
+                      ),
+                      blurRadius: glassActive ? 8 : 6,
+                      offset: const Offset(0, 1.5),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          );
+              ),
+            );
 
           if (pageController != null) {
             return AnimatedBuilder(
@@ -173,6 +220,7 @@ class IosSlidingSegmentedControl extends StatelessWidget {
             ],
           );
         },
+      ),
       ),
     );
   }

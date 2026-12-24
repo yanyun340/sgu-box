@@ -68,7 +68,7 @@ class AppColors {
   ];
 }
 
-/// 亮/暗双模式自适应语义色板（遵循 Apple HIG 分组背景与 Liquid Glass 层次）
+/// 亮/暗双模式自适应语义色板（遵循 Apple HIG 分组背景与 iOS 26 Liquid Glass 层次）
 @immutable
 class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
   const AppSurfacePalette({
@@ -83,9 +83,14 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
     required this.primary,
     required this.primarySoft,
     required this.glassFill,
+    required this.glassCardFill,
     required this.glassBorder,
     required this.glassHighlight,
     required this.glassShadow,
+    required this.ambientTop,
+    required this.ambientBottom,
+    required this.ambientAccent,
+    this.liquidGlassEnabled = true,
   });
 
   final Color canvas;
@@ -99,9 +104,14 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
   final Color primary;
   final Color primarySoft;
   final Color glassFill;
+  final Color glassCardFill;
   final Color glassBorder;
   final Color glassHighlight;
   final Color glassShadow;
+  final Color ambientTop;
+  final Color ambientBottom;
+  final Color ambientAccent;
+  final bool liquidGlassEnabled;
 
   static const light = AppSurfacePalette(
     canvas: Color(0xFFF2F2F7),
@@ -114,10 +124,15 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
     textTertiary: Color(0xFF8E8E93),
     primary: Color(0xFF007AFF),
     primarySoft: Color(0x18007AFF),
-    glassFill: Color(0xB3FFFFFF),
-    glassBorder: Color(0xD9FFFFFF),
-    glassHighlight: Color(0xF2FFFFFF),
-    glassShadow: Color(0x1A000000),
+    glassFill: Color(0xADFFFFFF),
+    glassCardFill: Color(0xCCFFFFFF),
+    glassBorder: Color(0xE6FFFFFF),
+    glassHighlight: Color(0xF5FFFFFF),
+    glassShadow: Color(0x170F172A),
+    ambientTop: Color(0xFFEEF3FB),
+    ambientBottom: Color(0xFFF5F6FB),
+    ambientAccent: Color(0xFF7CC4FA),
+    liquidGlassEnabled: true,
   );
 
   static const dark = AppSurfacePalette(
@@ -131,10 +146,15 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
     textTertiary: Color(0xFF8E8E93),
     primary: Color(0xFF0A84FF),
     primarySoft: Color(0x260A84FF),
-    glassFill: Color(0xA61C1C1E),
-    glassBorder: Color(0x38FFFFFF),
-    glassHighlight: Color(0x24FFFFFF),
+    glassFill: Color(0x991A1E28),
+    glassCardFill: Color(0xAD1A1E28),
+    glassBorder: Color(0x40FFFFFF),
+    glassHighlight: Color(0x2EFFFFFF),
     glassShadow: Color(0x99000000),
+    ambientTop: Color(0xFF060912),
+    ambientBottom: Color(0xFF0A0F1D),
+    ambientAccent: Color(0xFF2563EB),
+    liquidGlassEnabled: true,
   );
 
   @override
@@ -150,9 +170,14 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
     Color? primary,
     Color? primarySoft,
     Color? glassFill,
+    Color? glassCardFill,
     Color? glassBorder,
     Color? glassHighlight,
     Color? glassShadow,
+    Color? ambientTop,
+    Color? ambientBottom,
+    Color? ambientAccent,
+    bool? liquidGlassEnabled,
   }) {
     return AppSurfacePalette(
       canvas: canvas ?? this.canvas,
@@ -166,9 +191,14 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
       primary: primary ?? this.primary,
       primarySoft: primarySoft ?? this.primarySoft,
       glassFill: glassFill ?? this.glassFill,
+      glassCardFill: glassCardFill ?? this.glassCardFill,
       glassBorder: glassBorder ?? this.glassBorder,
       glassHighlight: glassHighlight ?? this.glassHighlight,
       glassShadow: glassShadow ?? this.glassShadow,
+      ambientTop: ambientTop ?? this.ambientTop,
+      ambientBottom: ambientBottom ?? this.ambientBottom,
+      ambientAccent: ambientAccent ?? this.ambientAccent,
+      liquidGlassEnabled: liquidGlassEnabled ?? this.liquidGlassEnabled,
     );
   }
 
@@ -187,9 +217,14 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
       primary: Color.lerp(primary, other.primary, t)!,
       primarySoft: Color.lerp(primarySoft, other.primarySoft, t)!,
       glassFill: Color.lerp(glassFill, other.glassFill, t)!,
+      glassCardFill: Color.lerp(glassCardFill, other.glassCardFill, t)!,
       glassBorder: Color.lerp(glassBorder, other.glassBorder, t)!,
       glassHighlight: Color.lerp(glassHighlight, other.glassHighlight, t)!,
       glassShadow: Color.lerp(glassShadow, other.glassShadow, t)!,
+      ambientTop: Color.lerp(ambientTop, other.ambientTop, t)!,
+      ambientBottom: Color.lerp(ambientBottom, other.ambientBottom, t)!,
+      ambientAccent: Color.lerp(ambientAccent, other.ambientAccent, t)!,
+      liquidGlassEnabled: t < 0.5 ? liquidGlassEnabled : other.liquidGlassEnabled,
     );
   }
 }
@@ -204,12 +239,34 @@ extension AppThemeContextX on BuildContext {
 class AppTheme {
   AppTheme._();
 
-  static ThemeData light() => _build(Brightness.light, AppSurfacePalette.light);
+  static ThemeData light({
+    bool liquidGlass = true,
+    bool hasAmbientBackdrop = false,
+  }) =>
+      _build(
+        Brightness.light,
+        AppSurfacePalette.light.copyWith(liquidGlassEnabled: liquidGlass),
+        hasAmbientBackdrop: hasAmbientBackdrop && liquidGlass,
+      );
 
-  static ThemeData dark() => _build(Brightness.dark, AppSurfacePalette.dark);
+  static ThemeData dark({
+    bool liquidGlass = true,
+    bool hasAmbientBackdrop = false,
+  }) =>
+      _build(
+        Brightness.dark,
+        AppSurfacePalette.dark.copyWith(liquidGlassEnabled: liquidGlass),
+        hasAmbientBackdrop: hasAmbientBackdrop && liquidGlass,
+      );
 
-  static ThemeData _build(Brightness brightness, AppSurfacePalette p) {
+  static ThemeData _build(
+    Brightness brightness,
+    AppSurfacePalette p, {
+    required bool hasAmbientBackdrop,
+  }) {
     final isDark = brightness == Brightness.dark;
+    final scaffoldBg = hasAmbientBackdrop ? Colors.transparent : p.canvas;
+    final appBarBg = hasAmbientBackdrop ? Colors.transparent : p.canvas;
     final colorScheme = ColorScheme.fromSeed(
       seedColor: p.primary,
       brightness: brightness,
@@ -230,14 +287,14 @@ class AppTheme {
     final base = ThemeData(
       useMaterial3: true,
       brightness: brightness,
-      scaffoldBackgroundColor: p.canvas,
+      scaffoldBackgroundColor: scaffoldBg,
       colorScheme: colorScheme,
       splashFactory: NoSplash.splashFactory,
       highlightColor: Colors.transparent,
       cupertinoOverrideTheme: CupertinoThemeData(
         brightness: brightness,
         primaryColor: p.primary,
-        scaffoldBackgroundColor: p.canvas,
+        scaffoldBackgroundColor: scaffoldBg,
         barBackgroundColor: p.glassFill,
       ),
       pageTransitionsTheme: const PageTransitionsTheme(
@@ -254,7 +311,7 @@ class AppTheme {
 
     return base.copyWith(
       appBarTheme: AppBarTheme(
-        backgroundColor: p.canvas,
+        backgroundColor: appBarBg,
         foregroundColor: p.textPrimary,
         surfaceTintColor: Colors.transparent,
         elevation: 0,

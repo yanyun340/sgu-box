@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import '../theme/app_theme.dart';
+import 'liquid_glass.dart';
 
 class TelegramNavItem {
   const TelegramNavItem({
@@ -174,11 +175,12 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
     final isDark = context.isDark;
     final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     final highContrast = MediaQuery.maybeOf(context)?.highContrast ?? false;
+    final glassActive = p.liquidGlassEnabled && !highContrast;
 
-    final double blurSigma = highContrast ? 0 : 18;
+    final double blurSigma = highContrast ? 0 : (glassActive ? 24 : 18);
     final Color baseFill = highContrast
         ? p.surface
-        : p.glassFill;
+        : (glassActive ? p.glassFill : p.surface.withValues(alpha: 0.92));
 
     final bottomPad = MediaQuery.paddingOf(context).bottom;
     final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
@@ -313,107 +315,160 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                             _dragging.value = false;
                             _springTo(target.toDouble());
                           },
-                          child: Container(
+                          child: CustomPaint(
+                            foregroundPainter: glassActive
+                                ? LiquidGlassRimPainter(
+                                    borderRadius:
+                                        BorderRadius.circular(_outerRadius),
+                                    isDark: isDark,
+                                    strokeWidth: 1.15,
+                                    intensity: 1.22,
+                                    accentTint: p.primary,
+                                  )
+                                : null,
+                            child: Container(
                             padding: const EdgeInsets.all(_innerPadding),
                             decoration: BoxDecoration(
                               borderRadius:
                                   BorderRadius.circular(_outerRadius),
                               // 液态玻璃顶部微折射高光渐变
                               gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                                stops: const [0.0, 0.45, 1.0],
                                 colors: [
                                   Color.alphaBlend(
                                     p.glassHighlight.withValues(
-                                      alpha: isDark ? 0.14 : 0.36,
+                                      alpha: isDark ? 0.16 : 0.46,
                                     ),
                                     baseFill,
                                   ),
                                   baseFill,
+                                  Color.alphaBlend(
+                                    p.primary.withValues(
+                                      alpha: isDark ? 0.06 : 0.04,
+                                    ),
+                                    baseFill,
+                                  ),
                                 ],
                               ),
-                              border: Border.all(
-                                color: p.glassBorder,
-                                width: isDark ? 0.9 : 1.0,
-                              ),
+                              border: glassActive
+                                  ? null
+                                  : Border.all(
+                                      color: p.glassBorder,
+                                      width: isDark ? 0.9 : 1.0,
+                                    ),
                             ),
                             child: Stack(
                               children: [
-                                // 局部重建的液态玻璃透镜滑块（GPU Transform 合成）
+                                // 局部重建的液态玻璃水滴透镜滑块（GPU Transform 合成 + 拖拽微形变）
                                 AnimatedBuilder(
                                   animation:
                                       Listenable.merge([_position, _dragging]),
                                   builder: (context, _) {
                                     final isDrag = _dragging.value;
+                                    final Matrix4 lensMatrix =
+                                        (isDrag && !reduceMotion)
+                                            ? Matrix4.diagonal3Values(
+                                                1.08,
+                                                0.96,
+                                                1.0,
+                                              )
+                                            : Matrix4.identity();
                                     return Transform.translate(
                                       offset: Offset(
                                         _position.value * slotWidth,
                                         0,
                                       ),
-                                      child: AnimatedScale(
-                                        scale: (isDrag && !reduceMotion)
-                                            ? 1.05
-                                            : 1.0,
+                                      child: AnimatedContainer(
                                         duration:
                                             const Duration(milliseconds: 140),
                                         curve: _easeOutCurve,
-                                        child: Container(
-                                          width: slotWidth,
-                                          height:
-                                              _barHeight - _innerPadding * 2,
-                                          decoration: BoxDecoration(
-                                            borderRadius:
-                                                BorderRadius.circular(
-                                              _innerRadius,
-                                            ),
-                                            gradient: LinearGradient(
-                                              begin: Alignment.topCenter,
-                                              end: Alignment.bottomCenter,
-                                              colors: isDark
-                                                  ? [
-                                                      Colors.white.withValues(
-                                                        alpha: isDrag
-                                                            ? 0.20
-                                                            : 0.15,
-                                                      ),
-                                                      Colors.white.withValues(
-                                                        alpha: isDrag
-                                                            ? 0.12
-                                                            : 0.08,
-                                                      ),
-                                                    ]
-                                                  : [
-                                                      Colors.white.withValues(
-                                                        alpha: isDrag
-                                                            ? 0.96
-                                                            : 0.88,
-                                                      ),
-                                                      p.primary.withValues(
-                                                        alpha: isDrag
-                                                            ? 0.12
-                                                            : 0.08,
-                                                      ),
-                                                    ],
-                                            ),
-                                            border: Border.all(
-                                              color: isDark
-                                                  ? Colors.white.withValues(
-                                                      alpha: 0.18,
-                                                    )
-                                                  : Colors.white.withValues(
-                                                      alpha: 0.95,
-                                                    ),
-                                              width: 0.75,
-                                            ),
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: Colors.black.withValues(
-                                                  alpha: isDark ? 0.28 : 0.06,
-                                                ),
-                                                blurRadius: 8,
-                                                offset: const Offset(0, 2),
+                                        transformAlignment: Alignment.center,
+                                        transform: lensMatrix,
+                                        child: CustomPaint(
+                                          foregroundPainter: glassActive
+                                              ? LiquidGlassRimPainter(
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                    _innerRadius,
+                                                  ),
+                                                  isDark: isDark,
+                                                  strokeWidth: 0.95,
+                                                  intensity:
+                                                      isDrag ? 1.35 : 1.05,
+                                                  accentTint: p.primary,
+                                                )
+                                              : null,
+                                          child: Container(
+                                            width: slotWidth,
+                                            height:
+                                                _barHeight - _innerPadding * 2,
+                                            decoration: BoxDecoration(
+                                              borderRadius:
+                                                  BorderRadius.circular(
+                                                _innerRadius,
                                               ),
-                                            ],
+                                              gradient: LinearGradient(
+                                                begin: Alignment.topLeft,
+                                                end: Alignment.bottomRight,
+                                                colors: isDark
+                                                    ? [
+                                                        Colors.white.withValues(
+                                                          alpha: isDrag
+                                                              ? 0.24
+                                                              : 0.17,
+                                                        ),
+                                                        p.primary.withValues(
+                                                          alpha: isDrag
+                                                              ? 0.20
+                                                              : 0.11,
+                                                        ),
+                                                      ]
+                                                    : [
+                                                        Colors.white.withValues(
+                                                          alpha: isDrag
+                                                              ? 0.98
+                                                              : 0.92,
+                                                        ),
+                                                        p.primary.withValues(
+                                                          alpha: isDrag
+                                                              ? 0.15
+                                                              : 0.09,
+                                                        ),
+                                                      ],
+                                              ),
+                                              border: glassActive
+                                                  ? null
+                                                  : Border.all(
+                                                      color: isDark
+                                                          ? Colors.white
+                                                              .withValues(
+                                                              alpha: 0.18,
+                                                            )
+                                                          : Colors.white
+                                                              .withValues(
+                                                              alpha: 0.95,
+                                                            ),
+                                                      width: 0.75,
+                                                    ),
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: (glassActive
+                                                          ? p.primary
+                                                          : Colors.black)
+                                                      .withValues(
+                                                    alpha: isDark
+                                                        ? (isDrag ? 0.28 : 0.16)
+                                                        : (isDrag
+                                                            ? 0.14
+                                                            : 0.08),
+                                                  ),
+                                                  blurRadius: isDrag ? 12 : 8,
+                                                  offset: const Offset(0, 2),
+                                                ),
+                                              ],
+                                            ),
                                           ),
                                         ),
                                       ),
@@ -484,6 +539,7 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                                 ),
                               ],
                             ),
+                          ),
                           ),
                         );
                       },
