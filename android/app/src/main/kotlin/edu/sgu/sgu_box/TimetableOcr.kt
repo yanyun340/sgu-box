@@ -36,7 +36,10 @@ internal object TimetableOcr {
     private val bigSectionRegex = Regex("""^第([一二三四五六])大节$""")
     private val dayHeaderRegex = Regex("""^(?:星期|周)([一二三四五六日天])(?:\d{1,2}[/\-.]?\d{0,2})?$""")
     private val bareDayHeaderRegex = Regex("""^([一二三四五六日天])$""")
+    private val headerDateRegex = Regex("""^\d{1,2}(?:[/.\-]\d{1,2})?$""")
     private val englishDayRegex = Regex("""^(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:\.?|\d{1,2}[/\-.]?\d{0,2})?$""", RegexOption.IGNORE_CASE)
+    private val bottomNavLabels = setOf("日程", "课表", "课程表", "学习", "我的", "今日", "首页", "发现", "工具箱", "身份码", "消息")
+    private val adFooterLabels = setOf("我要反馈", "关闭广告", "广告")
     private val dayMap = mapOf(
         "一" to 1,
         "二" to 2,
@@ -137,6 +140,32 @@ internal object TimetableOcr {
             return day to true
         }
         return null
+    }
+
+    internal fun detectFooterTop(boxes: List<TimetableGrid.TextBox>, height: Int, width: Int): Int {
+        val minY = (height * 0.65).toInt()
+        val yTol = maxOf(14, width / 28)
+        val navCandidates = boxes.filter { box ->
+            box.top >= minY && box.text.trim().replace(" ", "") in bottomNavLabels
+        }
+        var footerTop = height
+        val rows = mutableListOf<MutableList<TimetableGrid.TextBox>>()
+        for (item in navCandidates.sortedBy { it.centerY }) {
+            val target = rows.firstOrNull { row ->
+                abs(row.map { it.centerY }.average() - item.centerY) <= yTol
+            }
+            if (target != null) target.add(item) else rows.add(mutableListOf(item))
+        }
+        rows.filter { row -> row.map { it.text.trim() }.distinct().size >= 2 }
+            .minOfOrNull { row -> row.minOf { it.top } }
+            ?.let { navTop -> footerTop = minOf(footerTop, maxOf(0, navTop - 10)) }
+
+        boxes.filter { box ->
+            box.top >= (height * 0.75).toInt() && box.text.trim().replace(" ", "") in adFooterLabels
+        }.minOfOrNull { it.top }?.let { adTop ->
+            footerTop = minOf(footerTop, maxOf(0, adTop - 10))
+        }
+        return footerTop
     }
 
     /** 从顶部候选文本中挑出最完整、最靠近网格的星期表头行（优先带周/星期前缀，无前缀时支持 WakeUp 裸单字 一..日）。 */
@@ -418,11 +447,34 @@ internal object TimetableOcr {
             }
         }
         val headers = pickDayHeaders(headerMatches, width)
+        // 若星期表头正下方还有日期行（如 WakeUp 的 14..20 及当日反色日期胶囊），将 headerBottom 下推至日期行下沿，避免误扫描进第 1 节。
+        var effectiveHeaderBottom = headers.bottom
+        if (headers.bottom > 0) {
+            val dateMaxY = minOf(minSectionY - maxOf(6, pitch / 5), headers.bottom + (pitch * 0.55).toInt())
+            val dateBottoms = mutableListOf<Int>()
+            for (line in original) {
+                val lb = line.boundingBox ?: continue
+                if (lb.top >= headers.bottom - 6 && lb.bottom <= dateMaxY && headerDateRegex.matches(line.text.trim())) {
+                    dateBottoms.add(lb.bottom)
+                    continue
+                }
+                for (el in line.elements) {
+                    val eb = el.boundingBox ?: continue
+                    if (eb.top >= headers.bottom - 6 && eb.bottom <= dateMaxY && headerDateRegex.matches(el.text.trim())) {
+                        dateBottoms.add(eb.bottom)
+                    }
+                }
+            }
+            if (dateBottoms.size >= 3) {
+                effectiveHeaderBottom = maxOf(effectiveHeaderBottom, dateBottoms.max())
+            }
+        }
         val textBoxes = original.mapNotNull { line ->
             val b = line.boundingBox ?: return@mapNotNull null
             TimetableGrid.TextBox(line.text, b.left, b.top, b.right, b.bottom)
         }
-        val cards = grid.detect(sectionAnchors, headers.dayCenters, headers.bottom, textBoxes)
+        val footerTop = detectFooterTop(textBoxes, height, width)
+        val cards = grid.detect(sectionAnchors, headers.dayCenters, effectiveHeaderBottom, textBoxes, footerTop)
         if (cards.isEmpty() || cards.size > 84) return plain
 
         val whiteGroup = cards.filter { it.style == TimetableGrid.CardStyle.WHITE_ON_COLOR }

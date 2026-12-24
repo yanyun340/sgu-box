@@ -409,4 +409,69 @@ class TimetableGridTest {
         assertEquals(290, recovered[1])
         assertEquals(1330, recovered[9])
     }
+
+    @Test fun whiteBorderedWarmYellowCardAndGradientBackgroundStayCleanWhiteOnColor() {
+        val w = 908
+        val h = 2000
+        // 模拟 WakeUp 垂直浅紫渐变背景 #EAECFA -> #D4DAEC
+        val buf = IntArray(w * h)
+        for (y in 0 until h) {
+            val t = y.toDouble() / h
+            val r = (234 - 22 * t).toInt()
+            val g = (236 - 18 * t).toInt()
+            val b = (250 - 14 * t).toInt()
+            val bg = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            buf.fill(bg, y * w, (y + 1) * w)
+        }
+        fun fill(x: Int, y: Int, rw: Int, rh: Int, color: Int) {
+            for (row in y until y + rh) buf.fill(color, row * w + x, row * w + x + rw)
+        }
+        fun wakeUpCard(left: Int, top: Int, rh: Int, color: Int) {
+            // 3px 纯白外描边 + 内部彩卡 + 白色文字行
+            fill(left - 3, top - 3, 108, rh + 6, -1)
+            fill(left, top, 102, rh, color)
+            fill(left + 10, top + 16, 72, 22, -1)
+            fill(left + 10, top + 52, 64, 20, -1)
+        }
+        val headers = mapOf(1 to 136, 2 to 254, 3 to 372, 4 to 490, 5 to 608, 6 to 726, 7 to 844)
+        val anchors8 = (1..8).associateWith { 375 + (it - 1) * 165 }
+        wakeUpCard(203, 660, 318, 0xff6ccecf.toInt()) // 青色
+        wakeUpCard(203, 990, 318, 0xffebd7bc.toInt()) // 暖黄色 chroma=47
+        wakeUpCard(203, 1320, 318, 0xffe1a2b7.toInt()) // 粉色 7-8 完整末节
+
+        val cards = TimetableGrid(w, h, buf).detect(anchors8, headers, headerBottom = 315)
+        assertEquals(3, cards.size)
+        assertTrue(cards.all { it.style == TimetableGrid.CardStyle.WHITE_ON_COLOR })
+        assertEquals(listOf(3 to 4, 5 to 6, 7 to 8), cards.map { it.start to it.end })
+    }
+
+    @Test fun footerTopBlocksBottomNavAndAdsEvenWithSparseAnchors() {
+        val boxes = listOf(
+            TimetableGrid.TextBox("日程", 100, 1730, 180, 1765),
+            TimetableGrid.TextBox("课表", 310, 1731, 390, 1765),
+            TimetableGrid.TextBox("学习", 520, 1730, 600, 1766),
+            TimetableGrid.TextBox("我的", 730, 1730, 810, 1765),
+        )
+        val footerTop = TimetableOcr.detectFooterTop(boxes, 2000, 908)
+        assertEquals(1720, footerTop)
+
+        val w = 908
+        val h = 2000
+        val buf = IntArray(w * h) { 0xffdde1ef.toInt() }
+        fun fill(x: Int, y: Int, rw: Int, rh: Int, color: Int) {
+            for (r in y until y + rh) buf.fill(color, r * w + x, r * w + x + rw)
+        }
+        val headers = mapOf(1 to 136, 2 to 254, 3 to 372, 4 to 490, 5 to 608, 6 to 726, 7 to 844)
+        // 仅 4 个锚点（<5，不触发 anchorCap）
+        val sparse4 = mapOf(1 to 375, 2 to 540, 3 to 705, 4 to 870)
+        fill(203, 660, 102, 318, 0xff6ccecf.toInt())
+        fill(213, 680, 70, 22, -1)
+        // 底部广告块在 y=1800（位于 footerTop=1720 之下）
+        fill(203, 1800, 102, 140, 0xffe1a2b7.toInt())
+        fill(213, 1820, 70, 22, -1)
+
+        val cards = TimetableGrid(w, h, buf).detect(sparse4, headers, headerBottom = 315, footerTop = footerTop)
+        assertEquals(1, cards.size)
+        assertEquals(3 to 4, cards.single().start to cards.single().end)
+    }
 }

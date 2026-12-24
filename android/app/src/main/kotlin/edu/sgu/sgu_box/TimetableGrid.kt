@@ -177,11 +177,12 @@ internal class TimetableGrid(val width: Int, val height: Int, private val pixels
         dayHeaders: Map<Int, Int> = emptyMap(),
         headerBottom: Int = 0,
         textBoxes: List<TextBox> = emptyList(),
+        footerTop: Int = height,
     ): List<Card> {
         val geo = gridGeometry(anchors) ?: return emptyList()
         val columns = resolveColumns(dayHeaders)
-        val whiteCards = detectWhiteTextCards(columns, geo, headerBottom)
-        val tintedCards = detectTintedCards(columns, geo, headerBottom)
+        val whiteCards = detectWhiteTextCards(columns, geo, headerBottom, footerTop)
+        val tintedCards = detectTintedCards(columns, geo, headerBottom, footerTop)
         val visualCards = when {
             whiteCards.isEmpty() -> tintedCards
             tintedCards.isEmpty() -> whiteCards
@@ -194,19 +195,20 @@ internal class TimetableGrid(val width: Int, val height: Int, private val pixels
                 if (extraTinted.isEmpty()) {
                     whiteCards
                 } else {
-                    // 混排课表（多张高亮白字卡 + 浅色卡）优先不漏卡；若 tintedCards 已覆盖全部白字卡则保持统一样式。
+                    // 仅当白字卡只有 1 张（如浅色课表里的单张高亮当前课）且 tintedCards 已全部覆盖时才统一为浅色卡；
+                    // 真正的白字彩卡课表（如 WakeUp）优先保留高速高对比的 WHITE_ON_COLOR 展开路径。
                     val coversAllWhite = whiteCards.all { wc ->
                         tintedCards.any { tc ->
                             wc.day == tc.day && minOf(wc.bottom, tc.bottom) > maxOf(wc.top, tc.top)
                         }
                     }
-                    if (coversAllWhite) tintedCards
+                    if (whiteCards.size == 1 && coversAllWhite) tintedCards
                     else (whiteCards + extraTinted).sortedWith(compareBy({ it.start }, { it.day }))
                 }
             }
         }
         if (visualCards.isNotEmpty() || textBoxes.isEmpty()) return visualCards
-        return detectFromTextBoxes(columns, geo, headerBottom, textBoxes)
+        return detectFromTextBoxes(columns, geo, headerBottom, textBoxes, footerTop)
     }
 
     internal fun gridGeometry(anchors: Map<Int, Int>): GridGeometry? {
@@ -282,7 +284,7 @@ internal class TimetableGrid(val width: Int, val height: Int, private val pixels
                     d++
                     cx += medianStep
                 }
-                val inset = (medianStep * 0.05).roundToInt()
+                val inset = (medianStep * 0.09).roundToInt()
                 val dynamic = centers.entries.sortedBy { it.key }.mapNotNull { (day, center) ->
                     val left = maxOf(0, (center - medianStep / 2.0).roundToInt() + inset)
                     val right = minOf(width - 1, (center + medianStep / 2.0).roundToInt() - inset)
@@ -301,16 +303,18 @@ internal class TimetableGrid(val width: Int, val height: Int, private val pixels
         }
     }
 
-    private fun scanBounds(geo: GridGeometry, headerBottom: Int): IntRange {
+    private fun scanBounds(geo: GridGeometry, headerBottom: Int, footerTop: Int = height): IntRange {
         val yStart = maxOf(0, maxOf(headerBottom + 2, geo.first - (geo.pitch * 0.54).roundToInt()))
         val maxAnchorEntry = geo.inliers.maxByOrNull { it.key }
-        // 若已识别出 ≥ 5 个一致的左侧节次且卡片整体落在末节下方（如底部悬浮导航栏高亮胶囊），截断扫描边界。
+        // 若已识别出 ≥ 5 个一致的左侧节次且卡片整体落在末节下方（如底部悬浮导航栏/广告），截断扫描边界。
+        // 末节数字若靠节次格上方（如带上下课时间），该节下沿可达 anchor + 0.74*pitch，留足 0.76*pitch 避免误切末节完整课。
         val anchorCap = if (maxAnchorEntry != null && geo.inliers.size >= 5) {
-            maxAnchorEntry.value + (geo.pitch * 0.62).roundToInt()
+            maxAnchorEntry.value + (geo.pitch * 0.76).roundToInt()
         } else {
             height
         }
-        val yEnd = minOf(height, minOf(geo.first + geo.pitch * 12, anchorCap))
+        val safeFooter = if (footerTop in (yStart + 1)..height) footerTop else height
+        val yEnd = minOf(height, safeFooter, minOf(geo.first + geo.pitch * 12, anchorCap))
         return yStart until yEnd
     }
 
@@ -318,15 +322,16 @@ internal class TimetableGrid(val width: Int, val height: Int, private val pixels
         columns: List<DayColumn>,
         geo: GridGeometry,
         headerBottom: Int,
+        footerTop: Int,
     ): List<Card> {
-        val scan = scanBounds(geo, headerBottom)
+        val scan = scanBounds(geo, headerBottom, footerTop)
         if (scan.isEmpty()) return emptyList()
         val rawCandidates = mutableListOf<Pair<DayColumn, IntRange>>()
         for (col in columns) {
             if (col.right <= col.left) continue
             val rows = runs(scan) { y ->
                 var colored = 0
-                for (x in col.left..col.right step 3) if (chroma(x, y) > 48) colored++
+                for (x in col.left..col.right step 3) if (chroma(x, y) > 36) colored++
                 colored * 3 > (col.right - col.left) * 0.17
             }
             for (row in rows) {
@@ -347,9 +352,13 @@ internal class TimetableGrid(val width: Int, val height: Int, private val pixels
             // 下沿被导航栏或扫描边界（含 anchorCap）截断时不能把半截卡片当作完整节次。
             val complete = abs(span - span.roundToInt()) < 0.16 &&
                 row.last < scan.last - 1 && row.last < height - 2 && end in start..12
+            // 收缩至彩色卡片真实内部边界，避开 WakeUp 等课程卡自带的白色圆角外描边，防止白边污染白字行分割。
+            val innerBounds = refineColoredCardHorizontalBounds(col.left, col.right, row.first, row.last)
+            val cardLeft = innerBounds.first
+            val cardRight = innerBounds.second
             val lines = runs(row.first + 3..row.last - 3) { y ->
                 var ink = 0
-                for (x in col.left..col.right) if (white(x, y)) ink++
+                for (x in cardLeft..cardRight) if (white(x, y)) ink++
                 ink >= 2
             }.fold(mutableListOf<IntRange>()) { acc, line ->
                 if (acc.isNotEmpty() && line.first - acc.last().last < col.colWidth * 0.04) {
@@ -364,8 +373,8 @@ internal class TimetableGrid(val width: Int, val height: Int, private val pixels
                         start = start,
                         end = end.takeIf { complete },
                         lines = lines,
-                        left = col.left,
-                        right = col.right,
+                        left = cardLeft,
+                        right = cardRight,
                         top = row.first,
                         bottom = row.last,
                         style = CardStyle.WHITE_ON_COLOR,
@@ -380,12 +389,26 @@ internal class TimetableGrid(val width: Int, val height: Int, private val pixels
         columns: List<DayColumn>,
         geo: GridGeometry,
         headerBottom: Int,
+        footerTop: Int,
     ): List<Card> {
-        val scan = scanBounds(geo, headerBottom)
+        val scan = scanBounds(geo, headerBottom, footerTop)
         if (scan.isEmpty() || columns.isEmpty()) return emptyList()
         val yStart = scan.first
         val yEnd = scan.last + 1
-        val bg = estimateBackgroundRgb(columns, yStart, yEnd)
+        // 分段估算上/中/下背景色，避免浅色渐变背景（如 WakeUp）在顶部或底部产生误判或拖尾。
+        val spanH = maxOf(1, yEnd - yStart)
+        val bgTop = estimateBackgroundRgb(columns, yStart, yStart + maxOf(1, spanH / 3))
+        val bgMid = estimateBackgroundRgb(columns, yStart + spanH / 3, yStart + maxOf(spanH / 3 + 1, (spanH * 2) / 3))
+        val bgBot = estimateBackgroundRgb(columns, yStart + (spanH * 2) / 3, yEnd)
+        fun bgForY(y: Int): Int {
+            val rel = (y - yStart) * 3 / spanH
+            return when {
+                rel <= 0 -> bgTop
+                rel == 1 -> bgMid
+                else -> bgBot
+            }
+        }
+        val bg = bgMid
         val bgLum = luminance(bg)
         val bgChroma = chroma(bg)
         val lightTheme = bgLum >= 140
@@ -400,6 +423,9 @@ internal class TimetableGrid(val width: Int, val height: Int, private val pixels
             val isFill = BooleanArray(yEnd - yStart)
             val filledRatios = DoubleArray(yEnd - yStart)
             for (y in yStart until yEnd) {
+                val localBg = bgForY(y)
+                val localBgLum = luminance(localBg)
+                val localBgChroma = chroma(localBg)
                 var filled = 0
                 var dividerPixels = 0
                 var chromaSum = 0
@@ -407,19 +433,19 @@ internal class TimetableGrid(val width: Int, val height: Int, private val pixels
                     val color = rgb(x, y)
                     val c = chroma(color)
                     val lum = luminance(color)
-                    val dist = manhattan(color, bg)
+                    val dist = manhattan(color, localBg)
                     chromaSum += c
                     if (lightTheme) {
                         // 兼容主流浅灰（#E5E7EB/#D1D5DB）与 JPEG 串色后的中灰分隔线，避免粘连相邻课程块。
-                        val isNeutralDivider = c <= 14 && lum < bgLum - 20
+                        val isNeutralDivider = c <= 14 && lum < localBgLum - 20
                         if (isNeutralDivider) dividerPixels++
                         // 以与背景的色差和色度增量判定填充，兼容微着色浅底（如 #EEF2FF）及低对比度浅色卡。
-                        if (!isNeutralDivider && (dist > 22 || (dist > 8 && c > bgChroma + 5))) filled++
+                        if (!isNeutralDivider && (dist > 22 || (dist > 8 && c > localBgChroma + 5))) filled++
                     } else {
                         // 兼容纯灰（#333333）与主流低饱和蓝灰（如 #1E293B/#334155）分隔线，避免粘连相邻课程块。
-                        val isDarkDivider = c <= bgChroma + 18 && lum > bgLum + 10 && dist in 35..160
+                        val isDarkDivider = c <= localBgChroma + 18 && lum > localBgLum + 10 && dist in 35..160
                         if (isDarkDivider) dividerPixels++
-                        if (!isDarkDivider && (dist > 24 || (dist > 10 && c > bgChroma + 8))) filled++
+                        if (!isDarkDivider && (dist > 24 || (dist > 10 && c > localBgChroma + 8))) filled++
                     }
                 }
                 val idx = y - yStart
@@ -427,7 +453,7 @@ internal class TimetableGrid(val width: Int, val height: Int, private val pixels
                 isDivider[idx] = if (lightTheme) {
                     chromaSum * 1.0 / sampleCount <= 14.0 && dividerPixels * 1.0 / sampleCount >= 0.55
                 } else {
-                    chromaSum * 1.0 / sampleCount <= bgChroma + 18.0 && dividerPixels * 1.0 / sampleCount >= 0.55
+                    chromaSum * 1.0 / sampleCount <= localBgChroma + 18.0 && dividerPixels * 1.0 / sampleCount >= 0.55
                 }
                 isFill[idx] = !isDivider[idx] && filledRatios[idx] > 0.50
             }
@@ -551,8 +577,9 @@ internal class TimetableGrid(val width: Int, val height: Int, private val pixels
         geo: GridGeometry,
         headerBottom: Int,
         textBoxes: List<TextBox>,
+        footerTop: Int,
     ): List<Card> {
-        val scan = scanBounds(geo, headerBottom)
+        val scan = scanBounds(geo, headerBottom, footerTop)
         if (scan.isEmpty() || columns.isEmpty()) return emptyList()
         val yStart = scan.first
         val yEnd = scan.last + 1
@@ -788,6 +815,35 @@ internal class TimetableGrid(val width: Int, val height: Int, private val pixels
             }
         }
         return false
+    }
+
+    private fun refineColoredCardHorizontalBounds(
+        colLeft: Int,
+        colRight: Int,
+        top: Int,
+        bottom: Int,
+    ): Pair<Int, Int> {
+        val y0 = minOf(bottom, top + maxOf(6, (bottom - top) / 8))
+        val y1 = maxOf(y0, bottom - maxOf(6, (bottom - top) / 8))
+        val stepY = maxOf(2, (y1 - y0) / 16)
+        val totalRows = (y1 - y0) / stepY + 1
+        fun isColoredColumn(x: Int): Boolean {
+            var hits = 0
+            var y = y0
+            while (y <= y1) {
+                if (chroma(x, y) > 30) hits++
+                y += stepY
+            }
+            return hits * 2 >= totalRows
+        }
+        var l = colLeft
+        while (l < colRight && !isColoredColumn(l)) l++
+        var r = colRight
+        while (r > l && !isColoredColumn(r)) r--
+        val pad = minOf(3, maxOf(0, (r - l) / 24))
+        val innerL = (l + pad).coerceAtMost(colRight)
+        val innerR = (r - pad).coerceAtLeast(innerL)
+        return if (innerR - innerL >= (colRight - colLeft) / 2) innerL to innerR else colLeft to colRight
     }
 
     private fun white(x: Int, y: Int): Boolean {
