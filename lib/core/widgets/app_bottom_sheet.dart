@@ -72,8 +72,8 @@ Future<T?> showAppModalBottomSheet<T>({
       if (!glassActive) return content;
 
       final sheetFill = isDark
-          ? const Color(0xCC141B2B)
-          : const Color(0xDBFFFFFF);
+          ? (p.isWarm ? const Color(0xDC1A1917) : const Color(0xDC131419))
+          : (p.isWarm ? const Color(0xEBFFFDF9) : const Color(0xEBFFFFFF));
       final topSheen = Color.alphaBlend(
         Colors.white.withValues(alpha: isDark ? 0.10 : 0.48),
         sheetFill,
@@ -82,11 +82,12 @@ Future<T?> showAppModalBottomSheet<T>({
       return ClipRRect(
         borderRadius: sheetRadius,
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+          filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
           child: CustomPaint(
             foregroundPainter: LiquidGlassRimPainter(
               borderRadius: sheetRadius,
               isDark: isDark,
+              isWarm: p.isWarm,
               strokeWidth: 1.05,
               intensity: 1.12,
               accentTint: p.primary,

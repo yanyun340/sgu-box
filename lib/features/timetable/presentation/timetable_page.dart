@@ -1053,6 +1053,7 @@ class _TimetableCourseBlockState extends State<_TimetableCourseBlock> {
                 ? LiquidGlassRimPainter(
                     borderRadius: radius,
                     isDark: widget.isDark,
+                    isWarm: p.isWarm,
                     strokeWidth: 0.9,
                     intensity: 0.85,
                     accentTint: widget.fg,

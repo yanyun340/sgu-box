@@ -1,8 +1,45 @@
-import 'dart:ui';
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
+import '../theme/theme_controller.dart';
 
-/// 标记当前子树是否已处于 `LiquidGlassAmbientBackdrop` 之内，避免嵌套重复绘制氛围背板。
+/// 全局零重建指针光场（对标 Obsidian Prism `prism-rim-canvas.js`）：
+/// - 顶层 `LiquidGlassAmbientBackdrop` 仅写入 `ValueNotifier`，绝不触发任何 Widget 重建
+/// - 卡片与浮层的 `LiquidGlassRimPainter` 通过 `repaint` 订阅，仅对距指尖 <=180dp 的卡片绘制 2D 棱镜光谱高光边
+class PrismPointerField {
+  PrismPointerField._();
+
+  static final PrismPointerField instance = PrismPointerField._();
+
+  final ValueNotifier<Offset?> globalPos = ValueNotifier<Offset?>(null);
+  final ValueNotifier<double> strength = ValueNotifier<double>(0.0);
+  final ValueNotifier<Offset> parallax = ValueNotifier<Offset>(Offset.zero);
+
+  ui.FragmentProgram? _backdropProgram;
+  bool _loading = false;
+  final ValueNotifier<bool> shaderReady = ValueNotifier<bool>(false);
+
+  ui.FragmentProgram? get backdropProgram => _backdropProgram;
+
+  Future<void> warmUpBackdropShader() async {
+    if (_backdropProgram != null || _loading) return;
+    _loading = true;
+    try {
+      _backdropProgram =
+          await ui.FragmentProgram.fromAsset('shaders/prism_backdrop.frag');
+      shaderReady.value = true;
+    } catch (_) {
+      // 单测或不支持 FragmentProgram 的平台自动使用 2D Canvas 丝绸焦散回退
+    } finally {
+      _loading = false;
+    }
+  }
+}
+
+/// 标记当前子树是否已处于 `LiquidGlassAmbientBackdrop` 之内，避免嵌套重复绘制与多 Ticker 并发。
 class _LiquidGlassBackdropScope extends InheritedWidget {
   const _LiquidGlassBackdropScope({required super.child});
 
@@ -15,11 +52,11 @@ class _LiquidGlassBackdropScope extends InheritedWidget {
   bool updateShouldNotify(_LiquidGlassBackdropScope oldWidget) => false;
 }
 
-/// iOS 风格高质感丝绸氛围背板：
-/// - 浅色「晨雾琉璃」：冰川晴蓝 + 柔雾紫罗兰 + 暖香槟珠光，优雅克制、绝不单调也不花哨
-/// - 深色「午夜极光」：深邃蓝黑底 + 蓝宝石 / 靛紫 / 深海青三段丝绒微光，高级耐看
-/// - 放在 `RepaintBoundary` 中单次缓存绘制，零每帧重绘开销，全程锁定 120fps 顺滑手感
-class LiquidGlassAmbientBackdrop extends StatelessWidget {
+/// Obsidian Prism 风格活态光学氛围背板（30fps 丝绸焦散 / 液态云母 + 退后台 0fps 休眠）：
+/// - 使用单层全屏 `Paint.shader`（非 `BackdropFilter`），零坐标偏差、零黑晕、GPU 占用极低
+/// - 放在独立 `RepaintBoundary` 内，前景列表滑动全程锁定 120fps
+/// - 顶层透明 `Listener` 写入全局指尖坐标，驱动全站卡片 120fps 零延迟棱镜光谱追光边
+class LiquidGlassAmbientBackdrop extends StatefulWidget {
   const LiquidGlassAmbientBackdrop({
     super.key,
     required this.child,
@@ -30,6 +67,147 @@ class LiquidGlassAmbientBackdrop extends StatelessWidget {
   final bool forcePaint;
 
   @override
+  State<LiquidGlassAmbientBackdrop> createState() =>
+      _LiquidGlassAmbientBackdropState();
+}
+
+class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _decayCtrl;
+  Timer? _ambientTimer;
+  final Stopwatch _clock = Stopwatch();
+  final ValueNotifier<double> _timeSec = ValueNotifier<double>(0.0);
+  AppLifecycleListener? _lifecycle;
+  bool _inForeground = true;
+  int _activePointers = 0;
+
+  bool get _isTestBinding =>
+      WidgetsBinding.instance.runtimeType.toString().contains('Test');
+
+  @override
+  void initState() {
+    super.initState();
+    PrismPointerField.instance.warmUpBackdropShader();
+
+    _decayCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
+      value: 0.0,
+    )..addListener(() {
+        PrismPointerField.instance.strength.value = _decayCtrl.value;
+      });
+
+    if (!kIsWeb && !_isTestBinding) {
+      try {
+        _lifecycle = AppLifecycleListener(
+          onResume: () {
+            _inForeground = true;
+            _syncTimer();
+          },
+          onInactive: () {
+            _inForeground = false;
+            _syncTimer();
+          },
+          onPause: () {
+            _inForeground = false;
+            _syncTimer();
+          },
+          onHide: () {
+            _inForeground = false;
+            _syncTimer();
+          },
+        );
+      } catch (_) {}
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncTimer();
+  }
+
+  void _syncTimer() {
+    if (!mounted) return;
+    final p = context.palette;
+    final mq = MediaQuery.maybeOf(context);
+    final reduceMotion = mq?.disableAnimations ?? false;
+    final highContrast = mq?.highContrast ?? false;
+    final nested =
+        !widget.forcePaint && _LiquidGlassBackdropScope.isActive(context);
+    // 仅根背板以 ~30fps Timer 驱动（不占 120Hz VSync 唤醒），退后台/减动效/单测 0fps 休眠
+    final shouldRun = !_isTestBinding &&
+        p.liquidGlassEnabled &&
+        !highContrast &&
+        !reduceMotion &&
+        _inForeground &&
+        !nested &&
+        !widget.forcePaint;
+
+    if (shouldRun && _ambientTimer == null) {
+      _clock.start();
+      _ambientTimer = Timer.periodic(const Duration(milliseconds: 33), (_) {
+        if (!mounted) return;
+        _timeSec.value = _clock.elapsedMilliseconds / 1000.0;
+      });
+    } else if (!shouldRun && _ambientTimer != null) {
+      _ambientTimer?.cancel();
+      _ambientTimer = null;
+      _clock.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ambientTimer?.cancel();
+    _ambientTimer = null;
+    _clock.stop();
+    _lifecycle?.dispose();
+    if (_activePointers > 0) {
+      PrismPointerField.instance.strength.value = 0.0;
+    }
+    _decayCtrl.dispose();
+    _timeSec.dispose();
+    super.dispose();
+  }
+
+  void _updateParallax(Offset globalPos) {
+    final size = MediaQuery.maybeSizeOf(context);
+    if (size == null || size.width <= 0 || size.height <= 0) return;
+    final nx = ((globalPos.dx / size.width) - 0.5) * 2.0;
+    final ny = ((globalPos.dy / size.height) - 0.5) * 2.0;
+    PrismPointerField.instance.parallax.value = Offset(
+      nx.clamp(-1.0, 1.0),
+      ny.clamp(-1.0, 1.0),
+    );
+  }
+
+  void _onPointerDown(PointerDownEvent e) {
+    _activePointers++;
+    _decayCtrl.stop();
+    PrismPointerField.instance.globalPos.value = e.position;
+    _decayCtrl.value = 1.0;
+    PrismPointerField.instance.strength.value = 1.0;
+    _updateParallax(e.position);
+  }
+
+  void _onPointerMove(PointerMoveEvent e) {
+    PrismPointerField.instance.globalPos.value = e.position;
+    if (_decayCtrl.value < 0.99) {
+      _decayCtrl.value = 1.0;
+      PrismPointerField.instance.strength.value = 1.0;
+    }
+    _updateParallax(e.position);
+  }
+
+  void _onPointerEnd() {
+    _activePointers = math.max(0, _activePointers - 1);
+    if (_activePointers == 0) {
+      _decayCtrl.animateBack(0.0, curve: Curves.easeOutCubic);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final isDark = context.isDark;
@@ -37,213 +215,360 @@ class LiquidGlassAmbientBackdrop extends StatelessWidget {
     final active = p.liquidGlassEnabled && !highContrast;
 
     if (!active) {
-      return ColoredBox(color: p.canvas, child: child);
+      return ColoredBox(color: p.canvas, child: widget.child);
     }
-    if (!forcePaint && _LiquidGlassBackdropScope.isActive(context)) {
-      return child;
+    if (!widget.forcePaint && _LiquidGlassBackdropScope.isActive(context)) {
+      return widget.child;
     }
 
+    final field = PrismPointerField.instance;
+
     return _LiquidGlassBackdropScope(
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Positioned.fill(
-            child: IgnorePointer(
-              child: RepaintBoundary(
-                child: CustomPaint(
-                  painter: _SilkAtmospherePainter(
-                    isDark: isDark,
-                    baseTop: p.ambientTop,
-                    baseBottom: p.ambientBottom,
-                    accent: p.ambientAccent,
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: _onPointerDown,
+        onPointerMove: _onPointerMove,
+        onPointerUp: (_) => _onPointerEnd(),
+        onPointerCancel: (_) => _onPointerEnd(),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned.fill(
+              child: IgnorePointer(
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    painter: _PrismWorldBackdropPainter(
+                      isDark: isDark,
+                      atmosphere: p.atmosphere,
+                      timeListenable: _timeSec,
+                      parallaxListenable: field.parallax,
+                      shaderReadyListenable: field.shaderReady,
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-          child,
-        ],
+            widget.child,
+          ],
+        ),
       ),
     );
   }
 }
 
-class _SilkAtmospherePainter extends CustomPainter {
-  const _SilkAtmospherePainter({
+class _PrismWorldBackdropPainter extends CustomPainter {
+  _PrismWorldBackdropPainter({
     required this.isDark,
-    required this.baseTop,
-    required this.baseBottom,
-    required this.accent,
-  });
+    required this.atmosphere,
+    required this.timeListenable,
+    required this.parallaxListenable,
+    required this.shaderReadyListenable,
+  }) : super(
+          repaint: Listenable.merge([
+            timeListenable,
+            parallaxListenable,
+            shaderReadyListenable,
+          ]),
+        );
 
   final bool isDark;
-  final Color baseTop;
-  final Color baseBottom;
-  final Color accent;
+  final PrismAtmosphere atmosphere;
+  final ValueListenable<double> timeListenable;
+  final ValueListenable<Offset> parallaxListenable;
+  final ValueListenable<bool> shaderReadyListenable;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     final rect = Offset.zero & size;
+    final t = timeListenable.value;
+    final ptr = parallaxListenable.value;
+    final isWarm = atmosphere == PrismAtmosphere.warmAlabaster;
+    final isMica = atmosphere == PrismAtmosphere.liquidMica;
+    final program = PrismPointerField.instance.backdropProgram;
 
-    // 1. 细腻的三段同色系基底渐变
-    final basePaint = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        stops: const [0.0, 0.52, 1.0],
-        colors: isDark
-            ? [baseTop, const Color(0xFF0C1222), baseBottom]
-            : [baseTop, const Color(0xFFEEF2FA), baseBottom],
-      ).createShader(rect);
-    canvas.drawRect(rect, basePaint);
-
-    // 2. 三组大半径丝绸光晕（同色系和谐过渡，为半透明玻璃卡片提供柔和呼吸感与层次）
-    final shortSide = size.shortestSide;
-    void drawSilkGlow(Offset center, double radius, Color color) {
-      final orbRect = Rect.fromCircle(center: center, radius: radius);
-      final paint = Paint()
-        ..shader = RadialGradient(
-          colors: [
-            color,
-            color.withValues(alpha: color.a * 0.42),
-            color.withValues(alpha: 0.0),
-          ],
-          stops: const [0.0, 0.52, 1.0],
-        ).createShader(orbRect);
-      canvas.drawCircle(center, radius, paint);
+    if (program != null) {
+      final shader = program.fragmentShader();
+      shader.setFloat(0, size.width);
+      shader.setFloat(1, size.height);
+      shader.setFloat(2, t);
+      shader.setFloat(3, isDark ? 1.0 : 0.0);
+      shader.setFloat(4, isMica ? 1.0 : 0.0);
+      shader.setFloat(5, isWarm ? 1.0 : 0.0);
+      shader.setFloat(6, ptr.dx);
+      shader.setFloat(7, ptr.dy);
+      canvas.drawRect(rect, Paint()..shader = shader);
+      return;
     }
 
-    // 左上晴蓝天光
-    drawSilkGlow(
-      Offset(size.width * 0.14, size.height * 0.06),
-      shortSide * 0.92,
-      (isDark ? const Color(0xFF2563EB) : const Color(0xFF7DD3FC))
-          .withValues(alpha: isDark ? 0.30 : 0.30),
+    // 2D Canvas 丝绸焦散回退（着色器首帧加载前及测试环境使用，视觉高度一致）
+    final stops = isDark
+        ? (isWarm
+            ? const [Color(0xFF100E0D), Color(0xFF171412), Color(0xFF1D1714)]
+            : const [Color(0xFF080A10), Color(0xFF0E1320), Color(0xFF121829)])
+        : (isWarm
+            ? const [Color(0xFFF6F2EA), Color(0xFFECE5D8), Color(0xFFE5DBCA)]
+            : const [Color(0xFFEDF2F8), Color(0xFFE0E8F5), Color(0xFFD9E3F2)]);
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          stops: const [0.0, 0.52, 1.0],
+          colors: stops,
+        ).createShader(rect),
     );
-    // 右中柔雾靛紫
-    drawSilkGlow(
-      Offset(size.width * 0.92, size.height * 0.32),
-      shortSide * 0.86,
-      (isDark ? const Color(0xFF7C3AED) : const Color(0xFF818CF8))
-          .withValues(alpha: isDark ? 0.22 : 0.21),
-    );
-    // 左下温润珠光 / 深海青（承托底部悬浮玻璃导航栏）
-    drawSilkGlow(
-      Offset(size.width * 0.20, size.height * 0.86),
-      shortSide * 0.88,
-      (isDark ? const Color(0xFF0891B2) : const Color(0xFFA7F3D0))
-          .withValues(alpha: isDark ? 0.20 : 0.22),
-    );
-    if (!isDark) {
-      // 右下微暖香槟珠光，中和冷色调让整体更显温润高级
-      drawSilkGlow(
-        Offset(size.width * 0.84, size.height * 0.80),
-        shortSide * 0.72,
-        const Color(0xFFFBCFE8).withValues(alpha: 0.17),
+
+    final accent = isWarm
+        ? const Color(0xFFD97757)
+        : const Color(0xFF5B89D6);
+    final shortSide = size.shortestSide;
+    void drawOrb(Offset center, double radius, Color c) {
+      canvas.drawCircle(
+        center,
+        radius,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [c, c.withValues(alpha: 0.0)],
+          ).createShader(Rect.fromCircle(center: center, radius: radius)),
       );
     }
 
-    // 3. 一道极柔和的对角丝绸天光带
-    final beamPaint = Paint()
-      ..shader = LinearGradient(
-        begin: const Alignment(-1.0, -0.5),
-        end: const Alignment(0.9, 0.45),
-        stops: const [0.0, 0.36, 0.55, 0.78, 1.0],
-        colors: [
-          Colors.transparent,
-          (isDark ? const Color(0xFF60A5FA) : Colors.white)
-              .withValues(alpha: isDark ? 0.05 : 0.28),
-          (isDark ? const Color(0xFFA78BFA) : Colors.white)
-              .withValues(alpha: isDark ? 0.06 : 0.36),
-          (isDark ? const Color(0xFF38BDF8) : Colors.white)
-              .withValues(alpha: isDark ? 0.04 : 0.18),
-          Colors.transparent,
-        ],
-      ).createShader(rect);
-    canvas.drawRect(rect, beamPaint);
+    drawOrb(
+      Offset(size.width * 0.22, size.height * 0.14),
+      shortSide * 0.85,
+      accent.withValues(alpha: isDark ? 0.22 : 0.16),
+    );
+    drawOrb(
+      Offset(size.width * 0.82, size.height * 0.62),
+      shortSide * 0.78,
+      (isWarm ? const Color(0xFFF6BD60) : const Color(0xFF9B72CB))
+          .withValues(alpha: isDark ? 0.16 : 0.12),
+    );
   }
 
   @override
-  bool shouldRepaint(_SilkAtmospherePainter oldDelegate) =>
-      oldDelegate.isDark != isDark ||
-      oldDelegate.baseTop != baseTop ||
-      oldDelegate.baseBottom != baseBottom ||
-      oldDelegate.accent != accent;
+  bool shouldRepaint(_PrismWorldBackdropPainter oldDelegate) =>
+      oldDelegate.isDark != isDark || oldDelegate.atmosphere != atmosphere;
 }
 
-/// 克制精致的 iOS 方向性镜面玻璃棱边（左上纯白受光高光 → 侧边淡隐 → 右下柔和反折）
+/// Obsidian Prism 标志性「切面顶高光 + 120fps 指尖四色棱镜追光边」绘制器
+/// （直接移植 `prism-rim-canvas.js` 的 4 段光谱色带与近场裁剪策略，纯 2D Canvas 零卡顿）：
+/// - 静态常驻：精致冷银/暖玉外框 + 顶部 1px 切面镜面高光（`--ag-cs-specular`）
+/// - 指尖追光：手指触碰或划过距离卡片 <=180dp 时，边缘实时亮起四色棱镜光谱弧光 + 卡片内柔和镜面微光
 class LiquidGlassRimPainter extends CustomPainter {
-  const LiquidGlassRimPainter({
+  LiquidGlassRimPainter({
     required this.borderRadius,
     required this.isDark,
+    this.isWarm = false,
     this.strokeWidth = 1.0,
     this.intensity = 1.0,
     this.accentTint,
-  });
+    this.resolveBox,
+    this.enablePrismTrack = true,
+  }) : super(
+          repaint: (enablePrismTrack && resolveBox != null)
+              ? Listenable.merge([
+                  PrismPointerField.instance.globalPos,
+                  PrismPointerField.instance.strength,
+                ])
+              : null,
+        );
 
   final BorderRadius borderRadius;
   final bool isDark;
+  final bool isWarm;
   final double strokeWidth;
   final double intensity;
   final Color? accentTint;
+  final RenderBox? Function()? resolveBox;
+  final bool enablePrismTrack;
+
+  static const double _prismRadius = 175.0;
+
+  List<Color> _prismColors() {
+    if (isWarm) {
+      return isDark
+          ? const [
+              Color(0xF2FFF6EE),
+              Color(0xFFF6BD60),
+              Color(0xFFF0A37E),
+              Color(0xFFD97757),
+              Color(0x00D97757),
+            ]
+          : const [
+              Color(0xFFF59E0B),
+              Color(0xFFD97706),
+              Color(0xFFEA580C),
+              Color(0xFFC25934),
+              Color(0x00C25934),
+            ];
+    }
+    return isDark
+        ? const [
+            Color(0xF5FFFFFF),
+            Color(0xFF4285F4),
+            Color(0xFF9B72CB),
+            Color(0xFFEA4335),
+            Color(0xFFFBBC04),
+            Color(0x00FBBC04),
+          ]
+        : const [
+            Color(0xFF0EA5E9),
+            Color(0xFF2563EB),
+            Color(0xFF7C3AED),
+            Color(0xFFE11D48),
+            Color(0xFFD97706),
+            Color(0x00D97706),
+          ];
+  }
+
+  List<double> _prismStops() => isWarm
+      ? const [0.0, 0.26, 0.54, 0.82, 1.0]
+      : const [0.0, 0.22, 0.48, 0.72, 0.90, 1.0];
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     final rect = Offset.zero & size;
     final outerRRect = borderRadius.toRRect(rect);
-    final k = intensity.clamp(0.5, 1.3);
+    final k = intensity.clamp(0.5, 1.35);
 
-    // 浅色极淡外轮廓定义线，让纯白高光边在明快背景上保持清晰立体感
-    if (!isDark) {
-      final subtleEdge = Paint()
+    // 1. 静态建筑级细边框（深色冷蓝银细线 #DAE4FF1F / 浅色克制板岩细线 #0F172A18）
+    final baseBorderColor = isDark
+        ? (isWarm
+            ? const Color(0x26F5EBDC)
+            : const Color(0x24DAE4FF))
+        : (isWarm
+            ? const Color(0x1F2A2014)
+            : const Color(0x1A0F172A));
+    canvas.drawRRect(
+      outerRRect.deflate(0.45),
+      Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.5
-        ..color = Colors.black.withValues(alpha: 0.055);
-      canvas.drawRRect(outerRRect.deflate(0.25), subtleEdge);
-    }
+        ..strokeWidth = 0.85
+        ..color = baseBorderColor,
+    );
 
-    final specularRRect =
-        outerRRect.deflate(strokeWidth * 0.5 + (isDark ? 0.0 : 0.3));
-    final paint = Paint()
+    // 2. 招牌顶部 1px 切面镜面高光（--ag-cs-specular: inset 0 1px 0）
+    final topSpecular = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
+      ..strokeWidth = 1.0
       ..shader = LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        stops: const [0.0, 0.30, 0.65, 1.0],
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        stops: const [0.0, 0.28, 1.0],
         colors: isDark
             ? [
-                Colors.white.withValues(alpha: (0.34 * k).clamp(0.0, 1.0)),
-                Colors.white.withValues(alpha: (0.10 * k).clamp(0.0, 1.0)),
-                Colors.white.withValues(alpha: (0.06 * k).clamp(0.0, 1.0)),
                 Colors.white.withValues(alpha: (0.20 * k).clamp(0.0, 1.0)),
+                Colors.transparent,
+                Colors.white.withValues(alpha: (0.04 * k).clamp(0.0, 1.0)),
               ]
             : [
-                Colors.white.withValues(alpha: (0.96 * k).clamp(0.0, 1.0)),
-                Colors.white.withValues(alpha: (0.45 * k).clamp(0.0, 1.0)),
-                Colors.white.withValues(alpha: (0.28 * k).clamp(0.0, 1.0)),
-                Colors.white.withValues(alpha: (0.76 * k).clamp(0.0, 1.0)),
+                Colors.white.withValues(alpha: (0.95 * k).clamp(0.0, 1.0)),
+                Colors.transparent,
+                Colors.white.withValues(alpha: (0.30 * k).clamp(0.0, 1.0)),
               ],
       ).createShader(rect);
+    canvas.drawRRect(outerRRect.deflate(1.1), topSpecular);
 
-    canvas.drawRRect(specularRRect, paint);
+    // 3. Obsidian Prism 指尖 120fps 四色棱镜追光边（仅在近场 <=175dp 时绘制）
+    if (!enablePrismTrack || resolveBox == null) return;
+    final field = PrismPointerField.instance;
+    final gPos = field.globalPos.value;
+    final gStr = field.strength.value;
+    if (gPos == null || gStr <= 0.008) return;
+
+    final box = resolveBox!();
+    if (box == null || !box.attached || !box.hasSize) return;
+
+    final local = box.globalToLocal(gPos);
+    final dx = math.max(0.0, math.max(-local.dx, local.dx - size.width));
+    final dy = math.max(0.0, math.max(-local.dy, local.dy - size.height));
+    final distOutside = math.sqrt(dx * dx + dy * dy);
+    if (distOutside >= _prismRadius) return;
+
+    final proximity = 1.0 - distOutside / _prismRadius;
+    final effAlpha =
+        (proximity * proximity * gStr * (isDark ? 0.94 : 0.84)).clamp(0.0, 1.0);
+    if (effAlpha <= 0.01) return;
+
+    // 3a. 卡片内柔和镜面微光（仅在手指进入卡片内部时轻柔泛起）
+    if (distOutside < 24.0) {
+      canvas.save();
+      canvas.clipRRect(outerRRect);
+      final washRadius = (size.shortestSide * 0.85).clamp(88.0, 180.0);
+      final washColor = isWarm
+          ? const Color(0xFFF0A37E)
+          : const Color(0xFF669DF6);
+      canvas.drawCircle(
+        local,
+        washRadius,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [
+              (isDark ? Colors.white : washColor)
+                  .withValues(alpha: (isDark ? 0.09 : 0.075) * effAlpha),
+              washColor.withValues(alpha: (isDark ? 0.04 : 0.03) * effAlpha),
+              Colors.transparent,
+            ],
+            stops: const [0.0, 0.48, 1.0],
+          ).createShader(Rect.fromCircle(center: local, radius: washRadius)),
+      );
+      canvas.restore();
+    }
+
+    // 3b. 招牌四色棱镜光谱描边（外柔光晕 + 1.55px 锐利光谱刀锋）
+    final prismColors = _prismColors()
+        .map((c) => c.withValues(alpha: c.a * effAlpha))
+        .toList(growable: false);
+    final prismShader = RadialGradient(
+      colors: prismColors,
+      stops: _prismStops(),
+    ).createShader(Rect.fromCircle(center: local, radius: _prismRadius));
+
+    final rimRRect = outerRRect.deflate(0.75);
+    if (isDark) {
+      canvas.drawRRect(
+        rimRRect,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.2
+          ..shader = RadialGradient(
+            colors: prismColors
+                .map((c) => c.withValues(alpha: c.a * 0.34))
+                .toList(growable: false),
+            stops: _prismStops(),
+          ).createShader(
+            Rect.fromCircle(center: local, radius: _prismRadius * 1.12),
+          ),
+      );
+    }
+    canvas.drawRRect(
+      rimRRect,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = isDark ? 1.5 : 1.6
+        ..shader = prismShader,
+    );
   }
 
   @override
   bool shouldRepaint(LiquidGlassRimPainter oldDelegate) =>
       oldDelegate.borderRadius != borderRadius ||
       oldDelegate.isDark != isDark ||
+      oldDelegate.isWarm != isWarm ||
       oldDelegate.strokeWidth != strokeWidth ||
       oldDelegate.intensity != intensity ||
-      oldDelegate.accentTint != accentTint;
+      oldDelegate.accentTint != accentTint ||
+      oldDelegate.enablePrismTrack != enablePrismTrack;
 }
 
-/// 通用 iOS 液态玻璃表面容器（零着色器伪影、零卡顿）：
-/// - `useBackdropBlur: true` 仅用于悬浮导航栏、胶囊、弹窗、底部弹层与地图悬浮栏（真原生高斯磨砂）
-/// - `useBackdropBlur: false` 用于滚动列表卡片 `TactileCard`，靠丝绸透光渐变 + 镜面棱边 + 柔影锁定 120fps
-class LiquidGlassSurface extends StatelessWidget {
+/// 通用 Obsidian Prism 熏黑曜石 / 晶曜晴空玻璃表面容器：
+/// - `useBackdropBlur: true` 仅用于底部悬浮导航栏、弹层、弹窗、胶囊与地图浮层（稳定原生高斯磨砂）
+/// - `useBackdropBlur: false` 用于长列表卡片（`TactileCard`），结合 172°/176° 切面光泽、3 阶接触+环境深影与 120fps 指尖四色棱镜追光边
+class LiquidGlassSurface extends StatefulWidget {
   const LiquidGlassSurface({
     super.key,
     required this.child,
@@ -256,6 +581,7 @@ class LiquidGlassSurface extends StatelessWidget {
     this.rimIntensity = 1.0,
     this.rimStrokeWidth = 1.0,
     this.pressed = false,
+    this.enablePrismTrack = true,
   });
 
   final Widget child;
@@ -268,6 +594,19 @@ class LiquidGlassSurface extends StatelessWidget {
   final double rimIntensity;
   final double rimStrokeWidth;
   final bool pressed;
+  final bool enablePrismTrack;
+
+  @override
+  State<LiquidGlassSurface> createState() => _LiquidGlassSurfaceState();
+}
+
+class _LiquidGlassSurfaceState extends State<LiquidGlassSurface> {
+  final GlobalKey _boxKey = GlobalKey();
+
+  RenderBox? _resolveBox() {
+    final ro = _boxKey.currentContext?.findRenderObject();
+    return ro is RenderBox ? ro : null;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -277,96 +616,141 @@ class LiquidGlassSurface extends StatelessWidget {
     final glassActive = p.liquidGlassEnabled && !highContrast;
 
     if (!glassActive) {
-      final solidBase = color ?? p.surface;
-      final solidColor = pressed
+      final solidBase = widget.color ?? p.surface;
+      final solidColor = widget.pressed
           ? Color.alphaBlend(
               (isDark ? Colors.white : Colors.black).withValues(alpha: 0.04),
               solidBase,
             )
           : solidBase;
       return Container(
-        padding: padding,
+        padding: widget.padding,
         decoration: BoxDecoration(
           color: solidColor,
-          borderRadius: borderRadius,
+          borderRadius: widget.borderRadius,
           border: isDark ? Border.all(color: p.border, width: 0.5) : null,
         ),
-        child: child,
+        child: widget.child,
       );
     }
 
-    final baseTint = color ?? (useBackdropBlur ? p.glassFill : p.glassCardFill);
+    final baseTint =
+        widget.color ?? (widget.useBackdropBlur ? p.glassFill : p.glassCardFill);
+    // 复刻 Obsidian Prism 招牌 172°/176° 切面玻璃光泽渐变
     final topSheen = Color.alphaBlend(
-      Colors.white.withValues(
-        alpha: isDark ? (pressed ? 0.14 : 0.08) : (pressed ? 0.52 : 0.36),
+      (isDark
+              ? (p.isWarm ? const Color(0x16FFF8EC) : const Color(0x14FFFFFF))
+              : Colors.white.withValues(alpha: widget.pressed ? 0.58 : 0.42))
+          .withValues(
+        alpha: isDark ? (widget.pressed ? 0.14 : 0.075) : (widget.pressed ? 0.58 : 0.42),
       ),
       baseTint,
     );
-    final bottomFill = pressed
+    final midTint = isDark
+        ? baseTint
+        : Color.alphaBlend(
+            (p.isWarm ? const Color(0x18FAF6EE) : const Color(0x1AF1F6FF)),
+            baseTint,
+          );
+    final bottomTint = isDark
         ? Color.alphaBlend(
-            (isDark ? Colors.white : p.primary).withValues(alpha: 0.04),
+            (p.isWarm ? const Color(0x28100F0D) : const Color(0x280A0B10)),
             baseTint,
           )
         : baseTint;
 
     Widget surface = CustomPaint(
+      key: _boxKey,
       foregroundPainter: LiquidGlassRimPainter(
-        borderRadius: borderRadius,
+        borderRadius: widget.borderRadius,
         isDark: isDark,
-        strokeWidth: rimStrokeWidth,
-        intensity: pressed ? rimIntensity * 1.15 : rimIntensity,
+        isWarm: p.isWarm,
+        strokeWidth: widget.rimStrokeWidth,
+        intensity:
+            widget.pressed ? widget.rimIntensity * 1.18 : widget.rimIntensity,
         accentTint: p.primary,
+        resolveBox: _resolveBox,
+        enablePrismTrack: widget.enablePrismTrack,
       ),
       child: Container(
-        padding: padding,
+        padding: widget.padding,
         decoration: BoxDecoration(
-          borderRadius: borderRadius,
+          borderRadius: widget.borderRadius,
           gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            stops: const [0.0, 0.45, 1.0],
-            colors: [topSheen, baseTint, bottomFill],
+            begin: const Alignment(-0.2, -1.0),
+            end: const Alignment(0.2, 1.0),
+            stops: const [0.0, 0.42, 1.0],
+            colors: [topSheen, midTint, bottomTint],
           ),
         ),
-        child: child,
+        child: widget.child,
       ),
     );
 
-    if (useBackdropBlur && blurSigma > 0) {
+    if (widget.useBackdropBlur && widget.blurSigma > 0) {
       surface = ClipRRect(
-        borderRadius: borderRadius,
+        borderRadius: widget.borderRadius,
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+          filter: ui.ImageFilter.blur(
+            sigmaX: widget.blurSigma,
+            sigmaY: widget.blurSigma,
+          ),
           child: surface,
         ),
       );
     } else {
       surface = ClipRRect(
-        borderRadius: borderRadius,
+        borderRadius: widget.borderRadius,
         child: surface,
       );
     }
 
-    if (!showShadow) return surface;
+    if (!widget.showShadow) return surface;
 
+    // 复刻 Obsidian Prism 3 阶接触影 + 悬浮环境深影
     return DecoratedBox(
       decoration: BoxDecoration(
-        borderRadius: borderRadius,
-        boxShadow: [
-          BoxShadow(
-            color: p.glassShadow,
-            blurRadius: isDark ? 24 : 20,
-            offset: const Offset(0, 8),
-            spreadRadius: -6,
-          ),
-        ],
+        borderRadius: widget.borderRadius,
+        boxShadow: isDark
+            ? const [
+                BoxShadow(
+                  color: Color(0x66000000),
+                  blurRadius: 2,
+                  offset: Offset(0, 1),
+                ),
+                BoxShadow(
+                  color: Color(0x70000000),
+                  blurRadius: 20,
+                  offset: Offset(0, 8),
+                  spreadRadius: -6,
+                ),
+                BoxShadow(
+                  color: Color(0x52000000),
+                  blurRadius: 36,
+                  offset: Offset(0, 18),
+                  spreadRadius: -14,
+                ),
+              ]
+            : [
+                const BoxShadow(
+                  color: Color(0x0F0F172A),
+                  blurRadius: 3,
+                  offset: Offset(0, 1),
+                ),
+                BoxShadow(
+                  color: p.glassShadow,
+                  blurRadius: 26,
+                  offset: const Offset(0, 10),
+                  spreadRadius: -6,
+                ),
+              ],
       ),
       child: surface,
     );
   }
 }
 
-/// iOS 风格悬浮液态玻璃胶囊徽章
+/// Obsidian Prism 风格切面水晶胶囊徽章
 class LiquidGlassPill extends StatelessWidget {
   const LiquidGlassPill({
     super.key,
@@ -406,9 +790,9 @@ class LiquidGlassPill extends StatelessWidget {
         useBackdropBlur: true,
         blurSigma: 16,
         showShadow: true,
-        rimIntensity: 1.08,
+        rimIntensity: 1.1,
         color: Color.alphaBlend(
-          tint.withValues(alpha: isDark ? 0.20 : 0.12),
+          tint.withValues(alpha: isDark ? 0.18 : 0.11),
           p.glassFill,
         ),
         child: child,
@@ -424,7 +808,7 @@ class LiquidGlassPill extends StatelessWidget {
   }
 }
 
-/// iOS 风格真毛玻璃弹窗外壳
+/// Obsidian Prism 风格毛玻璃弹窗外壳
 class LiquidGlassDialog extends StatelessWidget {
   const LiquidGlassDialog({
     super.key,
@@ -462,7 +846,9 @@ class LiquidGlassDialog extends StatelessWidget {
       );
     }
 
-    final fill = isDark ? const Color(0xCC141B2B) : const Color(0xDBFFFFFF);
+    final fill = isDark
+        ? (p.isWarm ? const Color(0xDC1A1917) : const Color(0xDC131419))
+        : (p.isWarm ? const Color(0xE8FFFDF9) : const Color(0xE8FFFFFF));
     return Dialog(
       backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
@@ -473,9 +859,9 @@ class LiquidGlassDialog extends StatelessWidget {
         padding: padding,
         color: fill,
         useBackdropBlur: true,
-        blurSigma: 24,
+        blurSigma: 22,
         showShadow: true,
-        rimIntensity: 1.12,
+        rimIntensity: 1.15,
         rimStrokeWidth: 1.05,
         child: child,
       ),

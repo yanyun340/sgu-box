@@ -73,6 +73,40 @@ void main() {
             .a,
         1.0,
       );
+      expect(
+        AppTheme.light(
+          liquidGlass: true,
+          atmosphere: PrismAtmosphere.warmAlabaster,
+        ).extension<AppSurfacePalette>()!.isWarm,
+        isTrue,
+      );
+    });
+
+    test('PrismAtmosphereNotifier defaults to obsidianCaustics and persists selection', () async {
+      SharedPreferences.setMockInitialValues({});
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      expect(
+        container.read(prismAtmosphereProvider),
+        PrismAtmosphere.obsidianCaustics,
+      );
+      await container
+          .read(prismAtmosphereProvider.notifier)
+          .setAtmosphere(PrismAtmosphere.liquidMica);
+      expect(
+        container.read(prismAtmosphereProvider),
+        PrismAtmosphere.liquidMica,
+      );
+
+      final restored = ProviderContainer();
+      addTearDown(restored.dispose);
+      restored.read(prismAtmosphereProvider);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(
+        restored.read(prismAtmosphereProvider),
+        PrismAtmosphere.liquidMica,
+      );
     });
   });
 

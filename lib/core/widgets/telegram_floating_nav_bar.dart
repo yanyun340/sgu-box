@@ -57,6 +57,7 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
     ratio: 0.86,
   );
 
+  final GlobalKey _dockKey = GlobalKey();
   late final AnimationController _controller;
   late final ValueNotifier<double> _position;
   late final ValueNotifier<bool> _dragging;
@@ -100,6 +101,11 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
     _position.dispose();
     _dragging.dispose();
     super.dispose();
+  }
+
+  RenderBox? _resolveDockBox() {
+    final ro = _dockKey.currentContext?.findRenderObject();
+    return ro is RenderBox ? ro : null;
   }
 
   void _animateTo(double target) {
@@ -326,13 +332,16 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                                       _springTo(target.toDouble());
                                     },
                                     child: CustomPaint(
+                                      key: _dockKey,
                                       foregroundPainter: glassActive
                                           ? LiquidGlassRimPainter(
                                               borderRadius: outerBorderRadius,
                                               isDark: isDark,
+                                              isWarm: p.isWarm,
                                               strokeWidth: 1.05,
                                               intensity: 1.15,
                                               accentTint: p.primary,
+                                              resolveBox: _resolveDockBox,
                                             )
                                           : null,
                                       child: Container(

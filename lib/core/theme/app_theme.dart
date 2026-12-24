@@ -1,8 +1,9 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import '../motion/app_page_transitions.dart';
+import 'theme_controller.dart';
 
-/// 韶院盒子设计系统静态基础色与课程色板（对齐 Apple iOS HIG 语义色系）
+/// 韶院盒子设计系统静态基础色与课程色板（融合 Apple HIG 与 Obsidian Prism 光学色系）
 class AppColors {
   AppColors._();
 
@@ -46,7 +47,7 @@ class AppColors {
     Color(0xFF0369A1),
   ];
 
-  /// 深色模式课程色板（深底柔和色块 + 清晰亮色正文）
+  /// 深色模式课程色板（黑曜深底柔和色块 + 清晰亮色正文）
   static const List<Color> courseDarkBgPalette = [
     Color(0xFF162C4E),
     Color(0xFF123635),
@@ -68,7 +69,7 @@ class AppColors {
   ];
 }
 
-/// 亮/暗双模式自适应语义色板（晨雾琉璃浅色 / 午夜极光深色 + 经典纯色回退）
+/// 亮/暗双模式自适应语义色板（对标 Obsidian Prism 经典四套光学调色盘 + 经典纯色回退）
 @immutable
 class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
   const AppSurfacePalette({
@@ -91,6 +92,7 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
     required this.ambientBottom,
     required this.ambientAccent,
     this.liquidGlassEnabled = true,
+    this.atmosphere = PrismAtmosphere.obsidianCaustics,
   });
 
   final Color canvas;
@@ -112,28 +114,56 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
   final Color ambientBottom;
   final Color ambientAccent;
   final bool liquidGlassEnabled;
+  final PrismAtmosphere atmosphere;
 
-  /// 晨雾琉璃浅色液态玻璃色板：和谐柔和的冷瓷渐变 + 高通透纯白玻璃卡片
+  bool get isWarm => atmosphere == PrismAtmosphere.warmAlabaster;
+
+  /// Obsidian Prism · Daylight Crystal（浅色晶曜晴空）
   static const light = AppSurfacePalette(
-    canvas: Color(0xFFEAF0F9),
-    surface: Color(0xCCFFFFFF),
-    surfaceMuted: Color(0x6BE2E8F2),
-    surfaceElevated: Color(0xEBFFFFFF),
-    border: Color(0x160F172A),
-    textPrimary: Color(0xFF131A26),
-    textSecondary: Color(0xFF525D6E),
-    textTertiary: Color(0xFF8490A3),
-    primary: Color(0xFF007AFF),
-    primarySoft: Color(0x1A007AFF),
-    glassFill: Color(0xB8FFFFFF),
-    glassCardFill: Color(0xC4FFFFFF),
-    glassBorder: Color(0xF5FFFFFF),
+    canvas: Color(0xFFF4F7FB),
+    surface: Color(0xD4FFFFFF),
+    surfaceMuted: Color(0x8AE9EFF8),
+    surfaceElevated: Color(0xF5FFFFFF),
+    border: Color(0x1C0F172A),
+    textPrimary: Color(0xFF0F172A),
+    textSecondary: Color(0xFF334155),
+    textTertiary: Color(0xFF5B6B82),
+    primary: Color(0xFF2563EB),
+    primarySoft: Color(0x1C2563EB),
+    glassFill: Color(0xC9FFFFFF),
+    glassCardFill: Color(0xD1FFFFFF),
+    glassBorder: Color(0xF2FFFFFF),
     glassHighlight: Color(0xFFFFFFFF),
-    glassShadow: Color(0x140F172A),
-    ambientTop: Color(0xFFE1ECFA),
-    ambientBottom: Color(0xFFF3F2F9),
-    ambientAccent: Color(0xFF60A5FA),
+    glassShadow: Color(0x1C1E3A8A),
+    ambientTop: Color(0xFFE8EEF6),
+    ambientBottom: Color(0xFFF4F7FB),
+    ambientAccent: Color(0xFF4285F4),
     liquidGlassEnabled: true,
+    atmosphere: PrismAtmosphere.obsidianCaustics,
+  );
+
+  /// Obsidian Prism · Warm Alabaster（浅色暖玉宣纸）
+  static const warmLight = AppSurfacePalette(
+    canvas: Color(0xFFF6F4EE),
+    surface: Color(0xD6FFFDF9),
+    surfaceMuted: Color(0x8AEFECE3),
+    surfaceElevated: Color(0xF5FFFDF9),
+    border: Color(0x1D2A2014),
+    textPrimary: Color(0xFF1C1814),
+    textSecondary: Color(0xFF3F3830),
+    textTertiary: Color(0xFF645B50),
+    primary: Color(0xFFC25934),
+    primarySoft: Color(0x1CC25934),
+    glassFill: Color(0xCCFFFDF9),
+    glassCardFill: Color(0xD4FFFDF9),
+    glassBorder: Color(0xF2FFFDF9),
+    glassHighlight: Color(0xFFFFFDF9),
+    glassShadow: Color(0x1C443420),
+    ambientTop: Color(0xFFEBE6DC),
+    ambientBottom: Color(0xFFF6F4EE),
+    ambientAccent: Color(0xFFD97757),
+    liquidGlassEnabled: true,
+    atmosphere: PrismAtmosphere.warmAlabaster,
   );
 
   /// 经典纯色浅色色板（关闭液态玻璃时启用）
@@ -159,27 +189,52 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
     liquidGlassEnabled: false,
   );
 
-  /// 午夜极光深色液态玻璃色板：深邃蓝黑丝绒底 + 细腻熏黑玻璃卡片与柔和银边
+  /// Obsidian Prism · Obsidian Dark（深色熏黑曜石）
   static const dark = AppSurfacePalette(
-    canvas: Color(0xFF070B14),
-    surface: Color(0xB0151C2B),
-    surfaceMuted: Color(0x1EFFFFFF),
-    surfaceElevated: Color(0x30FFFFFF),
-    border: Color(0x24FFFFFF),
-    textPrimary: Color(0xFFF8FAFC),
-    textSecondary: Color(0xFFA9B4C7),
-    textTertiary: Color(0xFF7B879B),
-    primary: Color(0xFF0A84FF),
-    primarySoft: Color(0x280A84FF),
-    glassFill: Color(0xA6141B2B),
-    glassCardFill: Color(0xA8161E2E),
-    glassBorder: Color(0x47FFFFFF),
-    glassHighlight: Color(0x38FFFFFF),
+    canvas: Color(0xFF0B0B0E),
+    surface: Color(0xCC14151A),
+    surfaceMuted: Color(0x1FFFFFFF),
+    surfaceElevated: Color(0x33FFFFFF),
+    border: Color(0x1EDAE4FF),
+    textPrimary: Color(0xFFF2F2F5),
+    textSecondary: Color(0xFFC4C4CE),
+    textTertiary: Color(0xFF8A8A98),
+    primary: Color(0xFF669DF6),
+    primarySoft: Color(0x28669DF6),
+    glassFill: Color(0xBD131419),
+    glassCardFill: Color(0xC714151B),
+    glassBorder: Color(0x2EDAE4FF),
+    glassHighlight: Color(0x24FFFFFF),
     glassShadow: Color(0x9E000000),
-    ambientTop: Color(0xFF070D1C),
-    ambientBottom: Color(0xFF0A0E19),
-    ambientAccent: Color(0xFF2563EB),
+    ambientTop: Color(0xFF09090B),
+    ambientBottom: Color(0xFF0E0E11),
+    ambientAccent: Color(0xFF4285F4),
     liquidGlassEnabled: true,
+    atmosphere: PrismAtmosphere.obsidianCaustics,
+  );
+
+  /// Obsidian Prism · Warm Charcoal（深色暖炭黑曜）
+  static const warmDark = AppSurfacePalette(
+    canvas: Color(0xFF141413),
+    surface: Color(0xCC1C1B19),
+    surfaceMuted: Color(0x1EF5F0E6),
+    surfaceElevated: Color(0x30F5F0E6),
+    border: Color(0x1EF5F0E6),
+    textPrimary: Color(0xFFF2EFE9),
+    textSecondary: Color(0xFFCEC8BC),
+    textTertiary: Color(0xFFA39E93),
+    primary: Color(0xFFD97757),
+    primarySoft: Color(0x2AD97757),
+    glassFill: Color(0xBD1A1917),
+    glassCardFill: Color(0xC71B1A18),
+    glassBorder: Color(0x2CF5EBDC),
+    glassHighlight: Color(0x22FFF8EC),
+    glassShadow: Color(0xA3000000),
+    ambientTop: Color(0xFF10100F),
+    ambientBottom: Color(0xFF141413),
+    ambientAccent: Color(0xFFD97757),
+    liquidGlassEnabled: true,
+    atmosphere: PrismAtmosphere.warmAlabaster,
   );
 
   /// 经典纯黑 OLED 深色色板（关闭液态玻璃时启用）
@@ -226,6 +281,7 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
     Color? ambientBottom,
     Color? ambientAccent,
     bool? liquidGlassEnabled,
+    PrismAtmosphere? atmosphere,
   }) {
     return AppSurfacePalette(
       canvas: canvas ?? this.canvas,
@@ -247,6 +303,7 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
       ambientBottom: ambientBottom ?? this.ambientBottom,
       ambientAccent: ambientAccent ?? this.ambientAccent,
       liquidGlassEnabled: liquidGlassEnabled ?? this.liquidGlassEnabled,
+      atmosphere: atmosphere ?? this.atmosphere,
     );
   }
 
@@ -274,6 +331,7 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
       ambientAccent: Color.lerp(ambientAccent, other.ambientAccent, t)!,
       liquidGlassEnabled:
           t < 0.5 ? liquidGlassEnabled : other.liquidGlassEnabled,
+      atmosphere: t < 0.5 ? atmosphere : other.atmosphere,
     );
   }
 }
@@ -291,22 +349,36 @@ class AppTheme {
   static ThemeData light({
     bool liquidGlass = true,
     bool hasAmbientBackdrop = false,
-  }) =>
-      _build(
-        Brightness.light,
-        liquidGlass ? AppSurfacePalette.light : AppSurfacePalette.classicLight,
-        hasAmbientBackdrop: hasAmbientBackdrop && liquidGlass,
-      );
+    PrismAtmosphere atmosphere = PrismAtmosphere.obsidianCaustics,
+  }) {
+    final palette = !liquidGlass
+        ? AppSurfacePalette.classicLight
+        : (atmosphere == PrismAtmosphere.warmAlabaster
+            ? AppSurfacePalette.warmLight
+            : AppSurfacePalette.light.copyWith(atmosphere: atmosphere));
+    return _build(
+      Brightness.light,
+      palette,
+      hasAmbientBackdrop: hasAmbientBackdrop && liquidGlass,
+    );
+  }
 
   static ThemeData dark({
     bool liquidGlass = true,
     bool hasAmbientBackdrop = false,
-  }) =>
-      _build(
-        Brightness.dark,
-        liquidGlass ? AppSurfacePalette.dark : AppSurfacePalette.classicDark,
-        hasAmbientBackdrop: hasAmbientBackdrop && liquidGlass,
-      );
+    PrismAtmosphere atmosphere = PrismAtmosphere.obsidianCaustics,
+  }) {
+    final palette = !liquidGlass
+        ? AppSurfacePalette.classicDark
+        : (atmosphere == PrismAtmosphere.warmAlabaster
+            ? AppSurfacePalette.warmDark
+            : AppSurfacePalette.dark.copyWith(atmosphere: atmosphere));
+    return _build(
+      Brightness.dark,
+      palette,
+      hasAmbientBackdrop: hasAmbientBackdrop && liquidGlass,
+    );
+  }
 
   static ThemeData _build(
     Brightness brightness,
@@ -318,7 +390,9 @@ class AppTheme {
     final scaffoldBg = hasAmbientBackdrop ? Colors.transparent : p.canvas;
     final appBarBg = hasAmbientBackdrop ? Colors.transparent : p.canvas;
     final dialogGlassBg = glass
-        ? (isDark ? const Color(0xDB151C2B) : const Color(0xEBFFFFFF))
+        ? (isDark
+            ? (p.isWarm ? const Color(0xE81A1917) : const Color(0xE8131419))
+            : (p.isWarm ? const Color(0xF2FFFDF9) : const Color(0xF2FFFFFF)))
         : p.surface;
 
     final colorScheme = ColorScheme.fromSeed(
@@ -391,12 +465,7 @@ class AppTheme {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
           side: glass
-              ? BorderSide(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.12)
-                      : Colors.white.withValues(alpha: 0.85),
-                  width: 0.8,
-                )
+              ? BorderSide(color: p.border, width: 0.8)
               : (isDark
                   ? BorderSide(color: p.border, width: 0.5)
                   : BorderSide.none),
@@ -409,12 +478,7 @@ class AppTheme {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(26),
           side: glass
-              ? BorderSide(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.18)
-                      : Colors.white.withValues(alpha: 0.90),
-                  width: 0.9,
-                )
+              ? BorderSide(color: p.glassBorder, width: 0.9)
               : (isDark
                   ? BorderSide(color: p.border, width: 0.5)
                   : BorderSide.none),
@@ -452,8 +516,8 @@ class AppTheme {
           foregroundColor: p.primary,
           backgroundColor: glass
               ? (isDark
-                  ? Colors.white.withValues(alpha: 0.08)
-                  : Colors.white.withValues(alpha: 0.65))
+                  ? Colors.white.withValues(alpha: 0.06)
+                  : Colors.white.withValues(alpha: 0.72))
               : null,
           minimumSize: const Size(44, 46),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -492,8 +556,8 @@ class AppTheme {
         filled: true,
         fillColor: glass
             ? (isDark
-                ? Colors.white.withValues(alpha: 0.08)
-                : Colors.white.withValues(alpha: 0.72))
+                ? Colors.white.withValues(alpha: 0.07)
+                : Colors.white.withValues(alpha: 0.76))
             : (isDark ? p.surfaceMuted : const Color(0xFFF2F2F7)),
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
@@ -513,12 +577,7 @@ class AppTheme {
         shadowColor: p.glassShadow,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
-          side: BorderSide(
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.16)
-                : Colors.white.withValues(alpha: 0.92),
-            width: 0.85,
-          ),
+          side: BorderSide(color: p.glassBorder, width: 0.85),
         ),
         position: PopupMenuPosition.under,
         textStyle: TextStyle(
@@ -530,7 +589,7 @@ class AppTheme {
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: glass
-            ? (isDark ? const Color(0xE8171F30) : const Color(0xE81A2232))
+            ? (isDark ? const Color(0xEB15171F) : const Color(0xEB131826))
             : (isDark ? const Color(0xFF2C2C2E) : const Color(0xFF1C1C1E)),
         contentTextStyle: const TextStyle(
           color: Colors.white,
@@ -541,7 +600,7 @@ class AppTheme {
           borderRadius: BorderRadius.circular(16),
           side: glass
               ? BorderSide(
-                  color: Colors.white.withValues(alpha: 0.16),
+                  color: Colors.white.withValues(alpha: 0.14),
                   width: 0.75,
                 )
               : BorderSide.none,

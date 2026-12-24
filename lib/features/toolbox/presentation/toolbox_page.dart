@@ -41,6 +41,12 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
   ];
 
   static const _themeLabels = ['跟随系统', '浅色', '深色'];
+  static const _atmosphereModes = [
+    PrismAtmosphere.obsidianCaustics,
+    PrismAtmosphere.liquidMica,
+    PrismAtmosphere.warmAlabaster,
+  ];
+  static const _atmosphereLabels = ['黑曜焦散', '液态云母', '暖玉宣纸'];
 
   @override
   void initState() {
@@ -157,7 +163,10 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
     final automation = ref.watch(classAutomationProvider);
     final themeMode = ref.watch(themeModeProvider);
     final liquidGlass = ref.watch(liquidGlassProvider);
+    final atmosphere = ref.watch(prismAtmosphereProvider);
     final selectedThemeIdx = _themeModes.indexOf(themeMode).clamp(0, 2);
+    final selectedAtmosphereIdx =
+        _atmosphereModes.indexOf(atmosphere).clamp(0, 2);
     final startStr = DateFormat('yyyy-MM-dd').format(timetable.semesterStart);
 
     return Scaffold(
@@ -458,6 +467,19 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
                     ),
                   ],
                 ),
+                if (liquidGlass) ...[
+                  const SizedBox(height: 12),
+                  IosSlidingSegmentedControl(
+                    labels: _atmosphereLabels,
+                    selectedIndex: selectedAtmosphereIdx,
+                    height: 38,
+                    onSelected: (idx) {
+                      ref
+                          .read(prismAtmosphereProvider.notifier)
+                          .setAtmosphere(_atmosphereModes[idx]);
+                    },
+                  ),
+                ],
               ],
             ),
           ),

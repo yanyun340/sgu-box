@@ -41,6 +41,7 @@ class IosSlidingSegmentedControl extends StatelessWidget {
           ? LiquidGlassRimPainter(
               borderRadius: outerRadius,
               isDark: isDark,
+              isWarm: p.isWarm,
               strokeWidth: 0.85,
               intensity: 0.85,
               accentTint: p.primary,
@@ -53,7 +54,9 @@ class IosSlidingSegmentedControl extends StatelessWidget {
           color: glassActive
               ? (isDark
                   ? Colors.white.withValues(alpha: 0.08)
-                  : const Color(0x66DCE4F0))
+                  : (p.isWarm
+                      ? const Color(0x78E4DDD0)
+                      : const Color(0x66DCE4F0)))
               : p.surfaceMuted,
           borderRadius: outerRadius,
         ),
