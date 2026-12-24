@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/app_bottom_sheet.dart';
 import '../../../core/widgets/liquid_glass.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../../../core/widgets/telegram_floating_nav_bar.dart';
@@ -60,13 +61,8 @@ class _WaterShortcut extends ConsumerWidget {
   ) async {
     HapticFeedback.mediumImpact();
     final p = context.palette;
-    await showModalBottomSheet<void>(
+    await showAppModalBottomSheet<void>(
       context: context,
-      showDragHandle: true,
-      backgroundColor: p.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
       builder: (ctx) => SafeArea(
         top: false,
         child: Padding(

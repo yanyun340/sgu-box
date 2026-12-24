@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../core/motion/app_page_transitions.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/liquid_glass.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../../laundry/domain/laundry_machine.dart';
 import '../../laundry/presentation/laundry_controller.dart';
@@ -829,14 +830,26 @@ class _GlassBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final radius = BorderRadius.circular(borderRadius);
+    if (p.liquidGlassEnabled) {
+      return LiquidGlassSurface(
+        borderRadius: radius,
+        useBackdropBlur: true,
+        blurSigma: 20,
+        showShadow: true,
+        rimIntensity: 1.15,
+        color: p.glassFill,
+        child: child,
+      );
+    }
     return ClipRRect(
-      borderRadius: BorderRadius.circular(borderRadius),
+      borderRadius: radius,
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
         child: Container(
           decoration: BoxDecoration(
             color: p.surface.withValues(alpha: isDark ? 0.84 : 0.90),
-            borderRadius: BorderRadius.circular(borderRadius),
+            borderRadius: radius,
             border: Border.all(color: p.glassBorder, width: 0.8),
             boxShadow: [
               BoxShadow(
@@ -871,48 +884,70 @@ class _CategoryPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final isDark = context.isDark;
+    final glassActive = p.liquidGlassEnabled;
+    final pillRadius = BorderRadius.circular(99);
+    final Widget pillBody = AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
+      curve: Curves.easeOut,
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+      decoration: BoxDecoration(
+        color: selected
+            ? color.withValues(alpha: glassActive ? 0.88 : 1.0)
+            : (glassActive
+                ? p.glassFill
+                : p.surface.withValues(alpha: 0.92)),
+        borderRadius: pillRadius,
+        border: Border.all(
+          color: selected
+              ? (glassActive
+                  ? Colors.white.withValues(alpha: 0.55)
+                  : color)
+              : (glassActive ? p.glassBorder : p.border),
+          width: glassActive ? 1.0 : 1.0,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: (glassActive ? p.glassShadow : Colors.black)
+                .withValues(alpha: isDark ? 0.26 : 0.10),
+            blurRadius: glassActive ? 12 : 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(
+              icon,
+              size: 14,
+              color: selected ? Colors.white : color,
+            ),
+            const SizedBox(width: 4),
+          ],
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+              color: selected ? Colors.white : p.textPrimary,
+            ),
+          ),
+        ],
+      ),
+    );
     return GestureDetector(
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOut,
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-        decoration: BoxDecoration(
-          color: selected ? color : p.surface.withValues(alpha: 0.92),
-          borderRadius: BorderRadius.circular(99),
-          border: Border.all(
-            color: selected ? color : p.border,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.06),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              Icon(
-                icon,
-                size: 14,
-                color: selected ? Colors.white : color,
+      child: glassActive
+          ? ClipRRect(
+              borderRadius: pillRadius,
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                child: pillBody,
               ),
-              const SizedBox(width: 4),
-            ],
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                color: selected ? Colors.white : p.textPrimary,
-              ),
-            ),
-          ],
-        ),
-      ),
+            )
+          : pillBody,
     );
   }
 }

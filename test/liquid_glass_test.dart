@@ -58,7 +58,21 @@ void main() {
         flatDark.extension<AppSurfacePalette>()!.liquidGlassEnabled,
         isFalse,
       );
-      expect(flatDark.scaffoldBackgroundColor, AppSurfacePalette.dark.canvas);
+      expect(
+        flatDark.scaffoldBackgroundColor,
+        AppSurfacePalette.classicDark.canvas,
+      );
+      expect(
+        defaultLight.extension<AppSurfacePalette>()!.surface.a,
+        lessThan(1.0),
+      );
+      expect(
+        AppTheme.light(liquidGlass: false)
+            .extension<AppSurfacePalette>()!
+            .surface
+            .a,
+        1.0,
+      );
     });
   });
 
@@ -88,6 +102,17 @@ void main() {
                         labels: const ['选项一', '选项二'],
                         selectedIndex: selected,
                         onSelected: (i) => selected = i,
+                      ),
+                      FilledButton(
+                        onPressed: () {
+                          showDialog<void>(
+                            context: ctx,
+                            builder: (_) => const LiquidGlassDialog(
+                              child: Text('玻璃弹窗'),
+                            ),
+                          );
+                        },
+                        child: const Text('打开弹窗'),
                       ),
                       FilledButton(
                         onPressed: () {
@@ -130,6 +155,12 @@ void main() {
         expect(find.text('第 16 教学周'), findsOneWidget);
         expect(find.text('液态玻璃卡片'), findsOneWidget);
         expect(find.text('选项一'), findsOneWidget);
+
+        await tester.tap(find.text('打开弹窗'));
+        await tester.pumpAndSettle();
+        expect(find.text('玻璃弹窗'), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
 
         await tester.tap(find.text('打开弹层'));
         await tester.pumpAndSettle();

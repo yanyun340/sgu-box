@@ -209,23 +209,29 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
               return Column(
                 children: [
                   // 星期表头（左侧节次固定，右侧与网格同步横向滚动）
-                  Container(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    decoration: BoxDecoration(
-                      color: hasBg
-                          ? p.surface.withValues(alpha: 0.82)
-                          : (p.liquidGlassEnabled
-                              ? p.glassCardFill
-                              : p.surface),
-                      border: Border(
-                        bottom: BorderSide(
-                          color: p.liquidGlassEnabled
-                              ? p.glassBorder
-                              : p.border,
-                        ),
+                  ClipRect(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(
+                        sigmaX: p.liquidGlassEnabled ? 16 : 0,
+                        sigmaY: p.liquidGlassEnabled ? 16 : 0,
                       ),
-                    ),
-                    child: Row(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        decoration: BoxDecoration(
+                          color: hasBg
+                              ? p.surface.withValues(alpha: 0.78)
+                              : (p.liquidGlassEnabled
+                                  ? p.glassFill
+                                  : p.surface),
+                          border: Border(
+                            bottom: BorderSide(
+                              color: p.liquidGlassEnabled
+                                  ? p.glassBorder
+                                  : p.border,
+                            ),
+                          ),
+                        ),
+                        child: Row(
                       children: [
                         SizedBox(
                           width: _timeColumnWidth,
@@ -289,6 +295,8 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                       ],
                     ),
                   ),
+                ),
+              ),
                   // 课表主体网格（纵向滚 12 节，右侧横向滚 7 天）
                   Expanded(
                     child: SingleChildScrollView(
@@ -1007,7 +1015,24 @@ class _TimetableCourseBlockState extends State<_TimetableCourseBlock> {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    final highContrast = MediaQuery.maybeOf(context)?.highContrast ?? false;
+    final glassActive = p.liquidGlassEnabled && !highContrast;
+    final radius = BorderRadius.circular(11);
+    final glassBg = glassActive
+        ? widget.bg.withValues(
+            alpha: (widget.bg.a * (widget.isDark ? 0.78 : 0.84))
+                .clamp(0.45, 0.92),
+          )
+        : widget.bg;
+    final sheenTop = glassActive
+        ? Color.alphaBlend(
+            Colors.white.withValues(alpha: widget.isDark ? 0.14 : 0.44),
+            glassBg,
+          )
+        : glassBg;
+
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTapDown: (_) => setState(() => _pressed = true),
@@ -1022,17 +1047,37 @@ class _TimetableCourseBlockState extends State<_TimetableCourseBlock> {
         duration: Duration(milliseconds: _pressed ? 100 : 170),
         curve: const Cubic(0.23, 1.0, 0.32, 1.0),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(11),
-          child: Container(
-            padding: const EdgeInsets.all(6),
-            decoration: BoxDecoration(
-              color: widget.bg,
-              borderRadius: BorderRadius.circular(11),
-              border: Border.all(
-                color: widget.fg.withValues(alpha: widget.isDark ? 0.34 : 0.2),
-                width: 0.75,
+          borderRadius: radius,
+          child: CustomPaint(
+            foregroundPainter: glassActive
+                ? LiquidGlassRimPainter(
+                    borderRadius: radius,
+                    isDark: widget.isDark,
+                    strokeWidth: 0.9,
+                    intensity: 0.85,
+                    accentTint: widget.fg,
+                  )
+                : null,
+            child: Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: glassActive ? null : widget.bg,
+                gradient: glassActive
+                    ? LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [sheenTop, glassBg],
+                      )
+                    : null,
+                borderRadius: radius,
+                border: glassActive
+                    ? null
+                    : Border.all(
+                        color: widget.fg
+                            .withValues(alpha: widget.isDark ? 0.34 : 0.2),
+                        width: 0.75,
+                      ),
               ),
-            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1069,6 +1114,7 @@ class _TimetableCourseBlockState extends State<_TimetableCourseBlock> {
           ),
         ),
       ),
+    ),
     );
   }
 }

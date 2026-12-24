@@ -32,7 +32,7 @@ Future<T?> showAppModalBottomSheet<T>({
     isDismissible: isDismissible,
     enableDrag: enableDrag,
     clipBehavior: Clip.antiAlias,
-    barrierColor: Colors.black.withValues(alpha: isDark ? 0.50 : 0.36),
+    barrierColor: Colors.black.withValues(alpha: isDark ? 0.48 : 0.28),
     backgroundColor:
         glassActive ? Colors.transparent : (backgroundColor ?? p.surface),
     sheetAnimationStyle: AnimationStyle(
@@ -55,12 +55,14 @@ Future<T?> showAppModalBottomSheet<T>({
                 Padding(
                   padding: const EdgeInsets.only(top: 10, bottom: 8),
                   child: Container(
-                    width: 38,
+                    width: 40,
                     height: 5,
                     decoration: BoxDecoration(
-                      color: ctx.palette.textTertiary.withValues(
-                        alpha: glassActive ? 0.44 : 0.36,
-                      ),
+                      color: glassActive
+                          ? (isDark
+                              ? Colors.white.withValues(alpha: 0.36)
+                              : Colors.black.withValues(alpha: 0.22))
+                          : ctx.palette.textTertiary.withValues(alpha: 0.36),
                       borderRadius: BorderRadius.circular(99),
                     ),
                   ),
@@ -72,23 +74,23 @@ Future<T?> showAppModalBottomSheet<T>({
       if (!glassActive) return content;
 
       final sheetFill = isDark
-          ? const Color(0xD6181C26)
-          : const Color(0xDEFFFFFF);
+          ? const Color(0xB3121A2E)
+          : const Color(0xB8FFFFFF);
       final topSheen = Color.alphaBlend(
-        p.glassHighlight.withValues(alpha: isDark ? 0.14 : 0.50),
+        p.glassHighlight.withValues(alpha: isDark ? 0.20 : 0.62),
         sheetFill,
       );
 
       return ClipRRect(
         borderRadius: sheetRadius,
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+          filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
           child: CustomPaint(
             foregroundPainter: LiquidGlassRimPainter(
               borderRadius: sheetRadius,
               isDark: isDark,
-              strokeWidth: 1.1,
-              intensity: 1.15,
+              strokeWidth: 1.25,
+              intensity: 1.22,
               accentTint: p.primary,
             ),
             child: DecoratedBox(
@@ -97,7 +99,7 @@ Future<T?> showAppModalBottomSheet<T>({
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  stops: const [0.0, 0.25, 1.0],
+                  stops: const [0.0, 0.22, 1.0],
                   colors: [topSheen, sheetFill, sheetFill],
                 ),
               ),
@@ -182,13 +184,13 @@ class AppBottomSheetScaffold extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: glassActive
                       ? (isDark
-                          ? const Color(0x661C202B)
-                          : const Color(0x99FFFFFF))
+                          ? const Color(0x52162036)
+                          : const Color(0x7AFFFFFF))
                       : p.surface,
                   border: Border(
                     top: BorderSide(
                       color: glassActive ? p.glassBorder : p.border,
-                      width: 0.6,
+                      width: 0.7,
                     ),
                   ),
                 ),

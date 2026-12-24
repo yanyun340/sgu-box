@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import '../theme/app_theme.dart';
 import 'liquid_glass.dart';
 
-/// iOS 风格克制按压触感卡片（按下 100ms / 回弹 170ms 非对称缓动 + iOS 26 液态玻璃 / Inset Grouped 双模式）
+/// iOS 风格克制按压触感卡片（按下 100ms / 回弹 170ms 非对称缓动 + iOS 26 全局液态玻璃 / 经典纯色双模式）
 class TactileCard extends StatefulWidget {
   const TactileCard({
     super.key,
@@ -26,7 +26,7 @@ class TactileCard extends StatefulWidget {
   final double borderRadius;
   final Color? borderColor;
 
-  /// 默认浅色模式无生硬描边（液态玻璃模式使用方向高光描边；经典深色模式带 0.5pt 柔和细边）
+  /// 默认浅色模式无生硬描边（液态玻璃模式使用方向棱镜高光描边；经典深色模式带 0.5pt 柔和细边）
   final bool? showBorder;
   final bool enableHaptic;
 
@@ -49,12 +49,18 @@ class _TactileCardState extends State<TactileCard> {
     final radius = BorderRadius.circular(widget.borderRadius);
 
     final Widget surface;
-    if (glassActive && widget.color == null && widget.borderColor == null) {
+    if (glassActive && widget.borderColor == null) {
+      final Color? tintedGlass = widget.color?.withValues(
+        alpha: widget.color!.a.clamp(0.0, isDark ? 0.72 : 0.78),
+      );
       surface = LiquidGlassSurface(
         borderRadius: radius,
         padding: widget.padding,
-        useBackdropBlur: false,
+        color: tintedGlass,
+        useBackdropBlur: true,
+        blurSigma: 18,
         showShadow: true,
+        rimIntensity: 1.08,
         pressed: _pressed && interactive,
         child: widget.child,
       );
@@ -68,7 +74,7 @@ class _TactileCardState extends State<TactileCard> {
               baseColor,
             )
           : baseColor;
-      Widget box = Container(
+      surface = Container(
         padding: widget.padding,
         decoration: BoxDecoration(
           color: displayColor,
@@ -82,19 +88,6 @@ class _TactileCardState extends State<TactileCard> {
         ),
         child: widget.child,
       );
-      if (glassActive && widget.borderColor == null && widget.showBorder != false) {
-        box = CustomPaint(
-          foregroundPainter: LiquidGlassRimPainter(
-            borderRadius: radius,
-            isDark: isDark,
-            strokeWidth: 0.9,
-            intensity: 0.78,
-            accentTint: p.primary,
-          ),
-          child: box,
-        );
-      }
-      surface = box;
     }
 
     return GestureDetector(

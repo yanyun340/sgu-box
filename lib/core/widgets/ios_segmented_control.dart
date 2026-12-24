@@ -1,12 +1,10 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/app_theme.dart';
 import 'liquid_glass.dart';
 
-/// Apple iOS 风格平滑滑动分段控件
-/// - 支持独立切换模式，或绑定 PageController 实现跟手滑动 + 文字连续插值
-/// - 满足 HIG 44pt 最小触控高度与同心圆角（外 12 / padding 3 / 滑块 9）
-/// - 深色模式下选中滑块（surfaceElevated）明确亮于底槽（surfaceMuted），层次不反转
+/// Apple iOS 风格平滑滑动分段控件（全面升级 iOS 26 液态玻璃折射槽 + 水晶滑块）
 class IosSlidingSegmentedControl extends StatelessWidget {
   const IosSlidingSegmentedControl({
     super.key,
@@ -24,9 +22,9 @@ class IosSlidingSegmentedControl extends StatelessWidget {
   final double height;
 
   static const Curve _easeOutCurve = Cubic(0.23, 1.0, 0.32, 1.0);
-  static const double _outerRadius = 12;
-  static const double _padding = 3;
-  static const double _thumbRadius = _outerRadius - _padding; // 同心圆角 9
+  static const double _outerRadius = 14;
+  static const double _padding = 3.5;
+  static const double _thumbRadius = _outerRadius - _padding; // 同心圆角 10.5
 
   @override
   Widget build(BuildContext context) {
@@ -39,13 +37,13 @@ class IosSlidingSegmentedControl extends StatelessWidget {
     final outerRadius = BorderRadius.circular(_outerRadius);
     final thumbRadius = BorderRadius.circular(_thumbRadius);
 
-    return CustomPaint(
+    Widget track = CustomPaint(
       foregroundPainter: glassActive
           ? LiquidGlassRimPainter(
               borderRadius: outerRadius,
               isDark: isDark,
-              strokeWidth: 0.9,
-              intensity: 0.82,
+              strokeWidth: 1.05,
+              intensity: 0.95,
               accentTint: p.primary,
             )
           : null,
@@ -55,8 +53,8 @@ class IosSlidingSegmentedControl extends StatelessWidget {
         decoration: BoxDecoration(
           color: glassActive
               ? (isDark
-                  ? Colors.white.withValues(alpha: 0.08)
-                  : Colors.white.withValues(alpha: 0.46))
+                  ? Colors.white.withValues(alpha: 0.10)
+                  : Colors.white.withValues(alpha: 0.38))
               : p.surfaceMuted,
           borderRadius: outerRadius,
         ),
@@ -69,8 +67,8 @@ class IosSlidingSegmentedControl extends StatelessWidget {
                   ? LiquidGlassRimPainter(
                       borderRadius: thumbRadius,
                       isDark: isDark,
-                      strokeWidth: 0.95,
-                      intensity: 1.12,
+                      strokeWidth: 1.05,
+                      intensity: 1.25,
                       accentTint: p.primary,
                     )
                   : null,
@@ -85,12 +83,12 @@ class IosSlidingSegmentedControl extends StatelessWidget {
                           end: Alignment.bottomRight,
                           colors: isDark
                               ? [
-                                  Colors.white.withValues(alpha: 0.22),
-                                  Colors.white.withValues(alpha: 0.11),
+                                  Colors.white.withValues(alpha: 0.28),
+                                  p.primary.withValues(alpha: 0.20),
                                 ]
                               : [
                                   Colors.white.withValues(alpha: 0.96),
-                                  Colors.white.withValues(alpha: 0.80),
+                                  Colors.white.withValues(alpha: 0.72),
                                 ],
                         )
                       : null,
@@ -103,124 +101,133 @@ class IosSlidingSegmentedControl extends StatelessWidget {
                       : null,
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(
-                        alpha: isDark ? 0.32 : 0.08,
-                      ),
-                      blurRadius: glassActive ? 8 : 6,
-                      offset: const Offset(0, 1.5),
+                      color: (glassActive ? p.glassShadow : Colors.black)
+                          .withValues(alpha: isDark ? 0.36 : 0.12),
+                      blurRadius: glassActive ? 10 : 6,
+                      offset: const Offset(0, 2),
                     ),
                   ],
                 ),
               ),
             );
 
-          if (pageController != null) {
-            return AnimatedBuilder(
-              animation: pageController!,
-              builder: (context, _) {
-                double page = selectedIndex.toDouble();
-                if (pageController!.hasClients &&
-                    pageController!.position.hasContentDimensions) {
-                  page = (pageController!.page ?? page)
-                      .clamp(0.0, (count - 1).toDouble());
-                }
-                return Stack(
-                  children: [
-                    Transform.translate(
-                      offset: Offset(page * segmentWidth, 0),
-                      child: thumbBox,
-                    ),
-                    Row(
-                      children: List.generate(count, (index) {
-                        final factor =
-                            (1.0 - (page - index).abs()).clamp(0.0, 1.0);
-                        final color = Color.lerp(
-                          p.textSecondary,
-                          p.textPrimary,
-                          factor,
-                        )!;
-                        return Expanded(
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () {
-                              if (index != selectedIndex) {
-                                HapticFeedback.selectionClick();
-                              }
-                              onSelected(index);
-                            },
-                            child: Center(
-                              child: Text(
-                                labels[index],
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: factor > 0.5
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
-                                  color: color,
+            if (pageController != null) {
+              return AnimatedBuilder(
+                animation: pageController!,
+                builder: (context, _) {
+                  double page = selectedIndex.toDouble();
+                  if (pageController!.hasClients &&
+                      pageController!.position.hasContentDimensions) {
+                    page = (pageController!.page ?? page)
+                        .clamp(0.0, (count - 1).toDouble());
+                  }
+                  return Stack(
+                    children: [
+                      Transform.translate(
+                        offset: Offset(page * segmentWidth, 0),
+                        child: thumbBox,
+                      ),
+                      Row(
+                        children: List.generate(count, (index) {
+                          final factor =
+                              (1.0 - (page - index).abs()).clamp(0.0, 1.0);
+                          final color = Color.lerp(
+                            p.textSecondary,
+                            p.textPrimary,
+                            factor,
+                          )!;
+                          return Expanded(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () {
+                                if (index != selectedIndex) {
+                                  HapticFeedback.selectionClick();
+                                }
+                                onSelected(index);
+                              },
+                              child: Center(
+                                child: Text(
+                                  labels[index],
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: factor > 0.5
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: color,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        );
-                      }),
-                    ),
-                  ],
-                );
-              },
-            );
-          }
+                          );
+                        }),
+                      ),
+                    ],
+                  );
+                },
+              );
+            }
 
-          return Stack(
-            children: [
-              AnimatedSlide(
-                offset: Offset(selectedIndex.toDouble(), 0),
-                duration: reduceMotion
-                    ? Duration.zero
-                    : const Duration(milliseconds: 220),
-                curve: _easeOutCurve,
-                child: thumbBox,
-              ),
-              Row(
-                children: List.generate(count, (index) {
-                  final active = index == selectedIndex;
-                  return Expanded(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () {
-                        if (!active) {
-                          HapticFeedback.selectionClick();
-                          onSelected(index);
-                        }
-                      },
-                      child: Center(
-                        child: AnimatedDefaultTextStyle(
-                          duration: reduceMotion
-                              ? Duration.zero
-                              : const Duration(milliseconds: 160),
-                          curve: _easeOutCurve,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight:
-                                active ? FontWeight.w700 : FontWeight.w500,
-                            color: active ? p.textPrimary : p.textSecondary,
-                          ),
-                          child: Text(
-                            labels[index],
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+            return Stack(
+              children: [
+                AnimatedSlide(
+                  offset: Offset(selectedIndex.toDouble(), 0),
+                  duration: reduceMotion
+                      ? Duration.zero
+                      : const Duration(milliseconds: 220),
+                  curve: _easeOutCurve,
+                  child: thumbBox,
+                ),
+                Row(
+                  children: List.generate(count, (index) {
+                    final active = index == selectedIndex;
+                    return Expanded(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          if (!active) {
+                            HapticFeedback.selectionClick();
+                            onSelected(index);
+                          }
+                        },
+                        child: Center(
+                          child: AnimatedDefaultTextStyle(
+                            duration: reduceMotion
+                                ? Duration.zero
+                                : const Duration(milliseconds: 160),
+                            curve: _easeOutCurve,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight:
+                                  active ? FontWeight.w700 : FontWeight.w500,
+                              color: active ? p.textPrimary : p.textSecondary,
+                            ),
+                            child: Text(
+                              labels[index],
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  );
-                }),
-              ),
-            ],
-          );
-        },
+                    );
+                  }),
+                ),
+              ],
+            );
+          },
+        ),
       ),
+    );
+
+    if (!glassActive) return track;
+
+    return ClipRRect(
+      borderRadius: outerRadius,
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: track,
       ),
     );
   }

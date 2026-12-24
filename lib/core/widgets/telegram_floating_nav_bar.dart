@@ -177,7 +177,7 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
     final highContrast = MediaQuery.maybeOf(context)?.highContrast ?? false;
     final glassActive = p.liquidGlassEnabled && !highContrast;
 
-    final double blurSigma = highContrast ? 0 : (glassActive ? 24 : 18);
+    final double blurSigma = highContrast ? 0 : (glassActive ? 28 : 18);
     final Color baseFill = highContrast
         ? p.surface
         : (glassActive ? p.glassFill : p.surface.withValues(alpha: 0.92));
@@ -224,13 +224,23 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      stops: const [0.0, 0.36, 0.78, 1.0],
-                      colors: [
-                        p.canvas.withValues(alpha: 0.0),
-                        p.canvas.withValues(alpha: isDark ? 0.52 : 0.62),
-                        p.canvas.withValues(alpha: isDark ? 0.88 : 0.90),
-                        p.canvas.withValues(alpha: 0.98),
-                      ],
+                      stops: const [0.0, 0.38, 0.78, 1.0],
+                      colors: glassActive
+                          ? [
+                              p.ambientBottom.withValues(alpha: 0.0),
+                              p.ambientBottom
+                                  .withValues(alpha: isDark ? 0.18 : 0.16),
+                              p.ambientBottom
+                                  .withValues(alpha: isDark ? 0.42 : 0.34),
+                              p.ambientBottom
+                                  .withValues(alpha: isDark ? 0.62 : 0.50),
+                            ]
+                          : [
+                              p.canvas.withValues(alpha: 0.0),
+                              p.canvas.withValues(alpha: isDark ? 0.52 : 0.62),
+                              p.canvas.withValues(alpha: isDark ? 0.88 : 0.90),
+                              p.canvas.withValues(alpha: 0.98),
+                            ],
                     ),
                   ),
                 ),
