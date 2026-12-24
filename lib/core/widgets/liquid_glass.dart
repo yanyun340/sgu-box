@@ -6,9 +6,10 @@ import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_controller.dart';
 
-/// 全局零重建指针光场（对标 Obsidian Prism `prism-rim-canvas.js`）：
+/// 全局零重建指针光场 + 单实例共享动态时钟（对标 Obsidian Prism `prism-rim-canvas.js` & `master-shaders.js`）：
 /// - 顶层 `LiquidGlassAmbientBackdrop` 仅写入 `ValueNotifier`，绝不触发任何 Widget 重建
-/// - 卡片与浮层的 `LiquidGlassRimPainter` 通过 `repaint` 订阅，仅对距指尖 <=180dp 的卡片绘制 2D 棱镜光谱高光边
+/// - 全 App 共享单一 ~30fps `Timer.periodic`（引用计数管理，主壳与二级页面无缝衔接同一光学相位，不占 120Hz VSync）
+/// - 卡片与浮层的 `LiquidGlassRimPainter` 通过 `repaint` 订阅，仅对距指尖 <=175dp 的卡片绘制 2D 棱镜光谱高光边
 class PrismPointerField {
   PrismPointerField._();
 
@@ -17,12 +18,88 @@ class PrismPointerField {
   final ValueNotifier<Offset?> globalPos = ValueNotifier<Offset?>(null);
   final ValueNotifier<double> strength = ValueNotifier<double>(0.0);
   final ValueNotifier<Offset> parallax = ValueNotifier<Offset>(Offset.zero);
+  final ValueNotifier<double> ambientTimeSec = ValueNotifier<double>(0.0);
 
   ui.FragmentProgram? _backdropProgram;
   bool _loading = false;
   final ValueNotifier<bool> shaderReady = ValueNotifier<bool>(false);
 
+  Offset _targetParallax = Offset.zero;
+  int _clockHolders = 0;
+  bool _inForeground = true;
+  Timer? _ambientTimer;
+  final Stopwatch _ambientClock = Stopwatch();
+  AppLifecycleListener? _lifecycle;
+
   ui.FragmentProgram? get backdropProgram => _backdropProgram;
+
+  @visibleForTesting
+  int get activeClockHolders => _clockHolders;
+
+  void setTargetParallax(Offset target) {
+    _targetParallax = Offset(
+      target.dx.clamp(-1.0, 1.0),
+      target.dy.clamp(-1.0, 1.0),
+    );
+  }
+
+  void clearTargetParallax() {
+    _targetParallax = Offset.zero;
+  }
+
+  void ensureLifecycleListener() {
+    if (_lifecycle != null || kIsWeb) return;
+    if (WidgetsBinding.instance.runtimeType.toString().contains('Test')) return;
+    try {
+      _lifecycle = AppLifecycleListener(
+        onResume: () => setForeground(true),
+        onInactive: () => setForeground(false),
+        onPause: () => setForeground(false),
+        onHide: () => setForeground(false),
+      );
+    } catch (_) {}
+  }
+
+  void setForeground(bool inForeground) {
+    if (_inForeground == inForeground) return;
+    _inForeground = inForeground;
+    _syncGlobalTimer();
+  }
+
+  void acquireClock() {
+    _clockHolders++;
+    _syncGlobalTimer();
+  }
+
+  void releaseClock() {
+    if (_clockHolders > 0) {
+      _clockHolders--;
+    }
+    _syncGlobalTimer();
+  }
+
+  void _syncGlobalTimer() {
+    final shouldRun = _clockHolders > 0 && _inForeground;
+    if (shouldRun && _ambientTimer == null) {
+      _ambientClock.start();
+      _ambientTimer = Timer.periodic(const Duration(milliseconds: 33), (_) {
+        ambientTimeSec.value = _ambientClock.elapsedMilliseconds / 1000.0;
+        final cur = parallax.value;
+        final next = Offset(
+          cur.dx + (_targetParallax.dx - cur.dx) * 0.14,
+          cur.dy + (_targetParallax.dy - cur.dy) * 0.14,
+        );
+        if ((next.dx - cur.dx).abs() > 0.0004 ||
+            (next.dy - cur.dy).abs() > 0.0004) {
+          parallax.value = next;
+        }
+      });
+    } else if (!shouldRun && _ambientTimer != null) {
+      _ambientTimer?.cancel();
+      _ambientTimer = null;
+      _ambientClock.stop();
+    }
+  }
 
   Future<void> warmUpBackdropShader() async {
     if (_backdropProgram != null || _loading) return;
@@ -74,11 +151,7 @@ class LiquidGlassAmbientBackdrop extends StatefulWidget {
 class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
     with SingleTickerProviderStateMixin {
   late final AnimationController _decayCtrl;
-  Timer? _ambientTimer;
-  final Stopwatch _clock = Stopwatch();
-  final ValueNotifier<double> _timeSec = ValueNotifier<double>(0.0);
-  AppLifecycleListener? _lifecycle;
-  bool _inForeground = true;
+  bool _holdingClock = false;
   int _activePointers = 0;
 
   bool get _isTestBinding =>
@@ -87,7 +160,9 @@ class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
   @override
   void initState() {
     super.initState();
-    PrismPointerField.instance.warmUpBackdropShader();
+    final field = PrismPointerField.instance;
+    field.warmUpBackdropShader();
+    field.ensureLifecycleListener();
 
     _decayCtrl = AnimationController(
       vsync: this,
@@ -96,38 +171,23 @@ class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
     )..addListener(() {
         PrismPointerField.instance.strength.value = _decayCtrl.value;
       });
-
-    if (!kIsWeb && !_isTestBinding) {
-      try {
-        _lifecycle = AppLifecycleListener(
-          onResume: () {
-            _inForeground = true;
-            _syncTimer();
-          },
-          onInactive: () {
-            _inForeground = false;
-            _syncTimer();
-          },
-          onPause: () {
-            _inForeground = false;
-            _syncTimer();
-          },
-          onHide: () {
-            _inForeground = false;
-            _syncTimer();
-          },
-        );
-      } catch (_) {}
-    }
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _syncTimer();
+    _syncClock();
   }
 
-  void _syncTimer() {
+  @override
+  void didUpdateWidget(covariant LiquidGlassAmbientBackdrop oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.forcePaint != widget.forcePaint) {
+      _syncClock();
+    }
+  }
+
+  void _syncClock() {
     if (!mounted) return;
     final p = context.palette;
     final mq = MediaQuery.maybeOf(context);
@@ -135,39 +195,33 @@ class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
     final highContrast = mq?.highContrast ?? false;
     final nested =
         !widget.forcePaint && _LiquidGlassBackdropScope.isActive(context);
-    // 仅根背板以 ~30fps Timer 驱动（不占 120Hz VSync 唤醒），退后台/减动效/单测 0fps 休眠
-    final shouldRun = !_isTestBinding &&
+    // 任意处于激活状态的顶层/独立页面背板均持有全局共享 30fps 时钟（单实例引用计数，不重复创建 Timer）
+    final shouldHold = !_isTestBinding &&
         p.liquidGlassEnabled &&
         !highContrast &&
         !reduceMotion &&
-        _inForeground &&
-        !nested &&
-        !widget.forcePaint;
+        !nested;
 
-    if (shouldRun && _ambientTimer == null) {
-      _clock.start();
-      _ambientTimer = Timer.periodic(const Duration(milliseconds: 33), (_) {
-        if (!mounted) return;
-        _timeSec.value = _clock.elapsedMilliseconds / 1000.0;
-      });
-    } else if (!shouldRun && _ambientTimer != null) {
-      _ambientTimer?.cancel();
-      _ambientTimer = null;
-      _clock.stop();
+    if (shouldHold && !_holdingClock) {
+      _holdingClock = true;
+      PrismPointerField.instance.acquireClock();
+    } else if (!shouldHold && _holdingClock) {
+      _holdingClock = false;
+      PrismPointerField.instance.releaseClock();
     }
   }
 
   @override
   void dispose() {
-    _ambientTimer?.cancel();
-    _ambientTimer = null;
-    _clock.stop();
-    _lifecycle?.dispose();
+    if (_holdingClock) {
+      _holdingClock = false;
+      PrismPointerField.instance.releaseClock();
+    }
     if (_activePointers > 0) {
       PrismPointerField.instance.strength.value = 0.0;
+      PrismPointerField.instance.clearTargetParallax();
     }
     _decayCtrl.dispose();
-    _timeSec.dispose();
     super.dispose();
   }
 
@@ -176,10 +230,7 @@ class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
     if (size == null || size.width <= 0 || size.height <= 0) return;
     final nx = ((globalPos.dx / size.width) - 0.5) * 2.0;
     final ny = ((globalPos.dy / size.height) - 0.5) * 2.0;
-    PrismPointerField.instance.parallax.value = Offset(
-      nx.clamp(-1.0, 1.0),
-      ny.clamp(-1.0, 1.0),
-    );
+    PrismPointerField.instance.setTargetParallax(Offset(nx, ny));
   }
 
   void _onPointerDown(PointerDownEvent e) {
@@ -204,6 +255,7 @@ class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
     _activePointers = math.max(0, _activePointers - 1);
     if (_activePointers == 0) {
       _decayCtrl.animateBack(0.0, curve: Curves.easeOutCubic);
+      PrismPointerField.instance.clearTargetParallax();
     }
   }
 
@@ -240,7 +292,7 @@ class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
                     painter: _PrismWorldBackdropPainter(
                       isDark: isDark,
                       atmosphere: p.atmosphere,
-                      timeListenable: _timeSec,
+                      timeListenable: field.ambientTimeSec,
                       parallaxListenable: field.parallax,
                       shaderReadyListenable: field.shaderReady,
                     ),
@@ -336,15 +388,21 @@ class _PrismWorldBackdropPainter extends CustomPainter {
     }
 
     drawOrb(
-      Offset(size.width * 0.22, size.height * 0.14),
-      shortSide * 0.85,
-      accent.withValues(alpha: isDark ? 0.22 : 0.16),
+      Offset(
+        size.width * (0.30 + math.sin(t * 0.42) * 0.22 + ptr.dx * 0.06),
+        size.height * (0.20 + math.cos(t * 0.34) * 0.16 - ptr.dy * 0.05),
+      ),
+      shortSide * 0.88,
+      accent.withValues(alpha: isDark ? 0.28 : 0.22),
     );
     drawOrb(
-      Offset(size.width * 0.82, size.height * 0.62),
-      shortSide * 0.78,
+      Offset(
+        size.width * (0.72 + math.cos(t * 0.37) * 0.22 - ptr.dx * 0.05),
+        size.height * (0.64 + math.sin(t * 0.45) * 0.18 + ptr.dy * 0.04),
+      ),
+      shortSide * 0.80,
       (isWarm ? const Color(0xFFF6BD60) : const Color(0xFF9B72CB))
-          .withValues(alpha: isDark ? 0.16 : 0.12),
+          .withValues(alpha: isDark ? 0.22 : 0.18),
     );
   }
 

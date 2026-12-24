@@ -108,6 +108,26 @@ void main() {
         PrismAtmosphere.liquidMica,
       );
     });
+
+    test('PrismPointerField shared ambient clock ticks when acquired and stops when released', () async {
+      final field = PrismPointerField.instance;
+      final before = field.ambientTimeSec.value;
+      field.setTargetParallax(const Offset(0.8, -0.6));
+      field.acquireClock();
+      try {
+        expect(field.activeClockHolders, greaterThanOrEqualTo(1));
+        await Future<void>.delayed(const Duration(milliseconds: 90));
+        expect(field.ambientTimeSec.value, greaterThan(before));
+        expect(field.parallax.value.dx, greaterThan(0.0));
+      } finally {
+        field.clearTargetParallax();
+        field.releaseClock();
+      }
+      expect(field.activeClockHolders, 0);
+      final pausedAt = field.ambientTimeSec.value;
+      await Future<void>.delayed(const Duration(milliseconds: 70));
+      expect(field.ambientTimeSec.value, pausedAt);
+    });
   });
 
   group('Liquid Glass widgets', () {
