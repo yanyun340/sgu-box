@@ -38,8 +38,11 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
       'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 
-  /// 三个平台共享同一紧凑视觉舞台高度，左右滑动切换时保持完全平行、零高度跳动
-  static const double _cardStageHeight = 356;
+  /// 三个平台共享同一等高视觉舞台：适当放大码区面积，左右滑动切换时保持完全平行、零高度跳动
+  double _cardStageHeight(BuildContext context) {
+    final screenH = MediaQuery.sizeOf(context).height;
+    return (screenH * 0.48).clamp(396.0, 456.0);
+  }
 
   late final PageController _pageController;
   final NativeTimetableFilePicker _filePicker =
@@ -142,6 +145,11 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
               await PddWebViewSession.syncCookiesAndFlush(
                 controller: pddController,
               );
+              await PddWebViewSession.applyHorizontalCodeLayout(pddController);
+              Future<void>.delayed(const Duration(milliseconds: 450), () {
+                if (!mounted) return;
+                PddWebViewSession.applyHorizontalCodeLayout(pddController);
+              });
             }
           },
         ),
@@ -1002,9 +1010,9 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
 
     return ListView(
       padding: EdgeInsets.fromLTRB(
-        16,
+        12,
         2,
-        16,
+        12,
         TelegramFloatingNavBar.totalBottomInset(context),
       ),
       children: [
@@ -1036,41 +1044,44 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     return TactileCard(
       onTap: onTap,
       onDoubleTap: onDoubleTap,
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+      padding: const EdgeInsets.fromLTRB(10, 10, 10, 12),
       borderRadius: 22,
       child: Column(
         children: [
           SizedBox(
             height: 36,
-            child: Row(
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: dotColor,
-                    shape: BoxShape.circle,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: dotColor,
+                      shape: BoxShape.circle,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 7),
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w700,
-                    color: p.textPrimary,
+                  const SizedBox(width: 7),
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w700,
+                      color: p.textPrimary,
+                    ),
                   ),
-                ),
-                const Spacer(),
-                if (trailing != null) trailing,
-              ],
+                  const Spacer(),
+                  if (trailing != null) trailing,
+                ],
+              ),
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           SizedBox(
-            height: _cardStageHeight,
+            height: _cardStageHeight(context),
             width: double.infinity,
             child: stage,
           ),
@@ -1477,7 +1488,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     );
   }
 
-  /// 统一底部双操作按钮：左「横屏亮码」+ 右「原 App 直达」
+  /// 统一底部双操作按钮：左「放大亮码」+ 右「原 App 直达」
   Widget _buildUnifiedActionRow({
     required IdentityCodeEntry rawEntry,
     required IdentityCodeEntry effective,
@@ -1500,8 +1511,8 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
           Expanded(
             child: FilledButton.icon(
               onPressed: () => _openFullScreen(effective),
-              icon: const Icon(Icons.stay_current_landscape_rounded, size: 18),
-              label: const Text('横屏亮码'),
+              icon: const Icon(Icons.zoom_out_map_rounded, size: 18),
+              label: const Text('放大亮码'),
             ),
           ),
           const SizedBox(width: 12),
@@ -1826,15 +1837,15 @@ class _CodeRenderBox extends StatelessWidget {
     final formattedCode = _formatGrouped(entry.codeValue);
     final size = MediaQuery.sizeOf(context);
     final shortSide = size.width < size.height ? size.width : size.height;
-    final qrSize = fullScreen ? (shortSide * 0.62).clamp(180.0, 260.0) : 196.0;
+    final qrSize = fullScreen ? (shortSide * 0.68).clamp(200.0, 290.0) : 220.0;
     final barHeight =
-        fullScreen ? (shortSide * 0.44).clamp(116.0, 176.0) : 114.0;
+        fullScreen ? (shortSide * 0.48).clamp(136.0, 196.0) : 138.0;
 
     return Container(
       width: double.infinity,
       padding: EdgeInsets.symmetric(
-        vertical: fullScreen ? 16 : 12,
-        horizontal: fullScreen ? 28 : 16,
+        vertical: fullScreen ? 18 : 12,
+        horizontal: fullScreen ? 20 : 12,
       ),
       decoration: BoxDecoration(
         color: Colors.white,
@@ -1882,7 +1893,7 @@ class _CodeRenderBox extends StatelessWidget {
   }
 }
 
-/// 沉浸式横屏全屏亮码页（进入自动横屏 + 高亮，零多余文字干扰，退出自动恢复）
+/// 沉浸式大码亮码页（保持竖屏界面不翻转整机，仅高亮并支持单独旋转码区）
 class _FullScreenCodePage extends StatefulWidget {
   const _FullScreenCodePage({required this.entry});
 
@@ -1894,40 +1905,19 @@ class _FullScreenCodePage extends StatefulWidget {
 
 class _FullScreenCodePageState extends State<_FullScreenCodePage> {
   late CodeFormat _format;
-  bool _landscape = true;
+  bool _rotateCodeOnly = false;
 
   @override
   void initState() {
     super.initState();
     _format = widget.entry.format;
-    _applyOrientation(landscape: true);
     _boostBrightness();
   }
 
   @override
   void dispose() {
-    _restoreOrientation();
     _restoreBrightness();
     super.dispose();
-  }
-
-  Future<void> _applyOrientation({required bool landscape}) async {
-    try {
-      await SystemChrome.setPreferredOrientations(
-        landscape
-            ? const [
-                DeviceOrientation.landscapeLeft,
-                DeviceOrientation.landscapeRight,
-              ]
-            : const [DeviceOrientation.portraitUp],
-      );
-    } catch (_) {}
-  }
-
-  Future<void> _restoreOrientation() async {
-    try {
-      await SystemChrome.setPreferredOrientations(const []);
-    } catch (_) {}
   }
 
   Future<void> _boostBrightness() async {
@@ -1945,19 +1935,26 @@ class _FullScreenCodePageState extends State<_FullScreenCodePage> {
   @override
   Widget build(BuildContext context) {
     final displayEntry = widget.entry.copyWith(format: _format);
+    final codeBox = ConstrainedBox(
+      constraints: BoxConstraints(
+        maxWidth: _rotateCodeOnly ? 560 : 460,
+      ),
+      child: _CodeRenderBox(
+        entry: displayEntry,
+        fullScreen: true,
+      ),
+    );
     return Scaffold(
       backgroundColor: Colors.white,
       body: SafeArea(
         child: Stack(
           children: [
             Center(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: _landscape ? 620 : 420,
-                ),
-                child: _CodeRenderBox(
-                  entry: displayEntry,
-                  fullScreen: true,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: RotatedBox(
+                  quarterTurns: _rotateCodeOnly ? 1 : 0,
+                  child: codeBox,
                 ),
               ),
             ),
@@ -1999,18 +1996,16 @@ class _FullScreenCodePageState extends State<_FullScreenCodePage> {
                     },
                   ),
                   IconButton(
-                    tooltip: _landscape ? '切回竖屏' : '横屏显示',
+                    tooltip: _rotateCodeOnly ? '还原横向码区' : '仅旋转码区',
                     icon: Icon(
-                      _landscape
-                          ? Icons.stay_current_portrait_rounded
-                          : Icons.stay_current_landscape_rounded,
-                      color: const Color(0xFF141824),
+                      Icons.screen_rotation_alt_rounded,
+                      color: _rotateCodeOnly
+                          ? AppColors.primary
+                          : const Color(0xFF141824),
                     ),
                     onPressed: () {
                       HapticFeedback.selectionClick();
-                      final next = !_landscape;
-                      setState(() => _landscape = next);
-                      _applyOrientation(landscape: next);
+                      setState(() => _rotateCodeOnly = !_rotateCodeOnly);
                     },
                   ),
                 ],

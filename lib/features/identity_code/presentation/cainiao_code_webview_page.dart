@@ -7,7 +7,7 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 
-/// 淘宝内置菜鸟驿站动态身份码（横屏亮码 + 免重登持久化 WebView）
+/// 淘宝内置菜鸟驿站动态身份码（竖屏大码展示 + 可选仅旋转码区 + 免重登持久化 WebView）
 /// 登录态 Cookie 仅保留在用户手机本地 WebView 容器中，不经过任何第三方服务器
 class CainiaoCodeWebViewPage extends StatefulWidget {
   const CainiaoCodeWebViewPage({
@@ -32,9 +32,9 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
 
   late final WebViewController _controller;
   double _progress = 0;
-  late bool _landscape;
-  bool _brightnessBoosted = true;
-  bool _userManualOrientation = false;
+  bool _rotateCodeOnly = false;
+  bool _onLoginPage = false;
+  late bool _brightnessBoosted;
 
   static bool _isLoginUrl(String url) {
     final lower = url.toLowerCase();
@@ -46,20 +46,21 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
   @override
   void initState() {
     super.initState();
-    _landscape = !widget.initialOpenLogin;
-    _applyOrientation(landscape: _landscape);
-    _boostBrightness();
+    _onLoginPage = widget.initialOpenLogin;
+    _brightnessBoosted = !widget.initialOpenLogin;
+    if (_brightnessBoosted) {
+      _boostBrightness();
+    }
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setUserAgent(_mobileUa)
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageStarted: (url) {
-            if (!mounted || _userManualOrientation) return;
-            final shouldLandscape = !_isLoginUrl(url);
-            if (shouldLandscape != _landscape) {
-              setState(() => _landscape = shouldLandscape);
-              _applyOrientation(landscape: shouldLandscape);
+            if (!mounted) return;
+            final isLogin = _isLoginUrl(url);
+            if (isLogin != _onLoginPage) {
+              setState(() => _onLoginPage = isLogin);
             }
           },
           onProgress: (p) {
@@ -102,36 +103,13 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
 
   @override
   void dispose() {
-    _restoreOrientation();
     _restoreBrightness();
     super.dispose();
   }
 
-  Future<void> _applyOrientation({required bool landscape}) async {
-    try {
-      await SystemChrome.setPreferredOrientations(
-        landscape
-            ? const [
-                DeviceOrientation.landscapeLeft,
-                DeviceOrientation.landscapeRight,
-              ]
-            : const [DeviceOrientation.portraitUp],
-      );
-    } catch (_) {}
-  }
-
-  Future<void> _restoreOrientation() async {
-    try {
-      await SystemChrome.setPreferredOrientations(const []);
-    } catch (_) {}
-  }
-
-  Future<void> _toggleLandscape() async {
+  void _toggleCodeRotation() {
     HapticFeedback.selectionClick();
-    final next = !_landscape;
-    _userManualOrientation = true;
-    setState(() => _landscape = next);
-    await _applyOrientation(landscape: next);
+    setState(() => _rotateCodeOnly = !_rotateCodeOnly);
   }
 
   Future<void> _toggleBrightness() async {
@@ -158,10 +136,11 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
   }
 
   Future<void> _openLoginPage() async {
-    _userManualOrientation = false;
-    if (_landscape) {
-      setState(() => _landscape = false);
-      await _applyOrientation(landscape: false);
+    if (_rotateCodeOnly || !_onLoginPage) {
+      setState(() {
+        _rotateCodeOnly = false;
+        _onLoginPage = true;
+      });
     }
     await _controller.loadRequest(
       Uri.parse(CainiaoCodeWebViewPage.taobaoLoginUrl),
@@ -169,10 +148,8 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
   }
 
   Future<void> _openCodePage() async {
-    _userManualOrientation = false;
-    if (!_landscape) {
-      setState(() => _landscape = true);
-      await _applyOrientation(landscape: true);
+    if (_onLoginPage) {
+      setState(() => _onLoginPage = false);
     }
     await _controller.loadRequest(
       Uri.parse(CainiaoCodeWebViewPage.identityCodeUrl),
@@ -181,19 +158,18 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
 
   @override
   Widget build(BuildContext context) {
+    final effectiveRotate = _rotateCodeOnly && !_onLoginPage;
     return Scaffold(
       appBar: AppBar(
-        toolbarHeight: _landscape ? 44 : kToolbarHeight,
         title: const Text('淘宝驿站身份码'),
         actions: [
           IconButton(
-            tooltip: _landscape ? '切回竖屏' : '横屏显示',
+            tooltip: effectiveRotate ? '还原横向码区' : '仅旋转码区',
             icon: Icon(
-              _landscape
-                  ? Icons.stay_current_portrait_rounded
-                  : Icons.stay_current_landscape_rounded,
+              Icons.screen_rotation_alt_rounded,
+              color: effectiveRotate ? AppColors.primary : null,
             ),
-            onPressed: _toggleLandscape,
+            onPressed: _onLoginPage ? null : _toggleCodeRotation,
           ),
           IconButton(
             tooltip: _brightnessBoosted ? '恢复亮度' : '高亮屏幕',
@@ -236,7 +212,10 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
               color: AppColors.primary,
             ),
           Expanded(
-            child: WebViewWidget(controller: _controller),
+            child: RotatedBox(
+              quarterTurns: effectiveRotate ? 1 : 0,
+              child: WebViewWidget(controller: _controller),
+            ),
           ),
         ],
       ),

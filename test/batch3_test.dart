@@ -645,5 +645,22 @@ User-Agent: MicroMessenger/8.0
         PddNavigationAction.redirectToIdentityCode,
       );
     });
+
+    test('builds horizontal code-only CSS injection and cleanup script for PDD', () {
+      final enableJs = PddWebViewSession.buildHorizontalCodeLayoutJs(
+        horizontal: true,
+        enlarged: true,
+      );
+      expect(enableJs, contains('sgu-pdd-horizontal-fix'));
+      expect(enableJs, contains('.identification-code-content'));
+      expect(enableJs, contains('transform:none !important'));
+      expect(enableJs, contains('min-height:168px !important'));
+
+      final disableJs = PddWebViewSession.buildHorizontalCodeLayoutJs(
+        horizontal: false,
+      );
+      expect(disableJs, contains('sgu-pdd-horizontal-fix'));
+      expect(disableJs, contains('el.remove()'));
+    });
   });
 }

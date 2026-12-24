@@ -27,28 +27,21 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
   late final WebViewController _controller;
   final PddLoginGuardState _loginGuard = PddLoginGuardState();
   double _progress = 0;
-  late bool _landscape;
-  bool _brightnessBoosted = false;
-  bool _userManualOrientation = false;
+  bool _rotateCodeOnly = false;
+  late bool _brightnessBoosted;
 
   @override
   void initState() {
     super.initState();
-    _landscape = !widget.initialOpenLogin;
-    _applyOrientation(landscape: _landscape);
+    _brightnessBoosted = !widget.initialOpenLogin;
+    if (_brightnessBoosted) {
+      _boostBrightness();
+    }
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setUserAgent(PddWebViewSession.mobileUserAgent)
       ..setNavigationDelegate(
         NavigationDelegate(
-          onPageStarted: (url) {
-            if (!mounted || _userManualOrientation) return;
-            final shouldLandscape = !PddWebViewSession.isLoginOrVerifyUrl(url);
-            if (shouldLandscape != _landscape) {
-              setState(() => _landscape = shouldLandscape);
-              _applyOrientation(landscape: shouldLandscape);
-            }
-          },
           onProgress: (p) {
             if (mounted) setState(() => _progress = p / 100);
           },
@@ -90,6 +83,11 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
               await PddWebViewSession.syncCookiesAndFlush(
                 controller: _controller,
               );
+              await _applyCodeOrientation();
+              Future<void>.delayed(const Duration(milliseconds: 450), () {
+                if (!mounted) return;
+                _applyCodeOrientation();
+              });
             }
           },
         ),
@@ -111,22 +109,20 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
     }
   }
 
+  Future<void> _applyCodeOrientation() async {
+    await PddWebViewSession.applyHorizontalCodeLayout(
+      _controller,
+      horizontal: !_rotateCodeOnly,
+      enlarged: true,
+    );
+  }
+
   Future<void> _openLoginPage() async {
-    _userManualOrientation = false;
-    if (_landscape) {
-      setState(() => _landscape = false);
-      await _applyOrientation(landscape: false);
-    }
     _loginGuard.markManualLoginStart();
     await _controller.loadRequest(Uri.parse(PddCodeWebViewPage.loginUrl));
   }
 
   Future<void> _openIdentityCodePage() async {
-    _userManualOrientation = false;
-    if (!_landscape) {
-      setState(() => _landscape = true);
-      await _applyOrientation(landscape: true);
-    }
     await PddWebViewSession.syncCookiesAndFlush(controller: _controller);
     await _controller.loadRequest(
       Uri.parse(PddCodeWebViewPage.identityCodeUrl),
@@ -148,36 +144,14 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
 
   @override
   void dispose() {
-    _restoreOrientation();
     _restoreBrightness();
     super.dispose();
   }
 
-  Future<void> _applyOrientation({required bool landscape}) async {
-    try {
-      await SystemChrome.setPreferredOrientations(
-        landscape
-            ? const [
-                DeviceOrientation.landscapeLeft,
-                DeviceOrientation.landscapeRight,
-              ]
-            : const [DeviceOrientation.portraitUp],
-      );
-    } catch (_) {}
-  }
-
-  Future<void> _restoreOrientation() async {
-    try {
-      await SystemChrome.setPreferredOrientations(const []);
-    } catch (_) {}
-  }
-
-  Future<void> _toggleLandscape() async {
+  Future<void> _toggleCodeRotation() async {
     HapticFeedback.selectionClick();
-    final next = !_landscape;
-    _userManualOrientation = true;
-    setState(() => _landscape = next);
-    await _applyOrientation(landscape: next);
+    setState(() => _rotateCodeOnly = !_rotateCodeOnly);
+    await _applyCodeOrientation();
   }
 
   Future<void> _toggleBrightness() async {
@@ -185,12 +159,16 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
     final next = !_brightnessBoosted;
     setState(() => _brightnessBoosted = next);
     if (next) {
-      try {
-        await ScreenBrightness.instance.setApplicationScreenBrightness(0.95);
-      } catch (_) {}
+      await _boostBrightness();
     } else {
       await _restoreBrightness();
     }
+  }
+
+  Future<void> _boostBrightness() async {
+    try {
+      await ScreenBrightness.instance.setApplicationScreenBrightness(0.95);
+    } catch (_) {}
   }
 
   Future<void> _restoreBrightness() async {
@@ -203,17 +181,15 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        toolbarHeight: _landscape ? 44 : kToolbarHeight,
         title: const Text('拼多多身份码'),
         actions: [
           IconButton(
-            tooltip: _landscape ? '切回竖屏' : '横屏显示',
+            tooltip: _rotateCodeOnly ? '还原横向码区' : '仅旋转码区',
             icon: Icon(
-              _landscape
-                  ? Icons.stay_current_portrait_rounded
-                  : Icons.stay_current_landscape_rounded,
+              Icons.screen_rotation_alt_rounded,
+              color: _rotateCodeOnly ? AppColors.primary : null,
             ),
-            onPressed: _toggleLandscape,
+            onPressed: _toggleCodeRotation,
           ),
           IconButton(
             tooltip: _brightnessBoosted ? '恢复默认亮度' : '高亮屏幕',
