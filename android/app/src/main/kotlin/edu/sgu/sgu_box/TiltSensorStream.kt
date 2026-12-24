@@ -10,15 +10,15 @@ import io.flutter.plugin.common.EventChannel
 import kotlin.math.abs
 
 /**
- * 轻量级零依赖重力倾角传感流，用于驱动 iOS 26 风格液态玻璃实时菲涅尔高光随手持倾斜自然流转。
+ * 高响应零依赖重力倾角传感流，驱动 iOS 26 液态玻璃实时菲涅尔高光随手持倾斜跟手流转。
  * - 优先使用硬件融合的 TYPE_GRAVITY，不可用时自动降级为低通滤波的 TYPE_ACCELEROMETER
  * - 仅在 Dart 侧存在活跃监听时注册传感器，取消订阅或退后台立即释放，零额外耗电
  */
 object TiltSensorStream {
     private const val CHANNEL_NAME = "sgu_box/glass_tilt"
-    private const val ALPHA = 0.14f
-    private const val MIN_DELTA = 0.006f
-    private const val MIN_INTERVAL_NS = 16_000_000L // ~60Hz 足够丝滑且省电
+    private const val ALPHA = 0.34f
+    private const val MIN_DELTA = 0.002f
+    private const val MIN_INTERVAL_NS = 10_000_000L // ~100Hz，高刷屏跟手不滞后
 
     fun attach(context: Context, messenger: BinaryMessenger) {
         val appCtx = context.applicationContext
@@ -47,9 +47,9 @@ object TiltSensorStream {
                         val now = event.timestamp
                         if (now - lastTs < MIN_INTERVAL_NS) return
 
-                        // 将手机重力分量归一化至 [-1, 1]（默认竖屏手持略微前倾约 35° 为中性原点）
-                        val rawX = (-values[0] / 9.81f).coerceIn(-1f, 1f)
-                        val rawY = ((values[1] - 5.2f) / 9.81f).coerceIn(-1f, 1f)
+                        // 放大正常 10°~30° 握持摆动幅度，轻轻晃动即可看到明显流光扫过
+                        val rawX = (-values[0] / 5.2f).coerceIn(-1f, 1f)
+                        val rawY = ((values[1] - 5.2f) / 5.2f).coerceIn(-1f, 1f)
 
                         if (!initialized) {
                             fx = rawX

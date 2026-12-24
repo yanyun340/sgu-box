@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -18,10 +19,10 @@ class _LiquidGlassBackdropScope extends InheritedWidget {
   bool updateShouldNotify(_LiquidGlassBackdropScope oldWidget) => false;
 }
 
-/// iOS 26 风格克制纯净的 Apple 光学背板 + `BackdropGroup` 共享毛玻璃通道：
-/// - 告别杂乱彩色大色块：浅色保持 Apple 标志性的纯净银瓷高调底色，深色保持深邃 OLED 碳黑
-/// - 仅在顶部天光与极淡冷银反光处提供克制的空间景深，让真实卡片与光学玻璃透镜成为视觉主角
-class LiquidGlassAmbientBackdrop extends StatelessWidget {
+/// iOS 26 风格克制纯净的 Apple 光学背板 + 全局零延迟指尖光场 + `BackdropGroup` 共享通道：
+/// - 在顶层挂载零手势干涉的 `Listener`，将屏幕任意位置的按压、滑动与滚动指尖坐标以 120Hz 写入全局光场
+/// - 全屏所有玻璃卡片、悬浮栏、胶囊与分段控件的光斑与棱边高光 1:1 跟手联动，且零 Widget 树重建
+class LiquidGlassAmbientBackdrop extends StatefulWidget {
   const LiquidGlassAmbientBackdrop({
     super.key,
     required this.child,
@@ -32,6 +33,61 @@ class LiquidGlassAmbientBackdrop extends StatelessWidget {
   final bool forcePaint;
 
   @override
+  State<LiquidGlassAmbientBackdrop> createState() =>
+      _LiquidGlassAmbientBackdropState();
+}
+
+class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _decayCtrl;
+  int _activePointers = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _decayCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+      value: 0.0,
+    )..addListener(() {
+        LiquidGlassOptics.instance.setGlobalPointerStrength(_decayCtrl.value);
+      });
+  }
+
+  @override
+  void dispose() {
+    if (_activePointers > 0) {
+      LiquidGlassOptics.instance.setGlobalPointerStrength(0.0);
+    }
+    _decayCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onPointerDown(PointerDownEvent e) {
+    _activePointers++;
+    _decayCtrl.stop();
+    LiquidGlassOptics.instance.updateGlobalPointer(e.position);
+    // 0ms 瞬时点亮，消除跟手迟滞
+    _decayCtrl.value = 1.0;
+    LiquidGlassOptics.instance.setGlobalPointerStrength(1.0);
+  }
+
+  void _onPointerMove(PointerMoveEvent e) {
+    LiquidGlassOptics.instance.updateGlobalPointer(e.position);
+    if (_decayCtrl.value < 0.99) {
+      _decayCtrl.value = 1.0;
+      LiquidGlassOptics.instance.setGlobalPointerStrength(1.0);
+    }
+  }
+
+  void _onPointerEnd() {
+    _activePointers = math.max(0, _activePointers - 1);
+    if (_activePointers == 0) {
+      _decayCtrl.animateBack(0.0, curve: Curves.easeOutCubic);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final isDark = context.isDark;
@@ -39,33 +95,40 @@ class LiquidGlassAmbientBackdrop extends StatelessWidget {
     final active = p.liquidGlassEnabled && !highContrast;
 
     if (!active) {
-      return ColoredBox(color: p.canvas, child: child);
+      return ColoredBox(color: p.canvas, child: widget.child);
     }
-    if (!forcePaint && _LiquidGlassBackdropScope.isActive(context)) {
-      return child;
+    if (!widget.forcePaint && _LiquidGlassBackdropScope.isActive(context)) {
+      return widget.child;
     }
 
     return _LiquidGlassBackdropScope(
-      child: BackdropGroup(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Positioned.fill(
-              child: IgnorePointer(
-                child: RepaintBoundary(
-                  child: CustomPaint(
-                    painter: _AppleStudioBackdropPainter(
-                      isDark: isDark,
-                      baseTop: p.ambientTop,
-                      baseBottom: p.ambientBottom,
-                      accent: p.ambientAccent,
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: _onPointerDown,
+        onPointerMove: _onPointerMove,
+        onPointerUp: (_) => _onPointerEnd(),
+        onPointerCancel: (_) => _onPointerEnd(),
+        child: BackdropGroup(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: RepaintBoundary(
+                    child: CustomPaint(
+                      painter: _AppleStudioBackdropPainter(
+                        isDark: isDark,
+                        baseTop: p.ambientTop,
+                        baseBottom: p.ambientBottom,
+                        accent: p.ambientAccent,
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-            child,
-          ],
+              widget.child,
+            ],
+          ),
         ),
       ),
     );
@@ -90,7 +153,6 @@ class _AppleStudioBackdropPainter extends CustomPainter {
     if (size.isEmpty) return;
     final rect = Offset.zero & size;
 
-    // 1. 纯净 Apple HIG 基底（浅色柔和银白、深色纯粹碳黑）
     final basePaint = Paint()
       ..shader = LinearGradient(
         begin: Alignment.topCenter,
@@ -100,7 +162,6 @@ class _AppleStudioBackdropPainter extends CustomPainter {
       ).createShader(rect);
     canvas.drawRect(rect, basePaint);
 
-    // 2. 克制的演播室顶部天光（为顶部与卡片提供极细腻的光学空气感，绝不喧宾夺主）
     final shortSide = size.shortestSide;
     void drawSoftLight(Offset center, double radius, Color color) {
       final orbRect = Rect.fromCircle(center: center, radius: radius);
@@ -144,11 +205,10 @@ class _AppleStudioBackdropPainter extends CustomPainter {
       oldDelegate.accent != accent;
 }
 
-/// iOS 26 标志性实时动态菲涅尔镜面棱边 + 指尖触控辉光绘制器：
-/// - 通过 `repaint` 直接订阅全局陀螺仪 `lightVector` 与按压辉光动画，**零 Widget 重建**
-/// - 模拟真实曲面玻璃的菲涅尔反射：迎光对角弧段呈现刀锋般锐利的纯白镜面高光，侧边自然渐隐
-/// - 浅色模式下叠加 0.55px 极细外轮廓对比阴影线，让高光玻璃边在浅色背景上依然立体清晰
-/// - 触控按压时在手指精确落点绽放柔和液态镜面光斑，并同步点亮近侧玻璃棱边
+/// iOS 26 标志性实时动态菲涅尔镜面棱边 + 全局跟手指尖光场绘制器：
+/// - 通过 `repaint` 直接订阅全局陀螺仪 `lightVector` 与全局屏幕触点 `pointerGlobal / pointerStrength`
+/// - 绘制时按 `resolveBox()` 实时反算当前卡片（含滚动偏移）相对指尖的精确局部坐标
+/// - 手指划过任意卡片、滚动列表或靠近悬浮栏时，高光斑与近侧棱边刀锋高光 1:1 丝滑跟手、零重建
 class LiquidGlassRimPainter extends CustomPainter {
   LiquidGlassRimPainter({
     required this.borderRadius,
@@ -157,14 +217,15 @@ class LiquidGlassRimPainter extends CustomPainter {
     this.intensity = 1.0,
     this.accentTint,
     this.lightListenable,
-    this.touchUvListenable,
-    this.touchGlowListenable,
+    this.pointerGlobalListenable,
+    this.pointerStrengthListenable,
+    this.resolveBox,
     this.paintTouchSpotlight = false,
   }) : super(
           repaint: Listenable.merge([
             if (lightListenable != null) lightListenable,
-            if (touchUvListenable != null) touchUvListenable,
-            if (touchGlowListenable != null) touchGlowListenable,
+            if (pointerGlobalListenable != null) pointerGlobalListenable,
+            if (pointerStrengthListenable != null) pointerStrengthListenable,
           ]),
         );
 
@@ -174,8 +235,9 @@ class LiquidGlassRimPainter extends CustomPainter {
   final double intensity;
   final Color? accentTint;
   final ValueListenable<Offset>? lightListenable;
-  final ValueListenable<Offset>? touchUvListenable;
-  final ValueListenable<double>? touchGlowListenable;
+  final ValueListenable<Offset?>? pointerGlobalListenable;
+  final ValueListenable<double>? pointerStrengthListenable;
+  final RenderBox? Function()? resolveBox;
   final bool paintTouchSpotlight;
 
   @override
@@ -184,47 +246,74 @@ class LiquidGlassRimPainter extends CustomPainter {
     final rect = Offset.zero & size;
     final k = intensity.clamp(0.4, 1.5);
     final rawLight = lightListenable?.value ?? LiquidGlassOptics.defaultLight;
-    final touchGlow = touchGlowListenable?.value ?? 0.0;
-    final touchUv = touchUvListenable?.value ?? const Offset(0.5, 0.5);
-
-    // 触控时让菲涅尔高光方向轻微偏向指尖位置，形成「手指点亮玻璃边」的物理质感
-    Offset light = rawLight;
-    if (touchGlow > 0.01) {
-      final fingerDir = Offset(
-        (touchUv.dx * 2.0 - 1.0).clamp(-1.0, 1.0),
-        (touchUv.dy * 2.0 - 1.0).clamp(-1.0, 1.0),
-      );
-      light = Offset.lerp(rawLight, fingerDir, 0.42 * touchGlow)!;
-    }
-
-    final beginAlign = Alignment(light.dx.clamp(-1.1, 1.1), light.dy.clamp(-1.1, 1.1));
-    final endAlign = Alignment(-beginAlign.x, -beginAlign.y);
     final outerRRect = borderRadius.toRRect(rect);
 
-    // 1. 触控指尖液态镜面光斑（在圆角裁切内柔和绽放）
-    if (paintTouchSpotlight && touchGlow > 0.005) {
+    // 解析全局指尖相对当前玻璃元素的精确局部坐标与近场能量
+    Offset? localTouch;
+    double proximityGlow = 0.0;
+    final globalPos = pointerGlobalListenable?.value;
+    final globalStrength = pointerStrengthListenable?.value ?? 0.0;
+    if (globalPos != null && globalStrength > 0.005 && resolveBox != null) {
+      final box = resolveBox!();
+      if (box != null && box.attached && box.hasSize) {
+        final local = box.globalToLocal(globalPos);
+        // 计算触点到当前圆角矩形外框的最短距离（内部为 0，外部 150dp 内平滑衰减）
+        final dx = math.max(0.0, math.max(-local.dx, local.dx - size.width));
+        final dy = math.max(0.0, math.max(-local.dy, local.dy - size.height));
+        final distOutside = math.sqrt(dx * dx + dy * dy);
+        if (distOutside < 155.0) {
+          final falloff = (1.0 - distOutside / 155.0);
+          proximityGlow = (falloff * falloff) * globalStrength;
+          localTouch = local;
+        }
+      }
+    }
+
+    // 根据近场指尖方向强引导菲涅尔主光轴，形成「光源随手指滑过玻璃面」的真实光学联动
+    Offset light = rawLight;
+    if (localTouch != null && proximityGlow > 0.01) {
+      final cx = size.width * 0.5;
+      final cy = size.height * 0.5;
+      final vx = (localTouch.dx - cx) / math.max(cx, 1.0);
+      final vy = (localTouch.dy - cy) / math.max(cy, 1.0);
+      final vLen = math.sqrt(vx * vx + vy * vy);
+      final fingerDir = vLen > 0.02
+          ? Offset((vx / vLen).clamp(-1.0, 1.0), (vy / vLen).clamp(-1.0, 1.0))
+          : rawLight;
+      light = Offset.lerp(rawLight, fingerDir, 0.78 * proximityGlow)!;
+    }
+
+    final beginAlign =
+        Alignment(light.dx.clamp(-1.15, 1.15), light.dy.clamp(-1.15, 1.15));
+    final endAlign = Alignment(-beginAlign.x, -beginAlign.y);
+    final tint =
+        accentTint ?? (isDark ? const Color(0xFF93C5FD) : const Color(0xFF007AFF));
+
+    // 1. 卡片内部 1:1 跟手指尖液态镜面光斑（浅色用冷蓝折射晕+纯白核，深色用铂金亮核+蓝晕）
+    if (paintTouchSpotlight && localTouch != null && proximityGlow > 0.008) {
       canvas.save();
       canvas.clipRRect(outerRRect);
-      final center = Offset(touchUv.dx * size.width, touchUv.dy * size.height);
-      final spotRadius = (size.longestSide * 0.55).clamp(72.0, 220.0);
+      final spotRadius = (size.shortestSide * 0.95).clamp(86.0, 180.0);
       final spotPaint = Paint()
         ..shader = RadialGradient(
-          colors: [
-            Colors.white.withValues(
-              alpha: (isDark ? 0.24 : 0.62) * touchGlow,
-            ),
-            (accentTint ?? const Color(0xFF60A5FA)).withValues(
-              alpha: (isDark ? 0.09 : 0.14) * touchGlow,
-            ),
-            Colors.transparent,
-          ],
-          stops: const [0.0, 0.42, 1.0],
-        ).createShader(Rect.fromCircle(center: center, radius: spotRadius));
-      canvas.drawCircle(center, spotRadius, spotPaint);
+          colors: isDark
+              ? [
+                  Colors.white.withValues(alpha: 0.30 * proximityGlow),
+                  const Color(0xFF60A5FA).withValues(alpha: 0.14 * proximityGlow),
+                  Colors.transparent,
+                ]
+              : [
+                  Colors.white.withValues(alpha: 0.82 * proximityGlow),
+                  tint.withValues(alpha: 0.15 * proximityGlow),
+                  Colors.transparent,
+                ],
+          stops: const [0.0, 0.38, 1.0],
+        ).createShader(Rect.fromCircle(center: localTouch, radius: spotRadius));
+      canvas.drawCircle(localTouch, spotRadius, spotPaint);
       canvas.restore();
     }
 
-    // 2. 极细外缘光学定义线（让亮色背景下的透明白高光棱边具备真实 3D 玻璃厚度）
+    // 2. 极细外缘光学定义线（让亮色背景下的白高光棱边具备真实 3D 玻璃厚度）
     if (!isDark) {
       final crispContour = Paint()
         ..style = PaintingStyle.stroke
@@ -233,10 +322,10 @@ class LiquidGlassRimPainter extends CustomPainter {
       canvas.drawRRect(outerRRect.deflate(0.3), crispContour);
     }
 
-    // 3. 主菲涅尔镜面高光棱边（迎光面纯白强刀锋高光 → 侧面透明 → 对侧全内反射副高光）
-    final specularRRect = outerRRect.deflate(strokeWidth * 0.5 + (isDark ? 0.0 : 0.35));
-    final glowBoost = 1.0 + touchGlow * 0.28;
-    final tint = accentTint ?? (isDark ? const Color(0xFF93C5FD) : const Color(0xFF60A5FA));
+    // 3. 主菲涅尔镜面高光棱边（迎光弧纯白刀锋高光 → 侧面隐去 → 对侧全内反射副弧）
+    final specularRRect =
+        outerRRect.deflate(strokeWidth * 0.5 + (isDark ? 0.0 : 0.35));
+    final glowBoost = 1.0 + proximityGlow * 0.34;
 
     final outerPaint = Paint()
       ..style = PaintingStyle.stroke
@@ -247,23 +336,50 @@ class LiquidGlassRimPainter extends CustomPainter {
         stops: const [0.0, 0.22, 0.50, 0.78, 1.0],
         colors: isDark
             ? [
-                Colors.white.withValues(alpha: (0.76 * k * glowBoost).clamp(0.0, 1.0)),
-                tint.withValues(alpha: (0.22 * k).clamp(0.0, 1.0)),
+                Colors.white
+                    .withValues(alpha: (0.78 * k * glowBoost).clamp(0.0, 1.0)),
+                tint.withValues(alpha: (0.24 * k).clamp(0.0, 1.0)),
                 Colors.white.withValues(alpha: (0.05 * k).clamp(0.0, 1.0)),
                 Colors.white.withValues(alpha: (0.14 * k).clamp(0.0, 1.0)),
-                Colors.white.withValues(alpha: (0.48 * k * glowBoost).clamp(0.0, 1.0)),
+                Colors.white
+                    .withValues(alpha: (0.48 * k * glowBoost).clamp(0.0, 1.0)),
               ]
             : [
                 Colors.white.withValues(alpha: (1.0 * k).clamp(0.0, 1.0)),
                 Colors.white.withValues(alpha: (0.62 * k).clamp(0.0, 1.0)),
-                tint.withValues(alpha: (0.12 * k).clamp(0.0, 1.0)),
+                tint.withValues(alpha: (0.14 * k).clamp(0.0, 1.0)),
                 Colors.white.withValues(alpha: (0.46 * k).clamp(0.0, 1.0)),
                 Colors.white.withValues(alpha: (0.94 * k).clamp(0.0, 1.0)),
               ],
       ).createShader(rect);
     canvas.drawRRect(specularRRect, outerPaint);
 
-    // 4. 顶部弧形内倒角柔光（模拟曲面玻璃折射聚集的内部亮带）
+    // 4. 指尖近侧棱边「定点点亮」弧光（用径向渐变描边，手指移到哪条边、那条边立刻亮起冰蓝/铂金锐利光弧！）
+    if (localTouch != null && proximityGlow > 0.01) {
+      final rimSpotRadius = (size.shortestSide * 0.85).clamp(72.0, 150.0);
+      final localRimPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeWidth + 0.45
+        ..shader = RadialGradient(
+          colors: isDark
+              ? [
+                  Colors.white.withValues(alpha: 0.95 * proximityGlow),
+                  const Color(0xFF93C5FD).withValues(alpha: 0.55 * proximityGlow),
+                  Colors.transparent,
+                ]
+              : [
+                  tint.withValues(alpha: 0.62 * proximityGlow),
+                  Colors.white.withValues(alpha: 0.90 * proximityGlow),
+                  Colors.transparent,
+                ],
+          stops: const [0.0, 0.48, 1.0],
+        ).createShader(
+          Rect.fromCircle(center: localTouch, radius: rimSpotRadius),
+        );
+      canvas.drawRRect(specularRRect, localRimPaint);
+    }
+
+    // 5. 顶部弧形内倒角柔光
     final innerInset = strokeWidth + 0.85;
     if (size.width > innerInset * 4 && size.height > innerInset * 4) {
       final innerRRect = outerRRect.deflate(innerInset);
@@ -282,7 +398,7 @@ class LiquidGlassRimPainter extends CustomPainter {
                   Colors.white.withValues(alpha: (0.10 * k).clamp(0.0, 1.0)),
                 ]
               : [
-                  Colors.white.withValues(alpha: (0.85 * k).clamp(0.0, 1.0)),
+                  Colors.white.withValues(alpha: (0.86 * k).clamp(0.0, 1.0)),
                   Colors.transparent,
                   Colors.transparent,
                   Colors.white.withValues(alpha: (0.36 * k).clamp(0.0, 1.0)),
@@ -301,15 +417,13 @@ class LiquidGlassRimPainter extends CustomPainter {
       oldDelegate.accentTint != accentTint ||
       oldDelegate.paintTouchSpotlight != paintTouchSpotlight ||
       oldDelegate.lightListenable != lightListenable ||
-      oldDelegate.touchUvListenable != touchUvListenable ||
-      oldDelegate.touchGlowListenable != touchGlowListenable;
+      oldDelegate.pointerGlobalListenable != pointerGlobalListenable ||
+      oldDelegate.pointerStrengthListenable != pointerStrengthListenable;
 }
 
 /// 通用 iOS 26 液态玻璃表面容器：
-/// - `opticalLens: true`（悬浮导航栏 / 胶囊 / 分段控件 / 弹窗 / 底部弹层 / 地图浮层）：
-///   启用 Impeller 真实 GLSL 透镜折射 + 棱镜色散 + 实时陀螺仪菲涅尔高光 + 指尖光斑
-/// - `opticalLens: false`（长列表卡片 `TactileCard`）：
-///   使用共享通道 `BackdropFilter.grouped` + 实时陀螺仪菲涅尔高光棱边 + 指尖液态光斑，保持 120fps 顺滑
+/// - `opticalLens: true`：启用 Impeller 真实 GLSL 透镜折射 + 棱镜色散 + 指尖水滴透镜 + 实时陀螺仪高光
+/// - `opticalLens: false`：使用共享通道 `BackdropFilter.grouped` + 全局 1:1 跟手指尖光斑与定点棱边高光
 class LiquidGlassSurface extends StatefulWidget {
   const LiquidGlassSurface({
     super.key,
@@ -348,48 +462,40 @@ class LiquidGlassSurface extends StatefulWidget {
   State<LiquidGlassSurface> createState() => _LiquidGlassSurfaceState();
 }
 
-class _LiquidGlassSurfaceState extends State<LiquidGlassSurface>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _glowCtrl;
-  final ValueNotifier<Offset> _touchUv =
-      ValueNotifier<Offset>(const Offset(0.5, 0.5));
-  bool _pointerDown = false;
+class _LiquidGlassSurfaceState extends State<LiquidGlassSurface> {
+  final GlobalKey _surfaceKey = GlobalKey();
 
-  @override
-  void initState() {
-    super.initState();
-    _glowCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 110),
-      reverseDuration: const Duration(milliseconds: 280),
-      value: widget.pressed ? 0.85 : 0.0,
-    );
+  RenderBox? _resolveBox() {
+    final ro = _surfaceKey.currentContext?.findRenderObject();
+    return ro is RenderBox ? ro : null;
   }
 
-  @override
-  void didUpdateWidget(covariant LiquidGlassSurface oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.pressed != widget.pressed && !_pointerDown) {
-      if (widget.pressed) {
-        _glowCtrl.animateTo(0.85, curve: Curves.easeOut);
-      } else {
-        _glowCtrl.animateBack(0.0, curve: Curves.easeOutCubic);
-      }
+  /// 将全局屏幕触点换算为当前透镜的局部归一化 UV 与近场强度
+  (Offset uv, double glow) _resolveLensTouch(LiquidGlassOptics optics) {
+    final globalPos = optics.pointerGlobal.value;
+    final strength = optics.pointerStrength.value;
+    if (globalPos == null || strength <= 0.005) {
+      return (const Offset(0.5, 0.5), 0.0);
     }
-  }
-
-  @override
-  void dispose() {
-    _glowCtrl.dispose();
-    _touchUv.dispose();
-    super.dispose();
-  }
-
-  void _updateTouch(Offset localPos, Size size) {
-    if (size.width <= 0 || size.height <= 0) return;
-    _touchUv.value = Offset(
-      (localPos.dx / size.width).clamp(0.0, 1.0),
-      (localPos.dy / size.height).clamp(0.0, 1.0),
+    final box = _resolveBox();
+    if (box == null || !box.attached || !box.hasSize) {
+      return (const Offset(0.5, 0.5), 0.0);
+    }
+    final size = box.size;
+    if (size.width <= 0 || size.height <= 0) {
+      return (const Offset(0.5, 0.5), 0.0);
+    }
+    final local = box.globalToLocal(globalPos);
+    final dx = math.max(0.0, math.max(-local.dx, local.dx - size.width));
+    final dy = math.max(0.0, math.max(-local.dy, local.dy - size.height));
+    final distOutside = math.sqrt(dx * dx + dy * dy);
+    if (distOutside >= 140.0) {
+      return (const Offset(0.5, 0.5), 0.0);
+    }
+    final falloff = 1.0 - distOutside / 140.0;
+    return (
+      Offset(local.dx / size.width, local.dy / size.height),
+      (falloff * falloff) * strength,
     );
   }
 
@@ -423,12 +529,9 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface>
     final effectiveRadius = widget.borderRadius.topLeft.x;
 
     Widget buildInterior({required bool shaderActive}) {
-      // 当真光学透镜着色器生效时，底色降至极轻清透薄膜，让折射与色散清晰可见
       final Color baseTint = widget.color ??
           (shaderActive
-              ? (isDark
-                  ? const Color(0x28121722)
-                  : const Color(0x24FFFFFF))
+              ? (isDark ? const Color(0x28121722) : const Color(0x24FFFFFF))
               : (widget.opticalLens ? p.glassFill : p.glassCardFill));
 
       final topSheen = Color.alphaBlend(
@@ -451,11 +554,13 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface>
           borderRadius: widget.borderRadius,
           isDark: isDark,
           strokeWidth: widget.rimStrokeWidth,
-          intensity: widget.pressed ? widget.rimIntensity * 1.2 : widget.rimIntensity,
+          intensity:
+              widget.pressed ? widget.rimIntensity * 1.2 : widget.rimIntensity,
           accentTint: p.primary,
           lightListenable: optics.lightVector,
-          touchUvListenable: _touchUv,
-          touchGlowListenable: _glowCtrl,
+          pointerGlobalListenable: optics.pointerGlobal,
+          pointerStrengthListenable: optics.pointerStrength,
+          resolveBox: _resolveBox,
           paintTouchSpotlight: !shaderActive && widget.interactiveGlow,
         ),
         child: Container(
@@ -484,19 +589,20 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface>
         animation: Listenable.merge([
           optics.shaderReady,
           optics.lightVector,
-          if (widget.interactiveGlow) _glowCtrl,
-          if (widget.interactiveGlow) _touchUv,
+          optics.pointerGlobal,
+          optics.pointerStrength,
         ]),
         builder: (context, child) {
           final shaderActive = optics.supportsLensShader;
+          final (uv, glow) = _resolveLensTouch(optics);
           final filter = optics.buildFilter(
             blurSigma: widget.blurSigma,
             radiusPx: radiusPx,
             isDark: isDark,
-            intensity: widget.lensIntensity,
+            intensity: widget.lensIntensity + glow * 0.14,
             tintAlpha: defaultTintAlpha,
-            touchUv: _touchUv.value,
-            touchGlow: _glowCtrl.value,
+            touchUv: uv,
+            touchGlow: glow,
             useOpticalLens: true,
           );
           return ClipRRect(
@@ -528,30 +634,7 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface>
       );
     }
 
-    if (widget.interactiveGlow) {
-      surface = Listener(
-        behavior: HitTestBehavior.translucent,
-        onPointerDown: (e) {
-          _pointerDown = true;
-          final box = context.findRenderObject() as RenderBox?;
-          if (box != null) _updateTouch(e.localPosition, box.size);
-          _glowCtrl.animateTo(1.0, curve: Curves.easeOut);
-        },
-        onPointerMove: (e) {
-          final box = context.findRenderObject() as RenderBox?;
-          if (box != null) _updateTouch(e.localPosition, box.size);
-        },
-        onPointerUp: (_) {
-          _pointerDown = false;
-          _glowCtrl.animateBack(0.0, curve: Curves.easeOutCubic);
-        },
-        onPointerCancel: (_) {
-          _pointerDown = false;
-          _glowCtrl.animateBack(0.0, curve: Curves.easeOutCubic);
-        },
-        child: surface,
-      );
-    }
+    surface = KeyedSubtree(key: _surfaceKey, child: surface);
 
     if (!widget.showShadow) return surface;
 
@@ -580,7 +663,7 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface>
   }
 }
 
-/// iOS 26 风格悬浮液态玻璃透镜胶囊（实时折射 + 陀螺仪高光 + 触控光晕）
+/// iOS 26 风格悬浮液态玻璃透镜胶囊（实时折射 + 陀螺仪高光 + 全局跟手光晕）
 class LiquidGlassPill extends StatelessWidget {
   const LiquidGlassPill({
     super.key,
@@ -624,7 +707,7 @@ class LiquidGlassPill extends StatelessWidget {
         lensTintAlpha: isDark ? 0.24 : 0.18,
         showShadow: true,
         rimIntensity: 1.2,
-        interactiveGlow: onTap != null,
+        interactiveGlow: true,
         color: tint.withValues(alpha: isDark ? 0.16 : 0.10),
         child: child,
       );
@@ -669,7 +752,9 @@ class LiquidGlassDialog extends StatelessWidget {
         insetPadding: insetPadding,
         shape: RoundedRectangleBorder(
           borderRadius: radius,
-          side: isDark ? BorderSide(color: p.border, width: 0.5) : BorderSide.none,
+          side: isDark
+              ? BorderSide(color: p.border, width: 0.5)
+              : BorderSide.none,
         ),
         child: Padding(padding: padding, child: child),
       );
@@ -693,6 +778,7 @@ class LiquidGlassDialog extends StatelessWidget {
         showShadow: true,
         rimIntensity: 1.25,
         rimStrokeWidth: 1.3,
+        interactiveGlow: true,
         child: child,
       ),
     );

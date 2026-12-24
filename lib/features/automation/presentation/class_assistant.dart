@@ -2,21 +2,26 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/liquid_glass.dart';
+import '../../../core/widgets/tactile_card.dart';
 import '../data/class_automation_service.dart';
 
 String _time(int value, [String format = 'HH:mm']) =>
     DateFormat(format).format(DateTime.fromMillisecondsSinceEpoch(value));
 
 class _Panel extends StatelessWidget {
-  const _Panel({required this.child});
+  const _Panel({required this.child, this.onTap});
   final Widget child;
+  final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => Material(
-        color: context.palette.surface,
-        borderRadius: BorderRadius.circular(20),
-        clipBehavior: Clip.antiAlias,
-        child: child,
+  Widget build(BuildContext context) => TactileCard(
+        padding: EdgeInsets.zero,
+        onTap: onTap,
+        child: Material(
+          type: MaterialType.transparency,
+          child: child,
+        ),
       );
 }
 
@@ -57,20 +62,45 @@ class AssistantSummary extends ConsumerWidget {
         '仅按真实课表运行，示例课不参与',
       if (limited && !paused) '点此检查权限和运行记录',
     ];
+    final isDark = context.isDark;
+    final accentFg = limited
+        ? (isDark ? const Color(0xFFFCD34D) : AppColors.warning)
+        : palette.primary;
+    final accentBg = limited
+        ? (isDark ? const Color(0xFF3C2B16) : const Color(0xFFFFF4E5))
+        : palette.primarySoft;
     return _Panel(
-        child: ListTile(
-      leading: Icon(limited ? Icons.info_outline : Icons.schedule_rounded,
-          color: limited ? AppColors.warning : palette.primary),
-      title: Text(label,
-          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
-      subtitle: details.isEmpty
-          ? null
-          : Text(details.join('\n'), style: const TextStyle(fontSize: 12.5)),
-      trailing: const Icon(Icons.chevron_right_rounded),
       onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
         builder: (_) => const ClassAssistantPage(),
       )),
-    ));
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+        leading: Container(
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(
+            color: accentBg,
+            borderRadius: BorderRadius.circular(11),
+          ),
+          child: Icon(
+            limited ? Icons.info_outline : Icons.schedule_rounded,
+            color: accentFg,
+            size: 20,
+          ),
+        ),
+        title: Text(label,
+            style: TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: 15,
+              color: palette.textPrimary,
+            )),
+        subtitle: details.isEmpty
+            ? null
+            : Text(details.join('\n'),
+                style: TextStyle(fontSize: 12.5, color: palette.textSecondary)),
+        trailing: Icon(Icons.chevron_right_rounded, color: palette.textTertiary),
+      ),
+    );
   }
 }
 
@@ -134,20 +164,15 @@ class _LeadTimePicker extends StatelessWidget {
                   ],
                 ),
               ),
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: p.primarySoft,
-                  borderRadius: BorderRadius.circular(99),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  child: Text(
-                    _label(value),
-                    style: TextStyle(
-                      color: p.primary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
+              LiquidGlassPill(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                child: Text(
+                  _label(value),
+                  style: TextStyle(
+                    color: p.primary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
@@ -173,9 +198,19 @@ class _LeadTimePicker extends StatelessWidget {
                         option == value ? FontWeight.w600 : FontWeight.w400,
                   ),
                   selectedColor: p.primarySoft,
-                  backgroundColor: p.surfaceMuted.withValues(alpha: 0.55),
+                  backgroundColor: p.liquidGlassEnabled
+                      ? (context.isDark
+                          ? Colors.white.withValues(alpha: 0.08)
+                          : Colors.white.withValues(alpha: 0.62))
+                      : p.surfaceMuted.withValues(alpha: 0.55),
                   side: BorderSide(
-                    color: option == value ? p.primary : p.border,
+                    color: option == value
+                        ? p.primary
+                        : (p.liquidGlassEnabled
+                            ? (context.isDark
+                                ? Colors.white.withValues(alpha: 0.18)
+                                : Colors.black.withValues(alpha: 0.08))
+                            : p.border),
                   ),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(11),
@@ -292,7 +327,18 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
                   onChanged: ctrl.setKeepBreak),
             ])),
             const SizedBox(height: 20),
-            Text('后台运行保障', style: Theme.of(context).textTheme.titleMedium),
+            Padding(
+              padding: const EdgeInsets.only(left: 4),
+              child: Text(
+                '后台运行保障',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: p.textSecondary,
+                  letterSpacing: 0.2,
+                ),
+              ),
+            ),
             const SizedBox(height: 8),
             _Panel(
                 child: Column(children: [
@@ -304,17 +350,23 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
                         child: const Text('重试'))),
               permission('exact', '闹钟和提醒', '未允许时可能延迟上课或下课操作',
                   () => ctrl.openSettings(exact: true)),
+              const Divider(height: 0.5, indent: 16),
               SwitchListTile.adaptive(
                   title: const Text('系统闹钟模式'),
                   subtitle: const Text(
                       '允许后台活动后仍有延迟时再开启。需允许闹钟和提醒，系统会显示下次闹钟，可能增加耗电。助手不播放铃声。'),
                   value: state.alarmClock,
                   onChanged: ctrl.setAlarmClock),
+              const Divider(height: 0.5, indent: 16),
               permission(
                   'dnd', '勿扰权限', '仅自动勿扰需要，允许后请返回开启开关', ctrl.openDndSettings),
+              const Divider(height: 0.5, indent: 16),
               permission('notifications', '课程通知', '检查应用通知及课堂通知类别',
                   () => ctrl.openSettings()),
+              const Divider(height: 0.5, indent: 16),
               ExpansionTile(
+                  shape: const Border(),
+                  collapsedShape: const Border(),
                   initiallyExpanded: status['delayed'] == true,
                   onExpansionChanged: (expanded) {
                     if (expanded) _revealVendorGuide();
@@ -335,8 +387,18 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
                   ]),
             ])),
             const SizedBox(height: 20),
-            Text('运行记录 · 最近 7 天',
-                style: Theme.of(context).textTheme.titleMedium),
+            Padding(
+              padding: const EdgeInsets.only(left: 4),
+              child: Text(
+                '运行记录 · 最近 7 天',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: p.textSecondary,
+                  letterSpacing: 0.2,
+                ),
+              ),
+            ),
             const SizedBox(height: 8),
             _Panel(
                 child: Column(children: [
@@ -347,13 +409,18 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
                     leading: Text(_time(row['at'] as int, 'MM/dd HH:mm')),
                     title: Text(row['message'] as String)),
               if (logs.length > 8)
-                ExpansionTile(title: const Text('更早记录'), children: [
-                  for (final row in logs.skip(8))
-                    ListTile(
-                        dense: true,
-                        leading: Text(_time(row['at'] as int, 'MM/dd HH:mm')),
-                        title: Text(row['message'] as String)),
-                ]),
+                ExpansionTile(
+                    shape: const Border(),
+                    collapsedShape: const Border(),
+                    title: const Text('更早记录'),
+                    children: [
+                      for (final row in logs.skip(8))
+                        ListTile(
+                            dense: true,
+                            leading:
+                                Text(_time(row['at'] as int, 'MM/dd HH:mm')),
+                            title: Text(row['message'] as String)),
+                    ]),
             ])),
           ]),
     );

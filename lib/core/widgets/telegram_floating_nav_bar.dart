@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
@@ -20,8 +21,8 @@ class TelegramNavItem {
 
 /// iOS 26 真正光学液态玻璃悬浮胶囊底部导航栏：
 /// - 搭载 Impeller 实时 GLSL 透镜折射 + 边缘棱镜色散 + 陀螺仪动态菲涅尔高光
-/// - 列表卡片与课程色块从胶囊下方滚过时呈现真实的曲面水滴折射与边缘微弯
-/// - 拖拽切换时水滴透镜滑块弹性拉伸（`1.09 × 0.94`）并伴随指尖光学辉光 + 物理弹簧承接初速度
+/// - 0ms 零延迟跟手指尖光场：点按、长按、轻滑或拖过胶囊时，水滴透镜折射与高光 1:1 锁定指尖
+/// - 拖拽切换时水滴透镜滑块弹性拉伸（`1.09 × 0.94`）并伴随物理弹簧承接初速度
 class TelegramFloatingNavBar extends StatefulWidget {
   const TelegramFloatingNavBar({
     super.key,
@@ -61,10 +62,10 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
     ratio: 0.86,
   );
 
+  final GlobalKey _capsuleKey = GlobalKey();
   late final AnimationController _controller;
   late final ValueNotifier<double> _position;
   late final ValueNotifier<bool> _dragging;
-  late final ValueNotifier<Offset> _touchUv;
   Animation<double>? _slideAnimation;
   bool _usingSpring = false;
   int _lastHapticIndex = 0;
@@ -74,7 +75,6 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
     super.initState();
     _position = ValueNotifier<double>(widget.currentIndex.toDouble());
     _dragging = ValueNotifier<bool>(false);
-    _touchUv = ValueNotifier<Offset>(const Offset(0.5, 0.5));
     _lastHapticIndex = widget.currentIndex;
 
     _controller = AnimationController.unbounded(
@@ -105,8 +105,40 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
     _controller.dispose();
     _position.dispose();
     _dragging.dispose();
-    _touchUv.dispose();
     super.dispose();
+  }
+
+  RenderBox? _resolveCapsuleBox() {
+    final ro = _capsuleKey.currentContext?.findRenderObject();
+    return ro is RenderBox ? ro : null;
+  }
+
+  (Offset uv, double glow) _resolveDockTouch(LiquidGlassOptics optics) {
+    final globalPos = optics.pointerGlobal.value;
+    final strength = optics.pointerStrength.value;
+    if (globalPos == null || strength <= 0.005) {
+      return (const Offset(0.5, 0.5), 0.0);
+    }
+    final box = _resolveCapsuleBox();
+    if (box == null || !box.attached || !box.hasSize) {
+      return (const Offset(0.5, 0.5), 0.0);
+    }
+    final size = box.size;
+    if (size.width <= 0 || size.height <= 0) {
+      return (const Offset(0.5, 0.5), 0.0);
+    }
+    final local = box.globalToLocal(globalPos);
+    final dx = math.max(0.0, math.max(-local.dx, local.dx - size.width));
+    final dy = math.max(0.0, math.max(-local.dy, local.dy - size.height));
+    final distOutside = math.sqrt(dx * dx + dy * dy);
+    if (distOutside >= 150.0) {
+      return (const Offset(0.5, 0.5), 0.0);
+    }
+    final falloff = 1.0 - distOutside / 150.0;
+    return (
+      Offset(local.dx / size.width, local.dy / size.height),
+      (falloff * falloff) * strength,
+    );
   }
 
   void _animateTo(double target) {
@@ -157,12 +189,9 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
     widget.onSelected(index);
   }
 
-  void _updateDrag(double localDx, double innerWidth, double totalWidth) {
+  void _updateDrag(double localDx, double innerWidth) {
     final count = widget.items.length;
     if (count <= 1 || innerWidth <= 0) return;
-    if (totalWidth > 0) {
-      _touchUv.value = Offset((localDx / totalWidth).clamp(0.0, 1.0), 0.5);
-    }
     final slotWidth = innerWidth / count;
     final raw = ((localDx - _innerPadding) / slotWidth - 0.5)
         .clamp(0.0, (count - 1).toDouble());
@@ -215,7 +244,7 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
           child: Stack(
             alignment: Alignment.bottomCenter,
             children: [
-              // 极轻底部渐变承托：液态玻璃模式下不遮挡背后滚过的卡片，保留清晰的光学折射穿透感
+              // 极轻底部渐变承托：保留清晰的光学折射穿透感
               Positioned(
                 left: 0,
                 right: 0,
@@ -259,6 +288,7 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                       constraints: const BoxConstraints(maxWidth: 400),
                       child: RepaintBoundary(
                         child: Container(
+                          key: _capsuleKey,
                           height: _barHeight,
                           decoration: BoxDecoration(
                             borderRadius: outerBorderRadius,
@@ -284,19 +314,26 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                               animation: Listenable.merge([
                                 optics.shaderReady,
                                 optics.lightVector,
+                                optics.pointerGlobal,
+                                optics.pointerStrength,
                                 _dragging,
-                                _touchUv,
                               ]),
                               builder: (context, child) {
+                                final (uv, glow) = _resolveDockTouch(optics);
+                                final activeGlow = _dragging.value
+                                    ? math.max(glow, 0.95)
+                                    : glow;
                                 final filter = glassActive
                                     ? optics.buildFilter(
                                         blurSigma: 7.5,
                                         radiusPx: _outerRadius * dpr,
                                         isDark: isDark,
-                                        intensity: _dragging.value ? 1.28 : 1.15,
+                                        intensity: _dragging.value
+                                            ? 1.32
+                                            : (1.15 + activeGlow * 0.14),
                                         tintAlpha: isDark ? 0.24 : 0.18,
-                                        touchUv: _touchUv.value,
-                                        touchGlow: _dragging.value ? 0.95 : 0.0,
+                                        touchUv: uv,
+                                        touchGlow: activeGlow,
                                         useOpticalLens: true,
                                       )
                                     : ImageFilter.blur(
@@ -324,14 +361,12 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                                       _updateDrag(
                                         details.localPosition.dx,
                                         innerWidth,
-                                        totalWidth,
                                       );
                                     },
                                     onHorizontalDragUpdate: (details) {
                                       _updateDrag(
                                         details.localPosition.dx,
                                         innerWidth,
-                                        totalWidth,
                                       );
                                     },
                                     onHorizontalDragEnd: (details) {
@@ -368,6 +403,13 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                                               accentTint: p.primary,
                                               lightListenable:
                                                   optics.lightVector,
+                                              pointerGlobalListenable:
+                                                  optics.pointerGlobal,
+                                              pointerStrengthListenable:
+                                                  optics.pointerStrength,
+                                              resolveBox: _resolveCapsuleBox,
+                                              paintTouchSpotlight:
+                                                  !optics.supportsLensShader,
                                             )
                                           : null,
                                       child: Container(
@@ -418,7 +460,7 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
                                         ),
                                         child: Stack(
                                           children: [
-                                            // iOS 26 水滴透镜选中滑块（实时陀螺仪菲涅尔棱边 + 拖拽液态拉伸）
+                                            // iOS 26 水滴透镜选中滑块（实时陀螺仪 + 指尖跟手棱边 + 拖拽液态拉伸）
                                             AnimatedBuilder(
                                               animation: Listenable.merge([
                                                 _position,

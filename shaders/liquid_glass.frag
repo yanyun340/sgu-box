@@ -10,11 +10,11 @@ uniform float uRadius;
 uniform vec2 uLight;
 // 5: 暗色模式标记 (0.0 浅色 / 1.0 深色)
 uniform float uDark;
-// 6: 透镜折射与高光强度 (0.4 .. 1.35)
+// 6: 透镜折射与高光强度 (0.4 .. 1.4)
 uniform float uIntensity;
-// 7..8: 触摸点归一化坐标 [0, 1]
+// 7..8: 指尖触摸归一化坐标 [0, 1]（可超出 [0,1] 表示屏幕邻近触点）
 uniform vec2 uTouch;
-// 9: 触摸点液态光晕强度 [0, 1]
+// 9: 指尖光学交互强度 [0, 1]
 uniform float uTouchGlow;
 // 10: 玻璃基础透光白/暗染强度 [0, 0.7]
 uniform float uTintAlpha;
@@ -49,7 +49,7 @@ void main() {
 
   float d = sdRoundedBox(p, halfSize, r);
 
-  // 中心差分求解圆角矩形外法线（拐角平滑无锯齿）
+  // 中心差分求解圆角矩形外法线
   float eps = 1.5;
   vec2 grad = vec2(
     sdRoundedBox(p + vec2(eps, 0.0), halfSize, r) -
@@ -60,67 +60,76 @@ void main() {
   float gLen = max(length(grad), 0.0001);
   vec2 n = grad / gLen;
 
-  // iOS 26 弧形玻璃倒角带（外缘向内约 26% 短边，12..42px）
-  float bevelW = clamp(minDim * 0.28, 12.0, 42.0);
+  // iOS 26 弧形玻璃倒角带
+  float bevelW = clamp(minDim * 0.28, 12.0, 44.0);
   float edgeT = clamp(1.0 + d / bevelW, 0.0, 1.0);
   float lensCurve = edgeT * edgeT * (3.0 - 2.0 * edgeT);
-  float sharpBevel = pow(edgeT, 3.2);
+  float sharpBevel = pow(edgeT, 3.0);
 
-  // 1. 光学折射弯曲 + 微距凸透镜放大（模拟水滴边缘折射背后文字与色块）
-  float k = clamp(uIntensity, 0.2, 1.4);
+  float k = clamp(uIntensity, 0.2, 1.45);
+  vec2 aspect = vec2(safeSize.x / minDim, safeSize.y / minDim);
+  vec2 toTouch = (uv - uTouch) * aspect;
+  float touchDist2 = dot(toTouch, toTouch);
+
+  // 1. 光学折射弯曲 + 指尖实时液态微凸水滴折射（按住或拖动时背后画面随手指实时涌动）
   vec2 centerZoom = (uv - vec2(0.5)) * (-0.022 * k);
-  vec2 refractShift = -n * (lensCurve * 15.0 * k) / safeSize;
-  vec2 baseUv = uv + centerZoom + refractShift;
+  vec2 refractShift = -n * (lensCurve * 15.5 * k) / safeSize;
+  float fingerBulge = exp(-touchDist2 * 4.8) * uTouchGlow;
+  vec2 touchShift = -toTouch * (fingerBulge * 0.055 * k);
+  vec2 baseUv = uv + centerZoom + refractShift + touchShift;
 
-  // 2. 棱镜色散（高曲率边缘将 R/G/B 通道沿法线微分离，呈现真实水晶折射边）
-  vec2 dispShift = -n * (sharpBevel * 3.8 * k) / safeSize;
+  // 2. 棱镜色散（弧边 + 指尖液滴边缘均产生细腻 RGB 棱镜色散）
+  vec2 dispShift =
+      (-n * (sharpBevel * 4.0 * k) / safeSize) + (toTouch * (fingerBulge * 0.010 * k));
   float rCh = sampleBackdrop(baseUv + dispShift).r;
   vec4 gSample = sampleBackdrop(baseUv);
   float bCh = sampleBackdrop(baseUv - dispShift).b;
   vec3 col = vec3(rCh, gSample.g, bCh);
 
-  // 3. 适度晶透提纯：浅色轻盈洁净，深色深邃通透
-  vec3 tintTarget = mix(vec3(0.985, 0.992, 1.0), vec3(0.07, 0.095, 0.14), uDark);
-  float tintMix = clamp(uTintAlpha, 0.0, 0.72);
-  col = mix(col, tintTarget, tintMix);
+  // 3. 晶透底色提纯 + 立体内倒角微影
+  vec3 tintTarget = mix(vec3(0.985, 0.992, 1.0), vec3(0.065, 0.09, 0.135), uDark);
+  col = mix(col, tintTarget, clamp(uTintAlpha, 0.0, 0.72));
 
-  // 轻度边缘内阴影（让亮色背景下的玻璃体拥有真实厚度与立体边界）
   float innerShade = smoothstep(0.18, 0.78, edgeT) * (1.0 - smoothstep(0.84, 1.0, edgeT));
-  col *= mix(1.0 - innerShade * 0.055 * k, 1.0 + innerShade * 0.04 * k, uDark);
+  col *= mix(1.0 - innerShade * 0.058 * k, 1.0 + innerShade * 0.04 * k, uDark);
 
-  // 4. 实时陀螺仪方向性菲涅尔镜面高光（主受光弧 + 对侧全内反射副弧）
-  vec2 lightDir = normalize(uLight + vec2(0.0001, -0.0001));
+  // 4. 实时光源合成：陀螺仪方向 + 指尖强锁定引导（手指移动时整条棱边高光 1:1 跟随旋转）
+  vec2 gyroDir = normalize(uLight + vec2(0.0001, -0.0001));
+  vec2 fingerVec = (uTouch - vec2(0.5)) * aspect;
+  float fLen = length(fingerVec);
+  vec2 fingerDir = fLen > 0.01 ? (fingerVec / fLen) : gyroDir;
+  float lockWeight = clamp(uTouchGlow * 0.78, 0.0, 0.82);
+  vec2 lightDir = normalize(mix(gyroDir, fingerDir, lockWeight) + vec2(0.0001));
+
   float ndl = dot(n, lightDir);
-  float primaryArc = pow(max(ndl, 0.0), 2.1);
+  float primaryArc = pow(max(ndl, 0.0), 2.0);
   float counterArc = pow(max(-ndl, 0.0), 2.8) * 0.56;
 
-  // 表面顶层斜向流光光泽
   float sheenAxis = clamp(dot(p / max(halfSize, vec2(1.0)), lightDir) * 0.5 + 0.5, 0.0, 1.0);
-  float topSheen = pow(sheenAxis, 2.2) * mix(0.14, 0.09, uDark) * k;
+  float topSheen = pow(sheenAxis, 2.1) * mix(0.14, 0.10, uDark) * k;
 
-  // 边缘锐利菲涅尔高光线 + 宽柔光折射晕
-  float softRim = smoothstep(0.42, 0.98, edgeT);
-  float crispRim = smoothstep(0.84, 1.0, edgeT);
+  float softRim = smoothstep(0.40, 0.98, edgeT);
+  float crispRim = smoothstep(0.83, 1.0, edgeT);
+  float rimEnergy = (primaryArc + counterArc) * softRim * mix(0.46, 0.36, uDark) * k
+                  + (0.28 + 0.88 * primaryArc + 0.45 * counterArc) * crispRim * mix(0.74, 0.60, uDark) * k;
 
-  float rimEnergy = (primaryArc + counterArc) * softRim * mix(0.46, 0.34, uDark) * k
-                  + (0.28 + 0.85 * primaryArc + 0.45 * counterArc) * crispRim * mix(0.72, 0.56, uDark) * k;
-
-  // 微妙水晶冷暖棱镜光晕
-  vec3 specColor = mix(
-    vec3(1.0, 1.0, 1.0),
-    vec3(0.86, 0.94, 1.0),
-    sharpBevel * 0.35
-  );
+  vec3 specColor = mix(vec3(1.0), vec3(0.84, 0.93, 1.0), sharpBevel * 0.38);
   col += specColor * (topSheen + rimEnergy);
 
-  // 5. 指尖触控液态光晕（按压/滑动时从手指落点向玻璃内部与近侧棱边绽放光学辉光）
+  // 5. 指尖跟手光学焦散与棱镜光环（亮色模式下采用青蓝折射晕+纯白高光核，绝不发白看不清）
   if (uTouchGlow > 0.001) {
-    vec2 aspect = vec2(safeSize.x / minDim, safeSize.y / minDim);
-    vec2 diff = (uv - uTouch) * aspect;
-    float dist2 = dot(diff, diff);
-    float spot = exp(-dist2 * 6.5) * uTouchGlow;
-    float rimBoost = exp(-dist2 * 3.0) * crispRim * uTouchGlow;
-    col += vec3(1.0, 0.99, 1.0) * (spot * mix(0.28, 0.22, uDark) + rimBoost * 0.55);
+    float coreSpot = exp(-touchDist2 * 9.5) * uTouchGlow;
+    float haloRing = (exp(-touchDist2 * 3.2) - coreSpot * 0.55) * uTouchGlow;
+    float nearRim = exp(-touchDist2 * 2.2) * crispRim * uTouchGlow;
+
+    if (uDark > 0.5) {
+      col += vec3(0.72, 0.88, 1.0) * (haloRing * 0.24);
+      col += vec3(1.0, 1.0, 1.0) * (coreSpot * 0.34 + nearRim * 0.72);
+    } else {
+      // 浅色玻璃：外圈冷冰蓝折射着色增强对比，中心纯白高光核 + 近边亮白棱边
+      col = mix(col, vec3(0.76, 0.89, 1.0), clamp(haloRing * 0.42, 0.0, 0.38));
+      col += vec3(1.0, 1.0, 1.0) * (coreSpot * 0.38 + nearRim * 0.68);
+    }
   }
 
   fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
