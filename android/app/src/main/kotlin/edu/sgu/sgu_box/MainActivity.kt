@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -16,6 +17,7 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -62,6 +64,63 @@ class MainActivity : FlutterActivity() {
     private var pendingLocationPermissionResult: MethodChannel.Result? = null
     private var pendingFilePickResult: MethodChannel.Result? = null
     private var activeLocationCancel: (() -> Unit)? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        syncPreferredRefreshRate()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncPreferredRefreshRate()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        syncPreferredRefreshRate()
+    }
+
+    /**
+     * 向系统请求当前物理分辨率下的最高刷新率（如 120Hz/144Hz），
+     * 避免部分国产高刷 ROM 对非白名单 Flutter 应用默认锁 60Hz；
+     * 省电模式下归零交回系统调度，折叠屏/分辨率变更后自动按当前屏幕重新匹配。
+     */
+    private fun syncPreferredRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        runCatching {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val params = window.attributes
+            if (powerManager?.isPowerSaveMode == true) {
+                if (params.preferredDisplayModeId != 0) {
+                    params.preferredDisplayModeId = 0
+                    window.attributes = params
+                }
+                return
+            }
+
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+
+            val currentMode = activeDisplay.mode
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+                ?: return
+
+            val targetModeId = if (bestMode.refreshRate > 60.5f) bestMode.modeId else 0
+            if (params.preferredDisplayModeId != targetModeId) {
+                params.preferredDisplayModeId = targetModeId
+                window.attributes = params
+            }
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
