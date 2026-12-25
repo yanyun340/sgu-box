@@ -149,7 +149,12 @@ class ShuttleStop {
 
 /// 学院小白（青程出行）专属页面：候车站点地图 + 微信青程出行直达 + 支付宝碰一碰付费引导
 class ShuttlePage extends StatefulWidget {
-  const ShuttlePage({super.key});
+  const ShuttlePage({
+    super.key,
+    this.autoStartLiveService = true,
+  });
+
+  final bool autoStartLiveService;
 
   @override
   State<ShuttlePage> createState() => _ShuttlePageState();
@@ -157,18 +162,27 @@ class ShuttlePage extends StatefulWidget {
 
 class _ShuttlePageState extends State<ShuttlePage>
     with TickerProviderStateMixin {
+  static const Color _shuttleColor = Color(0xFF059669);
+
   final MapController _mapController = MapController();
   late final CachedDiskTileProvider _tileProvider;
+  late final TileUpdateTransformer _tileUpdateTransformer;
   late final ShuttleLiveService _liveService;
   ShuttleStop _selectedStop = ShuttleStop.stops.first;
   String? _selectedBusId;
   AnimationController? _flyController;
+  String? _cachedSelectedStopId;
+  List<Marker> _cachedStopMarkers = const [];
 
   @override
   void initState() {
     super.initState();
     _tileProvider = CachedDiskTileProvider(layerKey: 'amap_vec_2x');
-    _liveService = ShuttleLiveService()..start();
+    _tileUpdateTransformer = createThrottledTileUpdateTransformer();
+    _liveService = ShuttleLiveService();
+    if (widget.autoStartLiveService) {
+      _liveService.start();
+    }
   }
 
   @override
@@ -275,167 +289,182 @@ class _ShuttlePageState extends State<ShuttlePage>
     }
   }
 
+  List<Marker> _getOrRebuildStopMarkers() {
+    if (_cachedSelectedStopId == _selectedStop.id &&
+        _cachedStopMarkers.isNotEmpty) {
+      return _cachedStopMarkers;
+    }
+
+    _cachedStopMarkers = ShuttleStop.stops.map((stop) {
+      final selected = _selectedStop.id == stop.id;
+      return Marker(
+        key: ValueKey<String>('stop_${stop.id}'),
+        point: stop.location,
+        width: selected ? 160 : 132,
+        height: selected ? 48 : 40,
+        alignment: Alignment.topCenter,
+        child: RepaintBoundary(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _flyToStop(stop),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: selected ? 10 : 9,
+                    vertical: selected ? 5 : 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? _shuttleColor
+                        : Colors.white.withValues(alpha: 0.96),
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(
+                      color: selected
+                          ? Colors.white
+                          : _shuttleColor.withValues(alpha: 0.55),
+                      width: selected ? 1.6 : 1.0,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: selected ? 0.24 : 0.12,
+                        ),
+                        blurRadius: selected ? 8 : 2.5,
+                        offset: Offset(0, selected ? 2 : 1),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.electric_car_rounded,
+                        size: selected ? 14 : 13,
+                        color: selected ? Colors.white : _shuttleColor,
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          stop.name.split(' / ').first,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textScaler: TextScaler.noScaling,
+                          style: TextStyle(
+                            fontSize: selected ? 12 : 11.5,
+                            height: 1.15,
+                            fontWeight: FontWeight.w700,
+                            color: selected
+                                ? Colors.white
+                                : const Color(0xFF1C1C1E),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  width: selected ? 8 : 7,
+                  height: selected ? 8 : 7,
+                  margin: const EdgeInsets.only(top: 2),
+                  decoration: BoxDecoration(
+                    color: _shuttleColor,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 1.5),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }).toList(growable: false);
+
+    _cachedSelectedStopId = _selectedStop.id;
+    return _cachedStopMarkers;
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final isDark = context.isDark;
-    const shuttleColor = Color(0xFF059669);
+    const shuttleColor = _shuttleColor;
+    final stopMarkers = _getOrRebuildStopMarkers();
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.dark,
       child: Scaffold(
       body: Stack(
         children: [
-          // 1. 校园小白车候车站点地图（隔离全屏右滑返回，避免拖拽地图误触返回）
-          AppFullScreenBackExclusion(
-            child: FlutterMap(
-            mapController: _mapController,
-            options: const MapOptions(
-              initialCenter: LatLng(24.7745, 113.6725),
-              initialZoom: 15.6,
-              minZoom: 14.0,
-              maxZoom: 18.5,
-              interactionOptions: InteractionOptions(
-                flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
-              ),
-            ),
-            children: [
-              TileLayer(
-                urlTemplate:
-                    'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=2&style=8&x={x}&y={y}&z={z}',
-                subdomains: const ['1', '2', '3', '4'],
-                tileProvider: _tileProvider,
-                keepBuffer: 4,
-                panBuffer: 2,
-              ),
-              PolylineLayer(
-                polylines: [
-                  Polyline(
-                    points: ShuttleStop.routePoints,
-                    color: shuttleColor.withValues(alpha: 0.82),
-                    strokeWidth: 4.5,
-                    borderColor: Colors.white.withValues(alpha: 0.9),
-                    borderStrokeWidth: 1.5,
+          // 1. 校园小白车候车站点地图（RepaintBoundary 隔离浮层；禁用全屏右滑返回）
+          RepaintBoundary(
+            child: AppFullScreenBackExclusion(
+              child: FlutterMap(
+                mapController: _mapController,
+                options: const MapOptions(
+                  initialCenter: LatLng(24.7745, 113.6725),
+                  initialZoom: 15.6,
+                  minZoom: 14.0,
+                  maxZoom: 18.5,
+                  interactionOptions: InteractionOptions(
+                    flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+                  ),
+                ),
+                children: [
+                  TileLayer(
+                    urlTemplate:
+                        'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=2&style=8&x={x}&y={y}&z={z}',
+                    subdomains: const ['1', '2', '3', '4'],
+                    tileProvider: _tileProvider,
+                    tileUpdateTransformer: _tileUpdateTransformer,
+                    tileDisplay: const TileDisplay.instantaneous(),
+                    keepBuffer: 2,
+                    panBuffer: 1,
+                  ),
+                  PolylineLayer(
+                    polylines: [
+                      Polyline(
+                        points: ShuttleStop.routePoints,
+                        color: shuttleColor.withValues(alpha: 0.82),
+                        strokeWidth: 4.5,
+                        borderColor: Colors.white.withValues(alpha: 0.9),
+                        borderStrokeWidth: 1.5,
+                      ),
+                    ],
+                  ),
+                  MarkerLayer(markers: stopMarkers),
+                  ValueListenableBuilder<ShuttleLiveSnapshot>(
+                    valueListenable: _liveService.notifier,
+                    builder: (context, live, _) {
+                      if (live.activeBuses.isEmpty) {
+                        return const MarkerLayer(markers: []);
+                      }
+                      return MarkerLayer(
+                        markers: live.activeBuses.map((bus) {
+                          final selected = _selectedBusId == bus.busId;
+                          return Marker(
+                            key: ValueKey<String>('bus_${bus.busId}'),
+                            point: bus.location,
+                            width: 82,
+                            height: 58,
+                            alignment: Alignment.center,
+                            child: LiveShuttleMarker(
+                              bus: bus,
+                              selected: selected,
+                              onTap: () => _selectBus(bus),
+                            ),
+                          );
+                        }).toList(growable: false),
+                      );
+                    },
                   ),
                 ],
               ),
-              MarkerLayer(
-                markers: ShuttleStop.stops.map((stop) {
-                  final selected = _selectedStop.id == stop.id;
-                  return Marker(
-                    point: stop.location,
-                    width: selected ? 156 : 132,
-                    height: selected ? 44 : 36,
-                    alignment: Alignment.topCenter,
-                    child: GestureDetector(
-                      onTap: () => _flyToStop(stop),
-                      child: AnimatedScale(
-                        scale: selected ? 1.06 : 1.0,
-                        duration: const Duration(milliseconds: 160),
-                        curve: Curves.easeOut,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: selected
-                                    ? shuttleColor
-                                    : Colors.white.withValues(alpha: 0.96),
-                                borderRadius: BorderRadius.circular(99),
-                                border: Border.all(
-                                  color: selected
-                                      ? Colors.white
-                                      : shuttleColor.withValues(alpha: 0.5),
-                                  width: selected ? 1.6 : 1.0,
-                                ),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.black.withValues(
-                                      alpha: selected ? 0.24 : 0.14,
-                                    ),
-                                    blurRadius: selected ? 10 : 6,
-                                    offset: const Offset(0, 2),
-                                  ),
-                                ],
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.electric_car_rounded,
-                                    size: 13,
-                                    color:
-                                        selected ? Colors.white : shuttleColor,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Flexible(
-                                    child: Text(
-                                      stop.name.split(' / ').first,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: selected
-                                            ? Colors.white
-                                            : const Color(0xFF1C1C1E),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Container(
-                              width: 7,
-                              height: 7,
-                              margin: const EdgeInsets.only(top: 2),
-                              decoration: BoxDecoration(
-                                color: shuttleColor,
-                                shape: BoxShape.circle,
-                                border:
-                                    Border.all(color: Colors.white, width: 1.5),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                }).toList(growable: false),
-              ),
-              ValueListenableBuilder<ShuttleLiveSnapshot>(
-                valueListenable: _liveService.notifier,
-                builder: (context, live, _) {
-                  if (live.activeBuses.isEmpty) {
-                    return const MarkerLayer(markers: []);
-                  }
-                  return MarkerLayer(
-                    markers: live.activeBuses.map((bus) {
-                      final selected = _selectedBusId == bus.busId;
-                      return Marker(
-                        point: bus.location,
-                        width: 76,
-                        height: 48,
-                        alignment: Alignment.center,
-                        child: LiveShuttleMarker(
-                          bus: bus,
-                          selected: selected,
-                          onTap: () => _selectBus(bus),
-                        ),
-                      );
-                    }).toList(growable: false),
-                  );
-                },
-              ),
-            ],
-          ),
+            ),
           ),
 
-          // 2. 顶部毛玻璃标题栏 + 实时车位状态胶囊
+          // 2. 顶部毛玻璃标题栏（全页仅此 1 处轻量模糊）+ 实时车位状态胶囊
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
@@ -443,11 +472,12 @@ class _ShuttlePageState extends State<ShuttlePage>
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(22),
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                      child: Container(
+                  RepaintBoundary(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(22),
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+                        child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 6,
                           vertical: 4,
@@ -499,6 +529,7 @@ class _ShuttlePageState extends State<ShuttlePage>
                           ],
                         ),
                       ),
+                    ),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -600,15 +631,16 @@ class _ShuttlePageState extends State<ShuttlePage>
               top: false,
               child: Padding(
                 padding: const EdgeInsets.only(bottom: 14),
-                child: LiquidGlassSurface(
-                  borderRadius: BorderRadius.circular(22),
-                  padding: const EdgeInsets.all(14),
-                  useBackdropBlur: true,
-                  blurSigma: 22,
-                  color: isDark
-                      ? const Color(0xD9151C2B)
-                      : const Color(0xE0FFFFFF),
-                  child: Column(
+                // 动态地图底部大面板保留液态玻璃半透明与高光边，关闭实时 BackdropFilter 避免双模糊掉帧
+                child: RepaintBoundary(
+                  child: LiquidGlassSurface(
+                    borderRadius: BorderRadius.circular(22),
+                    padding: const EdgeInsets.all(14),
+                    useBackdropBlur: false,
+                    color: isDark
+                        ? const Color(0xE6151C2B)
+                        : const Color(0xF0FFFFFF),
+                    child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -799,6 +831,7 @@ class _ShuttlePageState extends State<ShuttlePage>
                       ),
                     ],
                   ),
+                ),
                 ),
               ),
             ),
