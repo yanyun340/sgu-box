@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_controller.dart';
 
@@ -829,63 +830,250 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface> {
   }
 }
 
-/// Obsidian Prism 风格切面水晶胶囊徽章
-class LiquidGlassPill extends StatelessWidget {
+/// iOS 26 风格液态玻璃水滴胶囊徽章（L2 悬浮折射层）
+/// - 通透 `BackdropFilter(sigma: 18)` + 水滴顶部弧面镜面高光 + 菲涅耳斜角折射棱边
+/// - 可点击时附带 GPU 合成 `scale(0.95)` 微压弹性反馈与轻触觉反馈（尊重 Reduce Motion）
+class LiquidGlassPill extends StatefulWidget {
   const LiquidGlassPill({
     super.key,
     required this.child,
-    this.padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+    this.padding = const EdgeInsets.symmetric(horizontal: 13, vertical: 6.5),
     this.tintColor,
     this.onTap,
+    this.showShadow = true,
+    this.hitPadding = EdgeInsets.zero,
   });
 
   final Widget child;
   final EdgeInsetsGeometry padding;
   final Color? tintColor;
   final VoidCallback? onTap;
+  final bool showShadow;
+
+  /// 外扩透明点击热区（不改变视觉胶囊尺寸），便于 AppBar 等场景保证 44dp 触控区
+  final EdgeInsetsGeometry hitPadding;
+
+  @override
+  State<LiquidGlassPill> createState() => _LiquidGlassPillState();
+}
+
+class _LiquidGlassPillState extends State<LiquidGlassPill> {
+  static const Cubic _pressCurve = Cubic(0.23, 1.0, 0.32, 1.0);
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (_pressed == value) return;
+    setState(() => _pressed = value);
+  }
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final isDark = context.isDark;
-    final highContrast = MediaQuery.maybeOf(context)?.highContrast ?? false;
+    final mq = MediaQuery.maybeOf(context);
+    final highContrast = mq?.highContrast ?? false;
+    final reduceMotion = mq?.disableAnimations ?? false;
     final glassActive = p.liquidGlassEnabled && !highContrast;
+    final pillRadius = BorderRadius.circular(99);
+    final tint = widget.tintColor ?? p.primary;
 
     final Widget pill;
     if (!glassActive) {
+      final base = widget.tintColor ?? p.primarySoft;
       pill = Container(
-        padding: padding,
+        padding: widget.padding,
         decoration: BoxDecoration(
-          color: tintColor ?? p.primarySoft,
-          borderRadius: BorderRadius.circular(99),
+          color: _pressed
+              ? Color.alphaBlend(
+                  (isDark ? Colors.white : Colors.black)
+                      .withValues(alpha: 0.06),
+                  base,
+                )
+              : base,
+          borderRadius: pillRadius,
+          border: Border.all(
+            color: tint.withValues(alpha: isDark ? 0.24 : 0.16),
+            width: 0.75,
+          ),
         ),
-        child: child,
+        child: widget.child,
       );
     } else {
-      final tint = tintColor ?? p.primary;
-      pill = LiquidGlassSurface(
-        borderRadius: BorderRadius.circular(99),
-        padding: padding,
-        useBackdropBlur: true,
-        blurSigma: 16,
-        showShadow: true,
-        rimIntensity: 1.1,
-        enablePrismTrack: false,
-        color: Color.alphaBlend(
-          tint.withValues(alpha: isDark ? 0.18 : 0.11),
-          p.glassFill,
+      // 清透水滴底色：比 L1 卡片更通透，真正透出后方流光氛围背板并承载菲涅耳玻璃折射
+      final clearBase = isDark
+          ? (p.isWarm ? const Color(0x4628231E) : const Color(0x42182236))
+          : (p.isWarm ? const Color(0x88FFFDF9) : const Color(0x84FFFFFF));
+      final glassTint = Color.alphaBlend(
+        tint.withValues(
+          alpha: isDark
+              ? (_pressed ? 0.24 : 0.15)
+              : (_pressed ? 0.14 : 0.08),
         ),
-        child: child,
+        clearBase,
+      );
+
+      pill = LiquidGlassSurface(
+        borderRadius: pillRadius,
+        padding: EdgeInsets.zero,
+        useBackdropBlur: true,
+        blurSigma: 18,
+        showShadow: widget.showShadow,
+        rimIntensity: 1.18,
+        rimStrokeWidth: 0.8,
+        pressed: _pressed,
+        enablePrismTrack: false,
+        color: glassTint,
+        child: CustomPaint(
+          foregroundPainter: _LiquidGlassPillOpticsPainter(
+            isDark: isDark,
+            isWarm: p.isWarm,
+            tint: tint,
+            pressed: _pressed,
+          ),
+          child: Padding(
+            padding: widget.padding,
+            child: widget.child,
+          ),
+        ),
       );
     }
 
-    if (onTap == null) return pill;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: pill,
+    if (widget.onTap == null) return pill;
+    return Semantics(
+      button: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) => _setPressed(true),
+        onTapUp: (_) => _setPressed(false),
+        onTapCancel: () => _setPressed(false),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          widget.onTap!();
+        },
+        child: Padding(
+          padding: widget.hitPadding,
+          child: AnimatedScale(
+            scale: (_pressed && !reduceMotion) ? 0.95 : 1.0,
+            duration: reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 150),
+            curve: _pressCurve,
+            child: pill,
+          ),
+        ),
+      ),
     );
   }
+}
+
+/// 液态玻璃水滴胶囊专用光学镀膜绘制器：
+/// - 顶部弧面镜面高光（模拟液滴凸面顶光折射）
+/// - 底部环境微光回弹（Caustic Bounce）
+/// - 左上至右下斜角菲涅耳亮银折射棱边
+class _LiquidGlassPillOpticsPainter extends CustomPainter {
+  const _LiquidGlassPillOpticsPainter({
+    required this.isDark,
+    required this.isWarm,
+    required this.tint,
+    required this.pressed,
+  });
+
+  final bool isDark;
+  final bool isWarm;
+  final Color tint;
+  final bool pressed;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final rect = Offset.zero & size;
+    final radius = Radius.circular(size.height / 2);
+    final rrect = RRect.fromRectAndRadius(rect, radius);
+
+    // 1. 顶部水滴弧面镜面高光 + 底部极淡折射回光
+    canvas.save();
+    canvas.clipRRect(rrect);
+
+    final topCrownRect = Rect.fromLTWH(
+      0,
+      0,
+      size.width,
+      size.height * 0.56,
+    );
+    canvas.drawRect(
+      topCrownRect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          stops: const [0.0, 0.45, 1.0],
+          colors: isDark
+              ? [
+                  (isWarm ? const Color(0xFFFFF7EC) : Colors.white)
+                      .withValues(alpha: pressed ? 0.24 : 0.16),
+                  Colors.white.withValues(alpha: pressed ? 0.06 : 0.035),
+                  Colors.transparent,
+                ]
+              : [
+                  Colors.white.withValues(alpha: pressed ? 0.80 : 0.66),
+                  Colors.white.withValues(alpha: 0.16),
+                  Colors.transparent,
+                ],
+        ).createShader(topCrownRect),
+    );
+
+    final bottomCausticRect = Rect.fromLTWH(
+      0,
+      size.height * 0.58,
+      size.width,
+      size.height * 0.42,
+    );
+    canvas.drawRect(
+      bottomCausticRect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.bottomCenter,
+          end: Alignment.topCenter,
+          colors: [
+            tint.withValues(alpha: isDark ? 0.18 : 0.09),
+            Colors.transparent,
+          ],
+        ).createShader(bottomCausticRect),
+    );
+    canvas.restore();
+
+    // 2. 菲涅耳斜角玻璃棱边（左上主折射高光 -> 中段清透 -> 右下二次回光）
+    final specularHighlight = isWarm ? const Color(0xFFFFF6EA) : Colors.white;
+    final rimPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.05
+      ..shader = LinearGradient(
+        begin: const Alignment(-0.85, -1.0),
+        end: const Alignment(0.85, 1.0),
+        stops: const [0.0, 0.34, 0.68, 1.0],
+        colors: isDark
+            ? [
+                specularHighlight.withValues(alpha: pressed ? 0.68 : 0.52),
+                tint.withValues(alpha: 0.22),
+                specularHighlight.withValues(alpha: 0.09),
+                specularHighlight.withValues(alpha: pressed ? 0.38 : 0.26),
+              ]
+            : [
+                Colors.white.withValues(alpha: 0.98),
+                tint.withValues(alpha: 0.22),
+                Colors.white.withValues(alpha: 0.52),
+                Colors.white.withValues(alpha: 0.86),
+              ],
+      ).createShader(rect);
+    canvas.drawRRect(rrect.deflate(0.55), rimPaint);
+  }
+
+  @override
+  bool shouldRepaint(_LiquidGlassPillOpticsPainter oldDelegate) =>
+      oldDelegate.isDark != isDark ||
+      oldDelegate.isWarm != isWarm ||
+      oldDelegate.tint != tint ||
+      oldDelegate.pressed != pressed;
 }
 
 /// Obsidian Prism 风格毛玻璃弹窗外壳

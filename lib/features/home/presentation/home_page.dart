@@ -251,7 +251,10 @@ class HomePage extends ConsumerWidget {
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
-                      color: p.primary,
+                      letterSpacing: 0.1,
+                      color: isDark && p.liquidGlassEnabled
+                          ? Color.lerp(p.primary, Colors.white, 0.24)
+                          : p.primary,
                     ),
                   ),
                 ),

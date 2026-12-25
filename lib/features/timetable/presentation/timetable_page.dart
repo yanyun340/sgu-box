@@ -92,10 +92,14 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
           children: [
             const Text('课表'),
             const SizedBox(width: 10),
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
+            LiquidGlassPill(
+              showShadow: false,
+              hitPadding: const EdgeInsets.symmetric(vertical: 6),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 6,
+              ),
               onTap: () {
-                HapticFeedback.selectionClick();
                 _showWeekPicker(
                   context,
                   state.selectedWeek,
@@ -103,38 +107,24 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                   notifier,
                 );
               },
-              child: Container(
-                constraints: const BoxConstraints(minHeight: 44),
-                alignment: Alignment.center,
-                child: LiquidGlassSurface(
-                  borderRadius: BorderRadius.circular(99),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '第 ${state.selectedWeek} 周',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: p.textPrimary,
+                    ),
                   ),
-                  useBackdropBlur: true,
-                  blurSigma: 16,
-                  showShadow: false,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '第 ${state.selectedWeek} 周',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                          color: p.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(width: 2),
-                      Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        size: 18,
-                        color: p.textSecondary,
-                      ),
-                    ],
+                  const SizedBox(width: 2),
+                  Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 18,
+                    color: p.textSecondary,
                   ),
-                ),
+                ],
               ),
             ),
             if (state.selectedWeek != state.currentWeek) ...[

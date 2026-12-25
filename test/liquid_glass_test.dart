@@ -229,7 +229,9 @@ void main() {
             ),
           );
           expect(pillSurface.useBackdropBlur, isTrue);
+          expect(pillSurface.blurSigma, lessThanOrEqualTo(20));
           expect(pillSurface.rimIntensity, greaterThanOrEqualTo(1.0));
+          expect(pillSurface.color!.a, lessThan(0.7));
         }
 
         await tester.tap(find.text('打开弹窗'));
@@ -275,6 +277,67 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('已关闭 · 使用经典纯色卡片'), findsOneWidget);
+    });
+
+    testWidgets('LiquidGlassPill scales on press and respects disableAnimations', (tester) async {
+      var tapped = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(liquidGlass: true, hasAmbientBackdrop: true),
+          home: Scaffold(
+            body: Center(
+              child: LiquidGlassPill(
+                onTap: () => tapped++,
+                child: const Text('第 16 教学周'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final pillFinder = find.byType(LiquidGlassPill);
+      final scaleFinder = find.descendant(
+        of: pillFinder,
+        matching: find.byType(AnimatedScale),
+      );
+      expect(tester.widget<AnimatedScale>(scaleFinder).scale, 1.0);
+
+      final gesture = await tester.startGesture(tester.getCenter(pillFinder));
+      await tester.pump();
+      expect(tester.widget<AnimatedScale>(scaleFinder).scale, lessThan(1.0));
+
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(tester.widget<AnimatedScale>(scaleFinder).scale, 1.0);
+      expect(tapped, 1);
+
+      // Reduced motion 时禁用位压缩放，点击回调仍正常触发
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: MaterialApp(
+            theme: AppTheme.dark(liquidGlass: true, hasAmbientBackdrop: true),
+            home: Scaffold(
+              body: Center(
+                child: LiquidGlassPill(
+                  onTap: () => tapped++,
+                  child: const Text('第 16 教学周'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final reducedGesture =
+          await tester.startGesture(tester.getCenter(pillFinder));
+      await tester.pump();
+      expect(tester.widget<AnimatedScale>(scaleFinder).scale, 1.0);
+      await reducedGesture.up();
+      await tester.pumpAndSettle();
+      expect(tapped, 2);
     });
   });
 }
