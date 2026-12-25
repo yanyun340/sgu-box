@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_bottom_sheet.dart';
 import '../../../core/widgets/liquid_glass.dart';
+import '../../../core/widgets/liquid_glass_controls.dart';
 import '../../../core/widgets/telegram_floating_nav_bar.dart';
 import '../domain/course_model.dart';
 import 'timetable_appearance_controller.dart';
@@ -515,12 +516,15 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                       ),
                     ],
                   ),
-                  Slider(
+                  const SizedBox(height: 6),
+                  LiquidGlassSlider(
                     value: app.cardOpacity,
                     min: 0.5,
                     max: 1.0,
+                    semanticLabel: '课程卡片不透明度',
                     onChanged: notifier.setCardOpacity,
                   ),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       Text(
@@ -537,10 +541,12 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                       ),
                     ],
                   ),
-                  Slider(
+                  const SizedBox(height: 6),
+                  LiquidGlassSlider(
                     value: app.backgroundBlur,
                     min: 0,
                     max: 20,
+                    semanticLabel: '背景高斯模糊度',
                     onChanged: notifier.setBackgroundBlur,
                   ),
                 ],

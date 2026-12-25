@@ -53,5 +53,7 @@ flutter:
   uses-material-design: true
   shaders:
     - shaders/prism_backdrop.frag
+    - shaders/liquid_glass_control.frag
+    - shaders/liquid_glass_lens.frag
   assets:
     - CHANGELOG.md

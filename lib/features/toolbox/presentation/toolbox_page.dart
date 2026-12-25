@@ -9,6 +9,7 @@ import '../../../core/services/update_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/theme_controller.dart';
 import '../../../core/widgets/ios_segmented_control.dart';
+import '../../../core/widgets/liquid_glass_controls.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../../../core/widgets/telegram_floating_nav_bar.dart';
 import '../../../core/widgets/update_dialog.dart';
@@ -197,7 +198,8 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
                   subtitle: automation.autoMuteEnabled
                       ? '已开启 · 按学期课表执行，遵循系统勿扰规则'
                       : '仅在上课时开启，下课后退出课堂勿扰',
-                  trailing: Switch.adaptive(
+                  trailing: LiquidGlassSwitch(
+                    semanticLabel: '上课自动勿扰与下课恢复',
                     value: automation.autoMuteEnabled,
                     onChanged: (v) async {
                       final ok = await ref
@@ -225,7 +227,8 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
                   subtitle: automation.nextClassNotifyEnabled
                       ? '已开启 · 锁屏与状态栏安静展示下节课教室与倒计时'
                       : '锁屏一眼看下节课教室、节次与时间，课毕自动收起',
-                  trailing: Switch.adaptive(
+                  trailing: LiquidGlassSwitch(
+                    semanticLabel: '锁屏课程提醒',
                     value: automation.nextClassNotifyEnabled,
                     onChanged: (v) async {
                       final ok = await ref
@@ -458,10 +461,10 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
                         ],
                       ),
                     ),
-                    Switch.adaptive(
+                    LiquidGlassSwitch(
+                      semanticLabel: '液态玻璃质感开关',
                       value: liquidGlass,
                       onChanged: (v) {
-                        HapticFeedback.selectionClick();
                         ref.read(liquidGlassProvider.notifier).setEnabled(v);
                       },
                     ),

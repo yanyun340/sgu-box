@@ -1,13 +1,16 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sgu_box/core/motion/liquid_glass_physics.dart';
 import 'package:sgu_box/core/theme/app_theme.dart';
 import 'package:sgu_box/core/theme/theme_controller.dart';
 import 'package:sgu_box/core/widgets/app_bottom_sheet.dart';
 import 'package:sgu_box/core/widgets/ios_segmented_control.dart';
 import 'package:sgu_box/core/widgets/liquid_glass.dart';
+import 'package:sgu_box/core/widgets/liquid_glass_controls.dart';
 import 'package:sgu_box/core/widgets/tactile_card.dart';
 import 'package:sgu_box/core/widgets/telegram_floating_nav_bar.dart';
 import 'package:sgu_box/features/toolbox/presentation/toolbox_page.dart';
@@ -256,9 +259,14 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       await tester.pumpWidget(
         ProviderScope(
-          child: MaterialApp(
-            theme: AppTheme.light(),
-            home: const ToolboxPage(),
+          child: Consumer(
+            builder: (context, ref, _) {
+              final enabled = ref.watch(liquidGlassProvider);
+              return MaterialApp(
+                theme: AppTheme.light(liquidGlass: enabled),
+                home: const ToolboxPage(),
+              );
+            },
           ),
         ),
       );
@@ -273,12 +281,20 @@ void main() {
 
       final switchFinder = find.descendant(
         of: find.ancestor(of: toggleLabel, matching: find.byType(Row)).first,
-        matching: find.byType(Switch),
+        matching: find.byType(LiquidGlassSwitch),
       );
       await tester.tap(switchFinder);
       await tester.pumpAndSettle();
 
       expect(find.textContaining('已关闭 · 使用经典纯色卡片'), findsOneWidget);
+      // 关闭液态玻璃后自动回退为系统原生 Switch
+      expect(
+        find.descendant(
+          of: switchFinder,
+          matching: find.byType(Switch),
+        ),
+        findsOneWidget,
+      );
     });
 
     testWidgets('LiquidGlassPill scales on press and respects disableAnimations', (tester) async {
@@ -340,6 +356,248 @@ void main() {
       await reducedGesture.up();
       await tester.pumpAndSettle();
       expect(tapped, 2);
+    });
+
+    test('LiquidGlassSpring converges cleanly and computePressedLens morphs frost to clear lens', () {
+      final critical = LiquidGlassSpring(0.0);
+      var steps = 0;
+      while (critical.step(1.0, 30.0, 1.0, 1 / 60) && steps < 240) {
+        expect(critical.x, lessThanOrEqualTo(1.0001));
+        steps++;
+      }
+      expect(critical.x, 1.0);
+      expect(critical.v, 0.0);
+      expect(steps, lessThan(120));
+
+      final bouncy = LiquidGlassSpring(0.0);
+      var maxPeak = 0.0;
+      for (var i = 0; i < 180; i++) {
+        bouncy.step(1.0, 16.0, 0.60, 1 / 60);
+        if (bouncy.x > maxPeak) maxPeak = bouncy.x;
+      }
+      expect(maxPeak, greaterThan(1.02));
+      expect(bouncy.x, 1.0);
+
+      final rest = computePressedLens(
+        press: 0.0,
+        restW: 132,
+        restH: 68,
+        lensW: 228,
+        lensH: 110,
+      );
+      final held = computePressedLens(
+        press: 1.0,
+        restW: 132,
+        restH: 68,
+        lensW: 228,
+        lensH: 110,
+      );
+      expect(rest.frost, 1.0);
+      expect(held.frost, 0.0);
+      expect(held.hx, greaterThan(rest.hx));
+      expect(held.refract, greaterThan(rest.refract));
+    });
+
+    testWidgets('LiquidGlassSlider and LiquidGlassSwitch respond to drag/tap and fall back when glass disabled', (tester) async {
+      var sliderVal = 0.5;
+      var switchVal = false;
+      var segIdx = 0;
+      var navIdx = 0;
+
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) {
+            return MaterialApp(
+              theme: AppTheme.dark(liquidGlass: true, hasAmbientBackdrop: true),
+              home: Scaffold(
+                body: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    children: [
+                      LiquidGlassSlider(
+                        value: sliderVal,
+                        min: 0,
+                        max: 1,
+                        semanticLabel: '测试滑块',
+                        onChanged: (v) => setState(() => sliderVal = v),
+                      ),
+                      const SizedBox(height: 16),
+                      LiquidGlassSwitch(
+                        value: switchVal,
+                        semanticLabel: '测试开关',
+                        onChanged: (v) => setState(() => switchVal = v),
+                      ),
+                      const SizedBox(height: 16),
+                      IosSlidingSegmentedControl(
+                        labels: const ['日', '周', '月'],
+                        selectedIndex: segIdx,
+                        onSelected: (i) => setState(() => segIdx = i),
+                      ),
+                    ],
+                  ),
+                ),
+                bottomNavigationBar: TelegramFloatingNavBar(
+                  currentIndex: navIdx,
+                  onSelected: (i) => setState(() => navIdx = i),
+                  items: const [
+                    TelegramNavItem(
+                      icon: CupertinoIcons.sun_max,
+                      selectedIcon: CupertinoIcons.sun_max_fill,
+                      label: '今日',
+                    ),
+                    TelegramNavItem(
+                      icon: CupertinoIcons.calendar,
+                      selectedIcon: CupertinoIcons.calendar_today,
+                      label: '课表',
+                    ),
+                    TelegramNavItem(
+                      icon: CupertinoIcons.square_grid_2x2,
+                      selectedIcon: CupertinoIcons.square_grid_2x2_fill,
+                      label: '工具箱',
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 拖动滑块向右增大
+      await tester.drag(find.byType(LiquidGlassSlider), const Offset(180, 0));
+      await tester.pumpAndSettle();
+      expect(sliderVal, greaterThan(0.7));
+
+      // 点击开关切换
+      await tester.tap(find.byType(LiquidGlassSwitch));
+      await tester.pumpAndSettle();
+      expect(switchVal, isTrue);
+
+      // 拖动开关向左关闭
+      await tester.drag(find.byType(LiquidGlassSwitch), const Offset(-40, 0));
+      await tester.pumpAndSettle();
+      expect(switchVal, isFalse);
+
+      // 点击分段控件与底部浮岛切换并平滑收敛
+      await tester.tap(find.text('月'));
+      await tester.pumpAndSettle();
+      expect(segIdx, 2);
+
+      await tester.tap(find.text('工具箱'));
+      await tester.pumpAndSettle();
+      expect(navIdx, 2);
+
+      // 关闭液态玻璃时滑块与开关自动回退标准系统控件
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(liquidGlass: false),
+          home: Scaffold(
+            body: Column(
+              children: [
+                LiquidGlassSlider(value: 0.5, onChanged: (_) {}),
+                LiquidGlassSwitch(value: true, onChanged: (_) {}),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(Slider), findsOneWidget);
+      expect(find.byType(Switch), findsOneWidget);
+    });
+
+    testWidgets('Reduce Motion 更新状态无构建期崩溃，竖向滚动不误改滑块，开关支持无障碍点击语义', (tester) async {
+      final semanticsHandle = tester.ensureSemantics();
+      try {
+        var sliderVal = 0.5;
+        var switchVal = false;
+        var segIdx = 0;
+        var navIdx = 0;
+
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(disableAnimations: true),
+            child: StatefulBuilder(
+              builder: (context, setState) {
+                return MaterialApp(
+                  theme: AppTheme.dark(liquidGlass: true, hasAmbientBackdrop: true),
+                  home: Scaffold(
+                    body: ListView(
+                      padding: const EdgeInsets.all(20),
+                      children: [
+                        LiquidGlassSlider(
+                          value: sliderVal,
+                          min: 0,
+                          max: 1,
+                          semanticLabel: '不透明度滑块',
+                          onChanged: (v) => setState(() => sliderVal = v),
+                        ),
+                        const SizedBox(height: 16),
+                        LiquidGlassSwitch(
+                          value: switchVal,
+                          semanticLabel: '玻璃开关',
+                          onChanged: (v) => setState(() => switchVal = v),
+                        ),
+                        const SizedBox(height: 16),
+                        IosSlidingSegmentedControl(
+                          labels: const ['一', '二', '三'],
+                          selectedIndex: segIdx,
+                          onSelected: (i) => setState(() => segIdx = i),
+                        ),
+                        const SizedBox(height: 600),
+                      ],
+                    ),
+                    bottomNavigationBar: TelegramFloatingNavBar(
+                      currentIndex: navIdx,
+                      onSelected: (i) => setState(() => navIdx = i),
+                      items: const [
+                        TelegramNavItem(
+                          icon: CupertinoIcons.sun_max,
+                          selectedIcon: CupertinoIcons.sun_max_fill,
+                          label: '今日',
+                        ),
+                        TelegramNavItem(
+                          icon: CupertinoIcons.calendar,
+                          selectedIcon: CupertinoIcons.calendar_today,
+                          label: '课表',
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 在 ListView 中对滑块竖向滑动滚动页面，绝不误改数值
+        await tester.drag(find.byType(LiquidGlassSlider), const Offset(0, -140));
+        await tester.pumpAndSettle();
+        expect(sliderVal, 0.5);
+
+        // 滚回顶部验证开关具备 SemanticsAction.tap（TalkBack/VoiceOver 可操作）
+        await tester.drag(find.byType(ListView), const Offset(0, 140));
+        await tester.pumpAndSettle();
+        final switchSemantics = tester.getSemantics(find.byType(LiquidGlassSwitch));
+        expect(switchSemantics.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+
+        // disableAnimations=true 下切换全部控件触发 didUpdateWidget，不得抛出构建期异常
+        await tester.tap(find.byType(LiquidGlassSwitch));
+        await tester.pumpAndSettle();
+        expect(switchVal, isTrue);
+
+        await tester.tap(find.text('三'));
+        await tester.pumpAndSettle();
+        expect(segIdx, 2);
+
+        await tester.tap(find.text('课表'));
+        await tester.pumpAndSettle();
+        expect(navIdx, 1);
+      } finally {
+        semanticsHandle.dispose();
+      }
     });
   });
 }
