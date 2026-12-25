@@ -57,6 +57,8 @@ class _SguBoxAppState extends ConsumerState<SguBoxApp> {
   @override
   Widget build(BuildContext context) {
     final themeMode = ref.watch(themeModeProvider);
+    final liquidGlass = ref.watch(liquidGlassProvider);
+    final atmosphere = ref.watch(prismAtmosphereProvider);
     return MaterialApp.router(
       title: '韶院盒子',
       debugShowCheckedModeBanner: false,
@@ -69,8 +71,16 @@ class _SguBoxAppState extends ConsumerState<SguBoxApp> {
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
-      theme: AppTheme.light(),
-      darkTheme: AppTheme.dark(),
+      theme: AppTheme.light(
+        liquidGlass: liquidGlass,
+        hasAmbientBackdrop: liquidGlass,
+        atmosphere: atmosphere,
+      ),
+      darkTheme: AppTheme.dark(
+        liquidGlass: liquidGlass,
+        hasAmbientBackdrop: liquidGlass,
+        atmosphere: atmosphere,
+      ),
       themeMode: themeMode,
       scrollBehavior: const _IosScrollBehavior(),
       routerConfig: appRouter,

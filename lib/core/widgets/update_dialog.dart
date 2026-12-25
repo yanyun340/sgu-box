@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../services/launch_service.dart';
 import '../services/update_service.dart';
 import '../theme/app_theme.dart';
+import 'liquid_glass.dart';
 
 class UpdateDialog extends StatefulWidget {
   const UpdateDialog({
@@ -103,18 +104,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
     final p = context.palette;
     final isAndroid = !kIsWeb && Platform.isAndroid;
 
-    return Dialog(
-      backgroundColor: p.surface,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(26),
-        side: context.isDark
-            ? BorderSide(color: p.border, width: 0.5)
-            : BorderSide.none,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 22, 20, 18),
-        child: Column(
+    return LiquidGlassDialog(
+      child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -238,7 +229,6 @@ class _UpdateDialogState extends State<UpdateDialog> {
             ],
           ],
         ),
-      ),
     );
   }
 }

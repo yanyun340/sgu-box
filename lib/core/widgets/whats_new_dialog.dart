@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../services/changelog_service.dart';
 import '../theme/app_theme.dart';
 import 'app_bottom_sheet.dart';
+import 'liquid_glass.dart';
 
 /// 更新完成后首次打开 App 的「本次更新内容」弹窗 & 全部历史更新日志 Sheet
 /// - 清洗展示文本中的 Markdown 反引号，避免向用户暴露源码符号
@@ -20,25 +21,14 @@ class WhatsNewDialog {
     bool markSeenOnClose = true,
   }) async {
     final p = context.palette;
-    final isDark = context.isDark;
 
     await showDialog<void>(
       context: context,
       barrierDismissible: true,
-      barrierColor: Colors.black.withValues(alpha: 0.45),
+      barrierColor: Colors.black.withValues(alpha: 0.42),
       builder: (ctx) {
-        return Dialog(
-          backgroundColor: p.surface,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(26),
-            side: isDark
-                ? BorderSide(color: p.border, width: 0.5)
-                : BorderSide.none,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 22, 20, 18),
-            child: Column(
+        return LiquidGlassDialog(
+          child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -143,7 +133,6 @@ class WhatsNewDialog {
                 ),
               ],
             ),
-          ),
         );
       },
     );
@@ -161,7 +150,6 @@ class WhatsNewDialog {
 
     await showAppModalBottomSheet<void>(
       context: context,
-      backgroundColor: p.canvas,
       builder: (ctx) {
         return DraggableScrollableSheet(
           expand: false,

@@ -41,6 +41,12 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
   ];
 
   static const _themeLabels = ['跟随系统', '浅色', '深色'];
+  static const _atmosphereModes = [
+    PrismAtmosphere.obsidianCaustics,
+    PrismAtmosphere.liquidMica,
+    PrismAtmosphere.warmAlabaster,
+  ];
+  static const _atmosphereLabels = ['黑曜焦散', '液态云母', '暖玉宣纸'];
 
   @override
   void initState() {
@@ -156,7 +162,11 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
     final timetable = ref.watch(timetableProvider);
     final automation = ref.watch(classAutomationProvider);
     final themeMode = ref.watch(themeModeProvider);
+    final liquidGlass = ref.watch(liquidGlassProvider);
+    final atmosphere = ref.watch(prismAtmosphereProvider);
     final selectedThemeIdx = _themeModes.indexOf(themeMode).clamp(0, 2);
+    final selectedAtmosphereIdx =
+        _atmosphereModes.indexOf(atmosphere).clamp(0, 2);
     final startStr = DateFormat('yyyy-MM-dd').format(timetable.semesterStart);
 
     return Scaffold(
@@ -412,6 +422,64 @@ class _ToolboxPageState extends ConsumerState<ToolboxPage>
                         .setThemeMode(_themeModes[idx]);
                   },
                 ),
+                const SizedBox(height: 14),
+                const Divider(height: 0.5),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.blur_on_rounded,
+                      size: 19,
+                      color: p.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '液态玻璃质感（iOS 风格）',
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                              color: p.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            liquidGlass
+                                ? '已开启 · 柔光氛围背板、方向高光棱边与通透玻璃层'
+                                : '已关闭 · 使用经典纯色卡片与高对比分组层次',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: p.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Switch.adaptive(
+                      value: liquidGlass,
+                      onChanged: (v) {
+                        HapticFeedback.selectionClick();
+                        ref.read(liquidGlassProvider.notifier).setEnabled(v);
+                      },
+                    ),
+                  ],
+                ),
+                if (liquidGlass) ...[
+                  const SizedBox(height: 12),
+                  IosSlidingSegmentedControl(
+                    labels: _atmosphereLabels,
+                    selectedIndex: selectedAtmosphereIdx,
+                    height: 38,
+                    onSelected: (idx) {
+                      ref
+                          .read(prismAtmosphereProvider.notifier)
+                          .setAtmosphere(_atmosphereModes[idx]);
+                    },
+                  ),
+                ],
               ],
             ),
           ),
