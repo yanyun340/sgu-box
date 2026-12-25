@@ -6,7 +6,7 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
-import '../../../core/widgets/app_bottom_sheet.dart';
+import '../../../core/widgets/anchored_blur_menu.dart';
 import '../../../core/widgets/liquid_glass.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../../../core/widgets/telegram_floating_nav_bar.dart';
@@ -17,133 +17,242 @@ import '../../timetable/presentation/timetable_controller.dart';
 import '../../water/domain/water_models.dart';
 import '../../water/presentation/water_controller.dart';
 
-class _WaterShortcut extends ConsumerWidget {
+enum _WaterMenuAction {
+  selectTanei,
+  selectQuzhi,
+  rechargeTanei,
+  rechargeQuzhi,
+}
+
+class _WaterShortcut extends ConsumerStatefulWidget {
   const _WaterShortcut();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_WaterShortcut> createState() => _WaterShortcutState();
+}
+
+class _WaterShortcutState extends ConsumerState<_WaterShortcut> {
+  final GlobalKey _cardKey = GlobalKey();
+  bool _menuOpen = false;
+  bool _actionBusy = false;
+
+  Widget _buildTile({
+    required bool isDark,
+    required bool active,
+    required String title,
+    required String summary,
+    VoidCallback? onTap,
+  }) {
+    return _QuickActionTile(
+      icon: active ? Icons.water_drop_rounded : Icons.shower_outlined,
+      label: title,
+      sublabel: summary,
+      bg: active
+          ? AppColors.danger.withValues(alpha: isDark ? 0.22 : 0.12)
+          : (isDark ? const Color(0xFF123434) : AppColors.accentSoft),
+      fg: active
+          ? AppColors.danger
+          : (isDark ? const Color(0xFF5EEAD4) : AppColors.accent),
+      onTap: onTap,
+    );
+  }
+
+  /// 首次未选定服务商：单击触发全屏模糊 + 原位浮起 + 向下延展 2 项菜单，选完直达对应单一界面
+  Future<void> _showFirstPickMenu() async {
+    if (_menuOpen || _actionBusy) return;
+    _actionBusy = true;
+    try {
+      await ref.read(waterProvider.notifier).ensureInitialized();
+      if (!mounted) return;
+      final water = ref.read(waterProvider);
+      if (water.hasChosenVendor || water.isAnyWaterActive) {
+        final target = water.activeVendor ?? water.preferredVendor;
+        ref.read(waterProvider.notifier).selectVendor(target);
+        context.push('/water');
+        return;
+      }
+
+      HapticFeedback.selectionClick();
+      final p = context.palette;
+      final isDark = context.isDark;
+      setState(() => _menuOpen = true);
+      final chosen = await showAnchoredBlurMenu<WaterVendor>(
+        context: context,
+        anchorKey: _cardKey,
+        menuWidth: 256,
+        headerTitle: '选择你宿舍的热水服务商',
+        anchorPreviewBuilder: (_) => _buildTile(
+          isDark: isDark,
+          active: water.isAnyWaterActive,
+          title: water.homeTitleText,
+          summary: water.homeSummaryText,
+        ),
+        items: [
+          AnchoredBlurMenuItem<WaterVendor>(
+            value: WaterVendor.tanei,
+            icon: Icons.water_drop_outlined,
+            iconColor: p.primary,
+            title: '塔内生活',
+            subtitle: '纯云端控水，登录后一键开停',
+          ),
+          AnchoredBlurMenuItem<WaterVendor>(
+            value: WaterVendor.quzhi,
+            icon: Icons.shower_outlined,
+            iconColor: p.primary,
+            title: '趣智校园',
+            subtitle: '支持云端控水，蓝牙表可直达支付宝',
+          ),
+        ],
+      );
+      if (mounted) setState(() => _menuOpen = false);
+      if (chosen == null || !mounted) return;
+      await ref.read(waterProvider.notifier).setPreferredVendor(chosen);
+      if (!mounted) return;
+      context.push('/water');
+    } finally {
+      if (mounted && _menuOpen) {
+        setState(() => _menuOpen = false);
+      }
+      _actionBusy = false;
+    }
+  }
+
+  /// 选定后长按卡片：弹出同款全屏模糊向下延展菜单，切换服务商时仅更新默认并收起，不跳页
+  Future<void> _showLongPressMenu() async {
+    if (_menuOpen || _actionBusy) return;
+    _actionBusy = true;
+    try {
+      await ref.read(waterProvider.notifier).ensureInitialized();
+      if (!mounted) return;
+      final water = ref.read(waterProvider);
+      if (!water.hasChosenVendor && !water.isAnyWaterActive) {
+        _actionBusy = false;
+        await _showFirstPickMenu();
+        return;
+      }
+
+      HapticFeedback.mediumImpact();
+      final p = context.palette;
+      final isDark = context.isDark;
+      final current = water.preferredVendor;
+      setState(() => _menuOpen = true);
+
+      final action = await showAnchoredBlurMenu<_WaterMenuAction>(
+        context: context,
+        anchorKey: _cardKey,
+        menuWidth: 268,
+        headerTitle: '切换默认宿舍热水服务商',
+        anchorPreviewBuilder: (_) => _buildTile(
+          isDark: isDark,
+          active: water.isAnyWaterActive,
+          title: water.homeTitleText,
+          summary: water.homeSummaryText,
+        ),
+        items: [
+          AnchoredBlurMenuItem<_WaterMenuAction>(
+            value: _WaterMenuAction.selectTanei,
+            icon: Icons.water_drop_outlined,
+            iconColor: p.primary,
+            title: '塔内生活',
+            subtitle: '设为首页默认 · 纯云端控水',
+            selected: current == WaterVendor.tanei,
+          ),
+          AnchoredBlurMenuItem<_WaterMenuAction>(
+            value: _WaterMenuAction.selectQuzhi,
+            icon: Icons.shower_outlined,
+            iconColor: p.primary,
+            title: '趣智校园',
+            subtitle: '设为首页默认 · 云端 / 蓝牙直达',
+            selected: current == WaterVendor.quzhi,
+          ),
+          AnchoredBlurMenuItem<_WaterMenuAction>(
+            value: _WaterMenuAction.rechargeTanei,
+            icon: Icons.account_balance_wallet_outlined,
+            iconColor: p.textSecondary,
+            title: '塔内生活 · 充值 / 换绑',
+            subtitle: '复制名称并前往微信搜索打开',
+            dividerBefore: true,
+          ),
+          AnchoredBlurMenuItem<_WaterMenuAction>(
+            value: _WaterMenuAction.rechargeQuzhi,
+            icon: Icons.bolt_rounded,
+            iconColor: p.textSecondary,
+            title: '趣智校园 · 充值 / 蓝牙',
+            subtitle: '直达支付宝趣智免广告小程序',
+          ),
+        ],
+      );
+      if (mounted) setState(() => _menuOpen = false);
+      if (action == null || !mounted) return;
+
+      switch (action) {
+        case _WaterMenuAction.selectTanei:
+          await ref
+              .read(waterProvider.notifier)
+              .setPreferredVendor(WaterVendor.tanei);
+        case _WaterMenuAction.selectQuzhi:
+          await ref
+              .read(waterProvider.notifier)
+              .setPreferredVendor(WaterVendor.quzhi);
+        case _WaterMenuAction.rechargeTanei:
+          await LaunchService.openWeChatMiniProgramBySearch(
+            context,
+            miniProgramName: '塔内生活',
+          );
+        case _WaterMenuAction.rechargeQuzhi:
+          await LaunchService.openQuzhiAlipay(context);
+      }
+    } finally {
+      if (mounted && _menuOpen) {
+        setState(() => _menuOpen = false);
+      }
+      _actionBusy = false;
+    }
+  }
+
+  Future<void> _handleTap() async {
+    if (_menuOpen || _actionBusy) return;
+    final water = ref.read(waterProvider);
+    if (!water.initialized) {
+      await _showFirstPickMenu();
+      return;
+    }
+    if (!water.hasChosenVendor && !water.isAnyWaterActive) {
+      await _showFirstPickMenu();
+      return;
+    }
+    final target = water.activeVendor ?? water.preferredVendor;
+    ref.read(waterProvider.notifier).selectVendor(target);
+    context.push('/water');
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final isDark = context.isDark;
     final (active, title, summary) = ref.watch(
       waterProvider.select(
         (s) => (s.isAnyWaterActive, s.homeTitleText, s.homeSummaryText),
       ),
     );
-    return GestureDetector(
-      onLongPress: () => _showWaterQuickSheet(
-        context,
-        ref,
-        ref.read(waterProvider).preferredVendor,
-      ),
-      child: _QuickActionTile(
-        icon: active ? Icons.water_drop_rounded : Icons.shower_outlined,
-        label: title,
-        sublabel: summary,
-        bg: active
-            ? AppColors.danger.withValues(alpha: isDark ? 0.22 : 0.12)
-            : (isDark ? const Color(0xFF123434) : AppColors.accentSoft),
-        fg: active
-            ? AppColors.danger
-            : (isDark ? const Color(0xFF5EEAD4) : AppColors.accent),
-        onTap: () {
-          final water = ref.read(waterProvider);
-          final target = water.activeVendor ?? water.preferredVendor;
-          ref.read(waterProvider.notifier).selectVendor(target);
-          context.push('/water');
-        },
-      ),
-    );
-  }
-
-  Future<void> _showWaterQuickSheet(
-    BuildContext context,
-    WidgetRef ref,
-    WaterVendor current,
-  ) async {
-    HapticFeedback.mediumImpact();
-    final p = context.palette;
-    await showAppModalBottomSheet<void>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '切换默认宿舍热水服务商',
-                style: TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w800,
-                  color: p.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                '按你所在宿舍苑区切换首页默认显示，或直接使用应急扫码/直达',
-                style: TextStyle(fontSize: 12.5, color: p.textSecondary),
-              ),
-              const SizedBox(height: 14),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.water_drop_outlined, color: p.primary),
-                title: const Text('塔内生活（设为首页默认）'),
-                subtitle: const Text('纯云端控水，登录后一键开停'),
-                trailing: current == WaterVendor.tanei
-                    ? Icon(Icons.check_circle_rounded, color: p.primary)
-                    : null,
-                onTap: () {
-                  ref
-                      .read(waterProvider.notifier)
-                      .setPreferredVendor(WaterVendor.tanei);
-                  Navigator.pop(ctx);
-                  context.push('/water');
-                },
-              ),
-              const Divider(height: 1),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.shower_outlined, color: p.primary),
-                title: const Text('趣智校园（设为首页默认）'),
-                subtitle: const Text('支持云端控水，蓝牙水表可直达支付宝'),
-                trailing: current == WaterVendor.quzhi
-                    ? Icon(Icons.check_circle_rounded, color: p.primary)
-                    : null,
-                onTap: () {
-                  ref
-                      .read(waterProvider.notifier)
-                      .setPreferredVendor(WaterVendor.quzhi);
-                  Navigator.pop(ctx);
-                  context.push('/water');
-                },
-              ),
-              const Divider(height: 1),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  Icons.account_balance_wallet_outlined,
-                  color: p.textSecondary,
-                ),
-                title: const Text('充值 / 换绑：复制「塔内生活」去微信'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  LaunchService.openWeChatMiniProgramBySearch(
-                    context,
-                    miniProgramName: '塔内生活',
-                  );
-                },
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.bolt_rounded, color: p.textSecondary),
-                title: const Text('充值 / 蓝牙：跳转趣智支付宝小程序'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  LaunchService.openQuzhiAlipay(context);
-                },
-              ),
-            ],
+    return Semantics(
+      onLongPressHint: '切换默认宿舍热水服务商',
+      child: GestureDetector(
+        onLongPress: _showLongPressMenu,
+        child: KeyedSubtree(
+          key: _cardKey,
+          // 菜单打开期间隐藏底层原卡占位，消除半透明液态玻璃边缘双重重影
+          child: Visibility(
+            visible: !_menuOpen,
+            maintainSize: true,
+            maintainAnimation: true,
+            maintainState: true,
+            child: _buildTile(
+              isDark: isDark,
+              active: active,
+              title: title,
+              summary: summary,
+              onTap: _handleTap,
+            ),
           ),
         ),
       ),
@@ -441,7 +550,7 @@ class _QuickActionTile extends StatelessWidget {
     required this.sublabel,
     required this.bg,
     required this.fg,
-    required this.onTap,
+    this.onTap,
   });
 
   final IconData icon;
@@ -449,7 +558,7 @@ class _QuickActionTile extends StatelessWidget {
   final String sublabel;
   final Color bg;
   final Color fg;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {

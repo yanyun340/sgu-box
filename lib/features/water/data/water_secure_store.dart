@@ -6,6 +6,10 @@ import '../domain/water_models.dart';
 /// 水控本地持久化接口（凭据加密存储 + 非敏感状态缓存，便于单元测试替换）
 abstract class WaterStore {
   Future<WaterVendor> loadPreferredVendor();
+
+  /// 返回用户显式保存过的服务商；若从未显式选择则返回 null
+  Future<WaterVendor?> loadSavedPreferredVendor();
+
   Future<void> savePreferredVendor(WaterVendor vendor);
 
   Future<WaterCredentials?> loadCredentials(WaterVendor vendor);
@@ -49,11 +53,17 @@ class DefaultWaterStore implements WaterStore {
   String _cooldownKey(WaterVendor v) => 'sgu_box_water_cooldown_${v.name}';
 
   @override
-  Future<WaterVendor> loadPreferredVendor() async {
+  Future<WaterVendor?> loadSavedPreferredVendor() async {
     final prefs = await SharedPreferences.getInstance();
     final saved = prefs.getString(_preferredVendorKey);
     if (saved == WaterVendor.quzhi.name) return WaterVendor.quzhi;
-    return WaterVendor.tanei;
+    if (saved == WaterVendor.tanei.name) return WaterVendor.tanei;
+    return null;
+  }
+
+  @override
+  Future<WaterVendor> loadPreferredVendor() async {
+    return (await loadSavedPreferredVendor()) ?? WaterVendor.tanei;
   }
 
   @override

@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sgu_box/core/services/launch_service.dart';
 import 'package:sgu_box/core/theme/app_theme.dart';
+import 'package:sgu_box/core/widgets/anchored_blur_menu.dart';
 import 'package:sgu_box/features/home/presentation/home_page.dart';
 import 'package:sgu_box/features/laundry/data/laundry_repository.dart';
 import 'package:sgu_box/features/laundry/presentation/laundry_controller.dart';
@@ -17,7 +20,9 @@ import 'package:sgu_box/features/water/presentation/water_controller.dart';
 import 'package:sgu_box/features/water/presentation/water_page.dart';
 
 class _MemoryWaterStore implements WaterStore {
-  WaterVendor preferred = WaterVendor.tanei;
+  _MemoryWaterStore({this.savedPreferred});
+
+  WaterVendor? savedPreferred;
   final Map<WaterVendor, WaterCredentials> creds = {};
   final Map<WaterVendor, WaterDevice> devices = {};
   final Map<WaterVendor, String> boundIds = {};
@@ -25,11 +30,15 @@ class _MemoryWaterStore implements WaterStore {
   final Map<WaterVendor, int> cooldowns = {};
 
   @override
-  Future<WaterVendor> loadPreferredVendor() async => preferred;
+  Future<WaterVendor?> loadSavedPreferredVendor() async => savedPreferred;
+
+  @override
+  Future<WaterVendor> loadPreferredVendor() async =>
+      savedPreferred ?? WaterVendor.tanei;
 
   @override
   Future<void> savePreferredVendor(WaterVendor vendor) async =>
-      preferred = vendor;
+      savedPreferred = vendor;
 
   @override
   Future<WaterCredentials?> loadCredentials(WaterVendor vendor) async =>
@@ -744,11 +753,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('本次已开启 01:15'), findsOneWidget);
 
-      await tester.tap(find.text('趣智校园'));
+      await tester.tap(find.byType(PopupMenuButton<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('切换到趣智校园'));
       await tester.pumpAndSettle();
       expect(find.textContaining('本次已开启'), findsNothing);
       now = now.add(const Duration(minutes: 2));
-      await tester.tap(find.text('塔内生活'));
+      await tester.tap(find.byType(PopupMenuButton<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('切换到塔内生活（正在用水）'));
       await tester.pumpAndSettle();
       expect(find.text('本次已开启 03:15'), findsOneWidget);
       await ctrl.stopWater(vendor);
@@ -756,7 +769,7 @@ void main() {
       expect(find.textContaining('本次已开启'), findsNothing);
     });
 
-    testWidgets('未登录时正常渲染双厂商切换', (tester) async {
+    testWidgets('未选定服务商进入 WaterPage 展示选择引导，选定后进入单一界面且支持右上角切换与退出保留选择', (tester) async {
       final store = _MemoryWaterStore();
       final tanei = _FakeWaterClient(WaterVendor.tanei);
       final quzhi = _FakeWaterClient(WaterVendor.quzhi);
@@ -777,16 +790,34 @@ void main() {
           ),
         ),
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
 
+      // 未选服务商且未登录时，先展示双服务商选择引导
       expect(find.text('宿舍热水'), findsOneWidget);
-      expect(find.text('登录塔内生活'), findsOneWidget);
+      expect(find.text('选择你所在宿舍的热水服务商'), findsOneWidget);
+      expect(find.text('登录塔内生活'), findsNothing);
 
-      // 切换到趣智校园标签
-      await tester.tap(find.text('趣智校园'));
+      // 选定「塔内生活」后进入干净单一界面
+      await tester.tap(find.text('塔内生活'));
+      await tester.pumpAndSettle();
+      expect(ctrl.state.hasChosenVendor, isTrue);
+      expect(find.text('登录塔内生活'), findsOneWidget);
+      expect(find.text('选择你所在宿舍的热水服务商'), findsNothing);
+
+      // 通过右上角菜单切换到「趣智校园」
+      await tester.tap(find.byType(PopupMenuButton<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('切换到趣智校园'));
       await tester.pumpAndSettle();
       expect(find.text('登录趣智校园'), findsOneWidget);
       expect(find.text('改用密码登录'), findsOneWidget);
+
+      // 退出账号后保持已选服务商，不重置回选择引导
+      await ctrl.logout(WaterVendor.quzhi);
+      await tester.pumpAndSettle();
+      expect(ctrl.state.hasChosenVendor, isTrue);
+      expect(ctrl.state.preferredVendor, WaterVendor.quzhi);
+      expect(find.text('登录趣智校园'), findsOneWidget);
     });
 
     testWidgets('塔内生活非供水且余额 ¥3.94 时保留供水时段并允许一键开水，低于 ¥2.00 提示预扣门槛',
@@ -876,7 +907,7 @@ void main() {
         (tester) async {
       final harness = _mockLaunchChannels();
       final ctrl = WaterController(
-        store: _MemoryWaterStore(),
+        store: _MemoryWaterStore(savedPreferred: WaterVendor.tanei),
         clients: {WaterVendor.tanei: _FakeWaterClient(WaterVendor.tanei)},
         pollInterval: const Duration(hours: 1),
         autoInit: false,
@@ -905,9 +936,86 @@ void main() {
       expect(find.text('已复制「塔内生活」，请在微信顶部搜索进入'), findsOneWidget);
     });
 
+    testWidgets('HomePage 首次单击宿舍热水弹出两项延展菜单选后直达，选定后长按切换仅更新默认不跳页',
+        (tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 3.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      SharedPreferences.setMockInitialValues({});
+      final store = _MemoryWaterStore();
+      final ctrl = WaterController(
+        store: store,
+        clients: {
+          WaterVendor.tanei: _FakeWaterClient(WaterVendor.tanei),
+          WaterVendor.quzhi: _FakeWaterClient(WaterVendor.quzhi),
+        },
+        pollInterval: const Duration(hours: 1),
+        autoInit: false,
+      );
+      await ctrl.init();
+      final laundry = LaundryController(LaundryRepository(), autoInit: false);
+
+      final router = GoRouter(
+        routes: [
+          GoRoute(path: '/', builder: (_, __) => const HomePage()),
+          GoRoute(path: '/water', builder: (_, __) => const WaterPage()),
+        ],
+      );
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            waterProvider.overrideWith((_) => ctrl),
+            laundryProvider.overrideWith((_) => laundry),
+          ],
+          child: MaterialApp.router(
+            theme: AppTheme.light(),
+            routerConfig: router,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 未选定服务商时副标题提示选择，单击弹出仅两项向下延展菜单
+      expect(find.text('点击选择服务商'), findsOneWidget);
+      await tester.tap(find.text('宿舍热水'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('选择你宿舍的热水服务商'), findsOneWidget);
+      expect(find.text('塔内生活'), findsOneWidget);
+      expect(find.text('趣智校园'), findsOneWidget);
+      expect(find.text('塔内生活 · 充值 / 换绑'), findsNothing);
+
+      // 点选「趣智校园」后保存偏好、收起菜单并直接进入趣智单一界面
+      await tester.tap(find.text('趣智校园'));
+      await tester.pumpAndSettle();
+      expect(ctrl.state.hasChosenVendor, isTrue);
+      expect(ctrl.state.preferredVendor, WaterVendor.quzhi);
+      expect(find.text('登录趣智校园'), findsOneWidget);
+
+      // 返回首页，此时长按卡片切回「塔内生活」：仅更新默认不跳页
+      router.pop();
+      await tester.pumpAndSettle();
+      expect(find.text('趣智热水'), findsOneWidget);
+
+      await tester.longPress(find.text('趣智热水'));
+      await tester.pumpAndSettle();
+      expect(find.text('切换默认宿舍热水服务商'), findsOneWidget);
+      await tester.tap(find.text('塔内生活'));
+      await tester.pumpAndSettle();
+
+      expect(ctrl.state.preferredVendor, WaterVendor.tanei);
+      expect(find.text('宿舍热水'), findsOneWidget);
+      expect(find.text('今日课程'), findsOneWidget); // 仍停留在首页，未跳转
+      expect(find.text('登录塔内生活'), findsNothing);
+    });
+
     testWidgets('HomePage 长按菜单塔内生活入口改为复制名称并拉起微信，不再走明文 Scheme',
         (tester) async {
-      // 使用常见手机竖屏尺寸（360x800），避免默认 800x600 横屏测试窗限制底部弹窗高度
+      // 使用常见手机竖屏尺寸（360x800），贴近真实首页锚点延展菜单布局
       tester.view.physicalSize = const Size(1080, 2400);
       tester.view.devicePixelRatio = 3.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -915,7 +1023,7 @@ void main() {
 
       final harness = _mockLaunchChannels();
       final ctrl = WaterController(
-        store: _MemoryWaterStore(),
+        store: _MemoryWaterStore(savedPreferred: WaterVendor.tanei),
         clients: {WaterVendor.tanei: _FakeWaterClient(WaterVendor.tanei)},
         pollInterval: const Duration(hours: 1),
         autoInit: false,
@@ -940,7 +1048,7 @@ void main() {
 
       await tester.longPress(find.text('宿舍热水'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('充值 / 换绑：复制「塔内生活」去微信'));
+      await tester.tap(find.text('塔内生活 · 充值 / 换绑'));
       await tester.pumpAndSettle();
 
       expect(harness.copiedText, '塔内生活');
@@ -949,6 +1057,203 @@ void main() {
       ]);
       expect(harness.urlLaunchCalls, 0);
       expect(find.text('已复制「塔内生活」，请在微信顶部搜索进入'), findsOneWidget);
+    });
+
+    test('老用户已登录趣智但未存偏好时自动沿用，且 init 并发不覆盖用户新选择', () async {
+      final legacyStore = _MemoryWaterStore()
+        ..creds[WaterVendor.quzhi] = const WaterCredentials(
+          vendor: WaterVendor.quzhi,
+          phone: '13900139000',
+          token: 'legacy_tok',
+          accountId: '1',
+          projectId: '2',
+        );
+      final legacyCtrl = WaterController(
+        store: legacyStore,
+        clients: {
+          WaterVendor.tanei: _FakeWaterClient(WaterVendor.tanei),
+          WaterVendor.quzhi: _FakeWaterClient(WaterVendor.quzhi),
+        },
+        pollInterval: const Duration(hours: 1),
+        autoInit: false,
+      );
+      addTearDown(legacyCtrl.dispose);
+      await legacyCtrl.init();
+      expect(legacyCtrl.state.hasChosenVendor, isTrue);
+      expect(legacyCtrl.state.preferredVendor, WaterVendor.quzhi);
+
+      // 模拟 init 阻塞期间用户抢先选择趣智，init 完成后不得被旧快照回滚
+      final gate = Completer<void>();
+      final slowStore = _SlowInitWaterStore(gate.future);
+      final raceCtrl = WaterController(
+        store: slowStore,
+        clients: {
+          WaterVendor.tanei: _FakeWaterClient(WaterVendor.tanei),
+          WaterVendor.quzhi: _FakeWaterClient(WaterVendor.quzhi),
+        },
+        pollInterval: const Duration(hours: 1),
+        autoInit: false,
+      );
+      addTearDown(raceCtrl.dispose);
+      final initFuture = raceCtrl.init();
+      await raceCtrl.setPreferredVendor(WaterVendor.quzhi);
+      gate.complete();
+      await initFuture;
+      expect(raceCtrl.state.initialized, isTrue);
+      expect(raceCtrl.state.hasChosenVendor, isTrue);
+      expect(raceCtrl.state.preferredVendor, WaterVendor.quzhi);
+    });
+
+    testWidgets('WaterPage 通过右上角 UI 菜单退出登录后保留当前已选服务商', (tester) async {
+      final store = _MemoryWaterStore(savedPreferred: WaterVendor.quzhi)
+        ..creds[WaterVendor.quzhi] = const WaterCredentials(
+          vendor: WaterVendor.quzhi,
+          phone: '13900139000',
+          token: 'tok_qz',
+          accountId: '1',
+          projectId: '2',
+        );
+      final ctrl = WaterController(
+        store: store,
+        clients: {
+          WaterVendor.tanei: _FakeWaterClient(WaterVendor.tanei),
+          WaterVendor.quzhi: _FakeWaterClient(WaterVendor.quzhi),
+        },
+        pollInterval: const Duration(hours: 1),
+        autoInit: false,
+      );
+      await ctrl.init();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [waterProvider.overrideWith((_) => ctrl)],
+          child: MaterialApp(theme: AppTheme.light(), home: const WaterPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byType(PopupMenuButton<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('退出当前账号'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('退出'));
+      await tester.pumpAndSettle();
+
+      expect(ctrl.state.hasChosenVendor, isTrue);
+      expect(ctrl.state.preferredVendor, WaterVendor.quzhi);
+      expect(find.text('登录趣智校园'), findsOneWidget);
+      expect(find.text('选择你所在宿舍的热水服务商'), findsNothing);
+    });
+
+    testWidgets('showAnchoredBlurMenu 防退场连点二次 pop、支持极小分屏与底部上翻及深色/无障碍模式',
+        (tester) async {
+      final anchorKey = GlobalKey();
+      String? lastResult;
+
+      Future<void> pumpHost({
+        required Alignment anchorAlign,
+        required ThemeData theme,
+        bool disableAnimations = false,
+        bool highContrast = false,
+      }) async {
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(
+              size: tester.view.physicalSize / tester.view.devicePixelRatio,
+              disableAnimations: disableAnimations,
+              highContrast: highContrast,
+            ),
+            child: MaterialApp(
+              theme: theme,
+              home: Scaffold(
+                body: Align(
+                  alignment: anchorAlign,
+                  child: Builder(
+                    builder: (ctx) => ElevatedButton(
+                      key: anchorKey,
+                      onPressed: () async {
+                        lastResult = await showAnchoredBlurMenu<String>(
+                          context: ctx,
+                          anchorKey: anchorKey,
+                          headerTitle: '选择测试',
+                          anchorPreviewBuilder: (_) => const SizedBox(
+                            width: 100,
+                            height: 44,
+                            child: Center(child: Text('触发器')),
+                          ),
+                          items: const [
+                            AnchoredBlurMenuItem(
+                              value: 'a',
+                              icon: Icons.water_drop_outlined,
+                              title: '选项A',
+                              subtitle: '说明A',
+                            ),
+                            AnchoredBlurMenuItem(
+                              value: 'b',
+                              icon: Icons.shower_outlined,
+                              title: '选项B',
+                              selected: true,
+                            ),
+                          ],
+                        );
+                      },
+                      child: const Text('打开菜单'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      // 1. 深色液态玻璃态 + 退场连点不误 pop 底层路由
+      await pumpHost(
+        anchorAlign: Alignment.topLeft,
+        theme: AppTheme.dark(liquidGlass: true),
+      );
+      await tester.tap(find.text('打开菜单'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('选项A'));
+      await tester.pump(const Duration(milliseconds: 30));
+      // 退场途中再次点击空白处，不应破坏底层首页路由或重复弹栈
+      await tester.tapAt(const Offset(400, 300));
+      await tester.pumpAndSettle();
+      expect(lastResult, 'a');
+      expect(find.text('选项A'), findsNothing);
+      expect(find.text('打开菜单'), findsOneWidget);
+
+      // 2. 底部锚点自动上翻 + 系统返回键关闭
+      await pumpHost(
+        anchorAlign: Alignment.bottomRight,
+        theme: AppTheme.light(liquidGlass: true),
+      );
+      await tester.tap(find.text('打开菜单'));
+      await tester.pumpAndSettle();
+      expect(find.text('选项B'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(lastResult, isNull);
+      expect(find.text('选项B'), findsNothing);
+
+      // 3. 极小分屏高度 (180 < 194) + Reduce Motion + High Contrast 不抛 ArgumentError
+      tester.view.physicalSize = const Size(360, 180);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await pumpHost(
+        anchorAlign: Alignment.topLeft,
+        theme: AppTheme.light(liquidGlass: true),
+        disableAnimations: true,
+        highContrast: true,
+      );
+      await tester.tap(find.text('打开菜单'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tester.tapAt(const Offset(350, 170));
+      await tester.pumpAndSettle();
+      expect(find.text('打开菜单'), findsOneWidget);
     });
 
     testWidgets('未安装微信时仍保留已复制「塔内生活」提示且 mock 可真实拦截 url_launcher',
@@ -980,6 +1285,18 @@ void main() {
       expect(find.text('未检测到微信客户端，已复制「塔内生活」'), findsOneWidget);
     });
   });
+}
+
+class _SlowInitWaterStore extends _MemoryWaterStore {
+  _SlowInitWaterStore(this._gate);
+
+  final Future<void> _gate;
+
+  @override
+  Future<WaterVendor?> loadSavedPreferredVendor() async {
+    await _gate;
+    return null;
+  }
 }
 
 class _LaunchChannelHarness {

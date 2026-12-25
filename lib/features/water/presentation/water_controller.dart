@@ -114,6 +114,7 @@ class WaterState {
   const WaterState({
     this.preferredVendor = WaterVendor.tanei,
     this.selectedVendor = WaterVendor.tanei,
+    this.hasChosenVendor = false,
     required this.vendors,
     this.initialized = false,
   });
@@ -127,6 +128,10 @@ class WaterState {
 
   final WaterVendor preferredVendor;
   final WaterVendor selectedVendor;
+
+  /// 用户是否已显式选择过服务商（或已登录任一服务商的老用户）
+  final bool hasChosenVendor;
+
   final Map<WaterVendor, VendorWaterState> vendors;
   final bool initialized;
 
@@ -149,6 +154,7 @@ class WaterState {
   /// 首页快捷卡片主标题
   String get homeTitleText {
     if (isAnyWaterActive) return '正在用水';
+    if (!hasChosenVendor) return '宿舍热水';
     final pref = preferred;
     final dev = pref.device;
     if (pref.loggedIn && dev != null && dev.imeiOrSn.isNotEmpty) {
@@ -160,6 +166,9 @@ class WaterState {
   /// 首页快捷卡片副标题
   String get homeSummaryText {
     if (isAnyWaterActive) return '点击立即停水';
+    if (!hasChosenVendor) {
+      return initialized ? '点击选择服务商' : '塔内 / 趣智';
+    }
     final pref = preferred;
     final dev = pref.device;
     if (pref.loggedIn && dev != null && dev.imeiOrSn.isNotEmpty) {
@@ -181,12 +190,14 @@ class WaterState {
   WaterState copyWith({
     WaterVendor? preferredVendor,
     WaterVendor? selectedVendor,
+    bool? hasChosenVendor,
     Map<WaterVendor, VendorWaterState>? vendors,
     bool? initialized,
   }) {
     return WaterState(
       preferredVendor: preferredVendor ?? this.preferredVendor,
       selectedVendor: selectedVendor ?? this.selectedVendor,
+      hasChosenVendor: hasChosenVendor ?? this.hasChosenVendor,
       vendors: vendors ?? this.vendors,
       initialized: initialized ?? this.initialized,
     );
@@ -227,8 +238,15 @@ class WaterController extends StateNotifier<WaterState> {
   final Map<WaterVendor, Timer?> _cooldownTimers = {};
   Timer? _orderPollTimer;
   bool _pollingInFlight = false;
+  Future<void>? _initFuture;
 
   WaterProviderClient clientOf(WaterVendor vendor) => _clients[vendor]!;
+
+  /// 确保本地偏好与凭据已完成首次加载（避免冷启动 50-300ms 窗口期误弹选择菜单）
+  Future<void> ensureInitialized() {
+    if (state.initialized) return Future<void>.value();
+    return _initFuture ?? init();
+  }
 
   Duration elapsedFor(WaterActiveOrder order) {
     final elapsed = _clock().difference(order.startedAt);
@@ -246,9 +264,14 @@ class WaterController extends StateNotifier<WaterState> {
   }
 
   /// 初始化：加载偏好厂商、本地加密凭据、缓存设备与未完成订单
-  Future<void> init() async {
-    final pref = await _store.loadPreferredVendor();
+  Future<void> init() {
+    return _initFuture ??= _runInit();
+  }
+
+  Future<void> _runInit() async {
+    final savedPref = await _store.loadSavedPreferredVendor();
     final nextVendors = Map<WaterVendor, VendorWaterState>.from(state.vendors);
+    WaterVendor? firstLoggedInVendor;
 
     for (final v in WaterVendor.values) {
       final creds = await _store.loadCredentials(v);
@@ -256,13 +279,15 @@ class WaterController extends StateNotifier<WaterState> {
       final cachedOrder = await _store.loadActiveOrder(v);
       final lastAttemptMs = await _store.loadLastStartAttemptMs(v);
       final remainingSec = _remainingCooldownSec(lastAttemptMs);
+      final isLoggedIn = creds != null && creds.isValid;
 
-      if (creds != null && creds.isValid) {
+      if (isLoggedIn) {
         _creds[v] = creds;
+        firstLoggedInVendor ??= v;
       }
       nextVendors[v] = VendorWaterState(
         vendor: v,
-        loggedIn: creds != null && creds.isValid,
+        loggedIn: isLoggedIn,
         phone: creds?.phone ?? '',
         device: cachedDevice,
         activeOrder: cachedOrder,
@@ -274,9 +299,20 @@ class WaterController extends StateNotifier<WaterState> {
     }
 
     if (!mounted) return;
+    // 防并发写覆盖：若 init 期间用户已显式选择过服务商，保留用户最新选择不被旧快照回滚
+    final alreadyChosenByUser = state.hasChosenVendor;
+    final hasChosen =
+        alreadyChosenByUser || savedPref != null || firstLoggedInVendor != null;
+    final effectivePref = alreadyChosenByUser
+        ? state.preferredVendor
+        : (savedPref ?? firstLoggedInVendor ?? WaterVendor.tanei);
+    final effectiveSelected =
+        alreadyChosenByUser ? state.selectedVendor : effectivePref;
+
     state = state.copyWith(
-      preferredVendor: pref,
-      selectedVendor: pref,
+      preferredVendor: effectivePref,
+      selectedVendor: effectiveSelected,
+      hasChosenVendor: hasChosen,
       vendors: nextVendors,
       initialized: true,
     );
@@ -286,8 +322,8 @@ class WaterController extends StateNotifier<WaterState> {
     }
 
     // 静默同步已登录的默认厂商（此前已先发出一帧本地缓存态，不阻塞首帧渲染）
-    if (state.stateFor(pref).loggedIn) {
-      await refreshVendor(pref, silent: true);
+    if (state.stateFor(effectivePref).loggedIn) {
+      await refreshVendor(effectivePref, silent: true);
     }
   }
 
@@ -308,7 +344,11 @@ class WaterController extends StateNotifier<WaterState> {
   }
 
   Future<void> setPreferredVendor(WaterVendor vendor) async {
-    state = state.copyWith(preferredVendor: vendor, selectedVendor: vendor);
+    state = state.copyWith(
+      preferredVendor: vendor,
+      selectedVendor: vendor,
+      hasChosenVendor: true,
+    );
     await _store.savePreferredVendor(vendor);
     if (state.stateFor(vendor).loggedIn) {
       unawaited(refreshVendor(vendor, silent: true));
@@ -460,6 +500,14 @@ class WaterController extends StateNotifier<WaterState> {
       final creds = await action();
       _creds[vendor] = creds;
       await _store.saveCredentials(creds);
+      if (!state.hasChosenVendor) {
+        state = state.copyWith(
+          preferredVendor: vendor,
+          selectedVendor: vendor,
+          hasChosenVendor: true,
+        );
+        await _store.savePreferredVendor(vendor);
+      }
       _updateVendor(
         vendor,
         (s) => s.copyWith(

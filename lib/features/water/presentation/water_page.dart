@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
-import '../../../core/widgets/ios_segmented_control.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../domain/water_models.dart';
 import 'quzhi_qr_scan_page.dart';
@@ -30,22 +29,27 @@ class _WaterPageState extends ConsumerState<WaterPage>
   bool _obscurePassword = true;
   bool _showManualQuzhiBind = false;
 
-  static const _vendors = [WaterVendor.tanei, WaterVendor.quzhi];
-
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
-      final st = ref.read(waterProvider);
+      final notifier = ref.read(waterProvider.notifier);
+      await notifier.ensureInitialized();
+      if (!mounted) return;
+      var st = ref.read(waterProvider);
+      // 若另一家服务商正在用水中，优先自动聚焦正在用水的界面，防止从工具箱直达时找不到停水按钮
+      final activeVendor = st.activeVendor;
+      if (activeVendor != null && activeVendor != st.selectedVendor) {
+        notifier.selectVendor(activeVendor);
+        st = ref.read(waterProvider);
+      }
       if (st.current.phone.isNotEmpty && _phoneCtrl.text.isEmpty) {
         _phoneCtrl.text = st.current.phone;
       }
       if (st.current.loggedIn) {
-        ref
-            .read(waterProvider.notifier)
-            .refreshVendor(st.selectedVendor, silent: true);
+        notifier.refreshVendor(st.selectedVendor, silent: true);
       }
     });
   }
@@ -105,22 +109,132 @@ class _WaterPageState extends ConsumerState<WaterPage>
     }
   }
 
+  Widget _buildVendorPickerOnboarding(
+    BuildContext context,
+    ValueChanged<WaterVendor> onPick,
+  ) {
+    final p = context.palette;
+    final isDark = context.isDark;
+
+    Widget buildVendorCard({
+      required WaterVendor vendor,
+      required IconData icon,
+      required String subtitle,
+      required Color bg,
+      required Color fg,
+    }) {
+      return TactileCard(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onPick(vendor);
+        },
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            Container(
+              width: 46,
+              height: 46,
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Icon(icon, color: fg, size: 24),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    vendor.displayName,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: p.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: p.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              Icons.chevron_right_rounded,
+              color: p.textTertiary,
+            ),
+          ],
+        ),
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+      children: [
+        Text(
+          '选择你所在宿舍的热水服务商',
+          style: TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.w800,
+            color: p.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '选定后下次点击「宿舍热水」将直接进入对应界面；后续可随时在首页长按卡片或右上角菜单切换。',
+          style: TextStyle(
+            fontSize: 13,
+            height: 1.45,
+            color: p.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 18),
+        buildVendorCard(
+          vendor: WaterVendor.tanei,
+          icon: Icons.water_drop_outlined,
+          subtitle: '纯云端控水，登录后可一键开停水与查看供水时段',
+          bg: isDark ? const Color(0xFF123434) : AppColors.accentSoft,
+          fg: isDark ? const Color(0xFF5EEAD4) : AppColors.accent,
+        ),
+        const SizedBox(height: 12),
+        buildVendorCard(
+          vendor: WaterVendor.quzhi,
+          icon: Icons.shower_outlined,
+          subtitle: '支持云端水表一键控水，蓝牙水表可直达支付宝免广告小程序',
+          bg: p.primarySoft,
+          fg: p.primary,
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final isDark = context.isDark;
     final water = ref.watch(waterProvider);
     final notifier = ref.read(waterProvider.notifier);
+    final isLoading = !water.initialized && !water.hasChosenVendor;
+    final showOnboarding =
+        water.initialized && !water.hasChosenVendor && !water.isAnyWaterActive;
     final vendor = water.selectedVendor;
+    final otherVendor = vendor == WaterVendor.tanei
+        ? WaterVendor.quzhi
+        : WaterVendor.tanei;
     final vState = water.stateFor(vendor);
-    final isPreferred = water.preferredVendor == vendor;
-    final selectedIdx = _vendors.indexOf(vendor).clamp(0, 1);
+    final otherActive = water.stateFor(otherVendor).isInUse;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('宿舍热水'),
+        title: Text(
+          (isLoading || showOnboarding) ? '宿舍热水' : vendor.displayName,
+        ),
         actions: [
-          if (vState.loggedIn)
+          if (!isLoading && !showOnboarding && vState.loggedIn)
             IconButton(
               tooltip: '刷新状态',
               onPressed: vState.isRefreshing
@@ -140,119 +254,83 @@ class _WaterPageState extends ConsumerState<WaterPage>
                     )
                   : const Icon(CupertinoIcons.refresh),
             ),
-          if (vState.loggedIn)
+          if (!isLoading && !showOnboarding)
             PopupMenuButton<String>(
+              tooltip: '更多选项',
               onSelected: (val) {
-                if (val == 'default') {
+                if (val == 'switch_vendor') {
                   HapticFeedback.selectionClick();
-                  notifier.setPreferredVendor(vendor);
+                  notifier.setPreferredVendor(otherVendor);
+                  _syncPhoneFieldForVendor(water.stateFor(otherVendor));
                 } else if (val == 'logout') {
                   _confirmLogout(vendor);
                 }
               },
               itemBuilder: (ctx) => [
-                if (!isPreferred)
-                  PopupMenuItem(
-                    value: 'default',
-                    child: Text('设「${vendor.displayName}」为首页默认'),
+                PopupMenuItem(
+                  value: 'switch_vendor',
+                  child: Text(
+                    otherActive
+                        ? '切换到${otherVendor.displayName}（正在用水）'
+                        : '切换到${otherVendor.displayName}',
                   ),
-                const PopupMenuItem(
-                  value: 'logout',
-                  child: Text('退出当前账号'),
                 ),
+                if (vState.loggedIn)
+                  const PopupMenuItem(
+                    value: 'logout',
+                    child: Text('退出当前账号'),
+                  ),
               ],
             ),
         ],
       ),
       body: SafeArea(
         top: false,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-          children: [
-            // 顶部双厂商切换
-            IosSlidingSegmentedControl(
-              labels: const ['塔内生活', '趣智校园'],
-              selectedIndex: selectedIdx,
-              onSelected: (idx) {
-                final next = _vendors[idx];
-                notifier.selectVendor(next);
-                _syncPhoneFieldForVendor(water.stateFor(next));
-              },
-            ),
-            const SizedBox(height: 10),
-
-            // 首页默认服务商状态栏
-            Row(
-              children: [
-                Text(
-                  vendor.shortDesc,
-                  style: TextStyle(fontSize: 12.5, color: p.textSecondary),
-                ),
-                const Spacer(),
-                if (isPreferred)
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? const Color(0xFF123434)
-                          : AppColors.accentSoft,
-                      borderRadius: BorderRadius.circular(99),
-                    ),
-                    child: Text(
-                      '首页默认',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: isDark
-                            ? const Color(0xFF5EEAD4)
-                            : AppColors.accent,
-                      ),
-                    ),
-                  )
-                else
-                  GestureDetector(
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      notifier.setPreferredVendor(vendor);
+        child: isLoading
+            ? const Center(child: CircularProgressIndicator())
+            : showOnboarding
+                ? _buildVendorPickerOnboarding(
+                    context,
+                    (chosen) {
+                      notifier.setPreferredVendor(chosen);
+                      _syncPhoneFieldForVendor(water.stateFor(chosen));
                     },
-                    child: Text(
-                      '设为首页默认',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: p.primary,
+                  )
+                : ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+                    children: [
+                      // 简洁服务商说明
+                      Text(
+                        vendor.shortDesc,
+                        style: TextStyle(fontSize: 12.5, color: p.textSecondary),
                       ),
-                    ),
+                      const SizedBox(height: 12),
+
+                      // 状态反馈提示条
+                      if (vState.message != null &&
+                          vState.message!.isNotEmpty) ...[
+                        _StatusBanner(
+                          message: vState.message!,
+                          isError: vState.isError,
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+
+                      // 主内容区：未登录 -> 登录卡；已登录 -> 一键控水主卡
+                      if (!vState.loggedIn)
+                        _buildLoginCard(context, vendor, vState, notifier)
+                      else ...[
+                        _buildControlHeroCard(context, vendor, vState, notifier),
+                        if (vendor == WaterVendor.quzhi) ...[
+                          const SizedBox(height: 12),
+                          _buildQuzhiBindCard(context, vState, notifier),
+                        ],
+                      ],
+
+                      const SizedBox(height: 14),
+                      _buildFallbackCard(context, vendor),
+                    ],
                   ),
-              ],
-            ),
-            const SizedBox(height: 12),
-
-            // 状态反馈提示条
-            if (vState.message != null && vState.message!.isNotEmpty) ...[
-              _StatusBanner(
-                message: vState.message!,
-                isError: vState.isError,
-              ),
-              const SizedBox(height: 12),
-            ],
-
-            // 主内容区：未登录 -> 登录卡；已登录 -> 一键控水主卡
-            if (!vState.loggedIn)
-              _buildLoginCard(context, vendor, vState, notifier)
-            else ...[
-              _buildControlHeroCard(context, vendor, vState, notifier),
-              if (vendor == WaterVendor.quzhi) ...[
-                const SizedBox(height: 12),
-                _buildQuzhiBindCard(context, vState, notifier),
-              ],
-            ],
-
-            const SizedBox(height: 14),
-            _buildFallbackCard(context, vendor),
-          ],
-        ),
       ),
     );
   }
