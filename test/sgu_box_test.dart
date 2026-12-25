@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sgu_box/core/services/changelog_service.dart';
 import 'package:sgu_box/core/services/update_service.dart';
 import 'package:sgu_box/features/identity_code/domain/code_entry.dart';
@@ -234,6 +235,59 @@ void main() {
       expect(releases.first.sections[1].heading, '🐛 修复');
       expect(releases.first.totalItems, 3);
       expect(releases[1].version, '1.1.3');
+    });
+
+    test('does not repeatedly prompt for preview builds falling back to latest changelog release', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+      const sampleReleases = [
+        ChangelogRelease(
+          version: '1.6.5',
+          date: '2026-12-18',
+          sections: [
+            ChangelogSection(heading: '优化', items: ['测试条目']),
+          ],
+        ),
+      ];
+      ChangelogService.currentVersionOverride = () async => '1.6.5-preview';
+      ChangelogService.loadAllOverride = () async => sampleReleases;
+      addTearDown(() {
+        ChangelogService.currentVersionOverride = null;
+        ChangelogService.loadAllOverride = null;
+      });
+
+      // 首次启动展示回退日志 1.6.5
+      final first = await ChangelogService.checkWhatsNew();
+      expect(first, isNotNull);
+      expect(first!.version, '1.6.5');
+
+      // 关闭弹窗（传入 release.version = 1.6.5）后，再次启动不再重复弹出
+      await ChangelogService.markVersionSeen(first.version);
+      final second = await ChangelogService.checkWhatsNew();
+      expect(second, isNull);
+
+      // 若之前已读过正式版 1.6.5，安装同日志版本的 1.6.5-preview 也不再重复打扰
+      SharedPreferences.setMockInitialValues({
+        'sgu_box_last_seen_changelog_version_v1': '1.6.5',
+      });
+      final third = await ChangelogService.checkWhatsNew();
+      expect(third, isNull);
+
+      // 真正升级到新正式版 1.6.6 时正常弹出一次
+      ChangelogService.currentVersionOverride = () async => '1.6.6';
+      ChangelogService.loadAllOverride = () async => const [
+            ChangelogRelease(
+              version: '1.6.6',
+              date: '2026-12-25',
+              sections: [
+                ChangelogSection(heading: '新增', items: ['新版本']),
+              ],
+            ),
+            ...sampleReleases,
+          ];
+      final upgraded = await ChangelogService.checkWhatsNew();
+      expect(upgraded, isNotNull);
+      expect(upgraded!.version, '1.6.6');
     });
   });
 }

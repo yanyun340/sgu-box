@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -36,8 +37,17 @@ class ChangelogService {
 
   static const _seenVersionKey = 'sgu_box_last_seen_changelog_version_v1';
 
+  @visibleForTesting
+  static Future<String> Function()? currentVersionOverride;
+
+  @visibleForTesting
+  static Future<List<ChangelogRelease>> Function()? loadAllOverride;
+
   /// 加载打包在 App 内的完整更新日志
   static Future<List<ChangelogRelease>> loadAll() async {
+    if (loadAllOverride != null) {
+      return loadAllOverride!();
+    }
     try {
       final raw = await rootBundle.loadString('CHANGELOG.md');
       return parseMarkdown(raw);
@@ -48,6 +58,11 @@ class ChangelogService {
 
   /// 获取当前 App 语义版本号（如 `1.1.4`）
   static Future<String> currentVersion() async {
+    if (currentVersionOverride != null) {
+      return (await currentVersionOverride!())
+          .replaceFirst(RegExp(r'^v'), '')
+          .trim();
+    }
     try {
       final info = await PackageInfo.fromPlatform();
       return info.version.replaceFirst(RegExp(r'^v'), '').trim();
@@ -68,18 +83,26 @@ class ChangelogService {
     final releases = await loadAll();
     if (releases.isEmpty) return null;
 
+    ChangelogRelease matched = releases.first;
     for (final r in releases) {
-      if (r.version == current) return r;
+      if (r.version == current) {
+        matched = r;
+        break;
+      }
     }
-    return releases.first;
+    // 若用户已读过回退展示的同一份日志版本（例如测试包 1.6.5-preview 复用 1.6.5 日志），不再重复弹窗
+    if (lastSeen == matched.version) return null;
+    return matched;
   }
 
-  /// 记录当前版本已展示过更新说明
+  /// 记录当前版本已展示过更新说明（优先写入实际运行版本号，防止预发布/测试包版本号与回退日志版本号不一致导致每次启动重复弹窗）
   static Future<void> markVersionSeen(String version) async {
     final clean = version.replaceFirst(RegExp(r'^v'), '').trim();
-    if (clean.isEmpty) return;
+    final current = await currentVersion();
+    final target = current.isNotEmpty ? current : clean;
+    if (target.isEmpty) return;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_seenVersionKey, clean);
+    await prefs.setString(_seenVersionKey, target);
   }
 
   /// 纯函数解析 `CHANGELOG.md`（便于单元测试）
