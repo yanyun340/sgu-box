@@ -9,9 +9,11 @@
 - **上游仓库**：https://github.com/bilalgursen/liquid-glass
 - **组件文档**：https://liquidglass.onemorethink.dev/docs/slider
 - **涉及文件**：
-  - `lib/core/motion/liquid_glass_physics.dart`（解析阻尼弹簧与按压光学插值模型）
+  - `lib/core/motion/liquid_glass_physics.dart`（解析阻尼弹簧、按压光学插值与三弹簧液态拉颈弹出状态机）
   - `lib/core/widgets/liquid_glass_controls.dart`（液态玻璃滑块、开关与透镜状态机）
+  - `lib/core/widgets/anchored_blur_menu.dart`（液态拉颈分离弹出菜单，参考 `glass-popup.tsx`）
   - `shaders/liquid_glass_control.frag`（单通道解析 SDF 折射与色散着色器）
+  - `shaders/liquid_glass_popup.frag`（多项式 `smooth-min` 液态融桥弹出菜单着色器）
 - **开源协议**：MIT License
 
 ```text

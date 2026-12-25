@@ -1,9 +1,17 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import '../motion/liquid_glass_physics.dart';
 import '../theme/app_theme.dart';
-import 'liquid_glass.dart';
+
+/// 主界面根级背景快照键（供 [showAnchoredBlurMenu] 离屏截取 0.25x 低清预模糊纹理，
+/// 彻底替代动画期间的实时全屏 BackdropFilter，保证 120Hz 零掉帧）
+final GlobalKey anchoredBlurBackdropKey = GlobalKey();
 
 /// 锚点模糊延展菜单单项配置
 class AnchoredBlurMenuItem<T> {
@@ -26,11 +34,138 @@ class AnchoredBlurMenuItem<T> {
   final bool dividerBefore;
 }
 
-/// 展示 iOS / 澎湃 OS 风格的「全屏高斯模糊 + 目标卡片清晰浮起 + 原位向下延展液态玻璃菜单」：
-/// - 从 `anchorKey` 相对目标 `Overlay` 测得精确坐标，在模糊背景之上清晰浮起该卡片
-/// - 紧贴卡片正下方（空间不足时自动上翻）按连续 `origin-aware` 锚点弹性展开选项菜单
-/// - 进出非对称时序（展开 220ms 强 ease-out，收起 150ms 利落消散），带防重入 pop 守卫、
-///   小窗安全防溢出布局、单层模糊帧预算（<=14px）、键盘焦点与完整无障碍语义
+class _LiquidPopupShaderCache {
+  _LiquidPopupShaderCache._();
+
+  static ui.FragmentProgram? _program;
+  static Future<ui.FragmentProgram?>? _loading;
+  static bool _failed = false;
+
+  static ui.FragmentProgram? get program => _program;
+
+  static Future<ui.FragmentProgram?> ensureLoaded() {
+    if (_program != null) return Future.value(_program);
+    if (_failed) return Future.value(null);
+    return _loading ??= ui.FragmentProgram.fromAsset(
+      'shaders/liquid_glass_popup.frag',
+    ).then<ui.FragmentProgram?>((p) {
+      _program = p;
+      return p;
+    }).catchError((Object _) {
+      _failed = true;
+      return null;
+    });
+  }
+}
+
+/// 带超时且自动回收晚到纹理的 `ui.Image` 等待助手，杜绝超时后底层纹理永久泄漏
+Future<ui.Image?> _awaitImageWithTimeout(
+  Future<ui.Image> imageFuture,
+  Duration timeout,
+) async {
+  var timedOut = false;
+  final completer = Completer<ui.Image?>();
+
+  final timer = Timer(timeout, () {
+    if (!completer.isCompleted) {
+      timedOut = true;
+      completer.complete(null);
+    }
+  });
+
+  imageFuture.then(
+    (img) {
+      timer.cancel();
+      if (timedOut || completer.isCompleted) {
+        img.dispose();
+      } else {
+        completer.complete(img);
+      }
+    },
+    onError: (Object _) {
+      timer.cancel();
+      if (!completer.isCompleted) {
+        completer.complete(null);
+      }
+    },
+  );
+
+  return completer.future;
+}
+
+/// 离屏截取 0.25x 低清背景并一次性预模糊为静态 GPU 纹理：
+/// 整段 120Hz 弹窗动画期间只做纯 GPU Opacity 淡入淡出，0 次实时全屏 BackdropFilter。
+Future<ui.Image?> _captureBlurredBackdropSnapshot({
+  required GlobalKey backdropKey,
+  required bool skipBlur,
+}) async {
+  if (skipBlur || kIsWeb) return null;
+  final ro = backdropKey.currentContext?.findRenderObject();
+  if (ro is! RenderRepaintBoundary || !ro.attached || !ro.hasSize) {
+    return null;
+  }
+  if (ro.debugNeedsPaint) {
+    try {
+      await WidgetsBinding.instance.endOfFrame
+          .timeout(const Duration(milliseconds: 32));
+    } catch (_) {
+      return null;
+    }
+    if (!ro.attached || !ro.hasSize || ro.debugNeedsPaint) {
+      return null;
+    }
+  }
+
+  ui.Image? raw;
+  try {
+    raw = await _awaitImageWithTimeout(
+      ro.toImage(pixelRatio: 0.25),
+      const Duration(milliseconds: 70),
+    );
+    if (raw == null) return null;
+    final w = raw.width;
+    final h = raw.height;
+    if (w <= 2 || h <= 2) {
+      raw.dispose();
+      raw = null;
+      return null;
+    }
+
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final paint = Paint()
+      ..filterQuality = FilterQuality.medium
+      ..imageFilter = ui.ImageFilter.blur(
+        sigmaX: 2.8,
+        sigmaY: 2.8,
+        tileMode: ui.TileMode.clamp,
+      );
+    canvas.drawImage(raw, Offset.zero, paint);
+    final picture = recorder.endRecording();
+    try {
+      final blurred = await _awaitImageWithTimeout(
+        picture.toImage(w, h),
+        const Duration(milliseconds: 50),
+      );
+      return blurred;
+    } finally {
+      picture.dispose();
+      raw.dispose();
+      raw = null;
+    }
+  } catch (_) {
+    raw?.dispose();
+    raw = null;
+    return null;
+  }
+}
+
+/// 展示借鉴 LeiBox (`bilalgursen/liquid-glass` `glass-popup.tsx`) 的「低清快照预模糊 +
+/// 锚点卡片清晰浮起 + 三弹簧液态拉颈分离下拉菜单」：
+/// - 弹出瞬间截取 0.25x 静态预模糊纹理，整段动画 0 次实时全屏 BackdropFilter；
+/// - 由 `LiquidPopupPhysics`（`open` + `bridge` + `recoil`）驱动菜单从卡片内缘鼓出、
+///   拉出液态细颈并弹断落位，收起时文字 70ms 先行淡出、玻璃体反向拉桥吸回卡片；
+/// - GLSL `smooth-min` SDF 在静态包围盒内单 Pass 实时融合卡片与菜单轮廓，120Hz 零 Layout 零重建。
 Future<T?> showAnchoredBlurMenu<T>({
   required BuildContext context,
   required GlobalKey anchorKey,
@@ -38,30 +173,59 @@ Future<T?> showAnchoredBlurMenu<T>({
   required List<AnchoredBlurMenuItem<T>> items,
   double menuWidth = 248,
   String? headerTitle,
-}) {
+  GlobalKey? backdropSnapshotKey,
+  VoidCallback? onOverlayOpened,
+}) async {
+  final mq = MediaQuery.of(context);
+  final bool skipBlur = mq.disableAnimations || mq.highContrast;
   final navigator = Navigator.of(context, rootNavigator: true);
-  final overlayBox =
-      navigator.overlay?.context.findRenderObject() as RenderBox?;
 
   Rect? measureAnchor() {
     final ro = anchorKey.currentContext?.findRenderObject();
-    if (ro is RenderBox && ro.attached && ro.hasSize) {
-      final topLeft = ro.localToGlobal(Offset.zero, ancestor: overlayBox);
-      return topLeft & ro.size;
-    }
+    if (ro is! RenderBox || !ro.attached || !ro.hasSize) return null;
+    final overlayRo = navigator.overlay?.context.findRenderObject();
+    final RenderBox? ancestor =
+        (overlayRo is RenderBox && overlayRo.attached) ? overlayRo : null;
+    final topLeft = ro.localToGlobal(Offset.zero, ancestor: ancestor);
+    return topLeft & ro.size;
+  }
+
+  final initialRect = measureAnchor();
+
+  // 先在页面干净帧截取低清预模糊快照并预热 Shader，再通知调用方隐藏底层原卡，避免脏帧跳过截屏
+  final shaderFuture = _LiquidPopupShaderCache.ensureLoaded();
+  ui.Image? snapshot = await _captureBlurredBackdropSnapshot(
+    backdropKey: backdropSnapshotKey ?? anchoredBlurBackdropKey,
+    skipBlur: skipBlur,
+  );
+  await shaderFuture;
+
+  if (!context.mounted) {
+    snapshot?.dispose();
+    snapshot = null;
     return null;
   }
 
-  return navigator.push<T>(
-    _AnchoredBlurMenuRoute<T>(
-      initialAnchorRect: measureAnchor(),
+  _AnchoredBlurMenuRoute<T>? route;
+  try {
+    onOverlayOpened?.call();
+    route = _AnchoredBlurMenuRoute<T>(
+      initialAnchorRect: initialRect ?? measureAnchor(),
       remeasureAnchor: measureAnchor,
       anchorPreviewBuilder: anchorPreviewBuilder,
       items: items,
       menuWidth: menuWidth,
       headerTitle: headerTitle,
-    ),
-  );
+      blurredBackdrop: snapshot,
+    );
+    snapshot = null; // 所有权移交至 Route
+    return await navigator.push<T>(route);
+  } catch (_) {
+    snapshot?.dispose();
+    snapshot = null;
+    route?.takeBackdrop()?.dispose();
+    rethrow;
+  }
 }
 
 class _AnchoredBlurMenuRoute<T> extends PopupRoute<T> {
@@ -72,7 +236,8 @@ class _AnchoredBlurMenuRoute<T> extends PopupRoute<T> {
     required this.items,
     required this.menuWidth,
     this.headerTitle,
-  });
+    ui.Image? blurredBackdrop,
+  }) : _unclaimedBackdrop = blurredBackdrop;
 
   final Rect? initialAnchorRect;
   final Rect? Function() remeasureAnchor;
@@ -81,25 +246,38 @@ class _AnchoredBlurMenuRoute<T> extends PopupRoute<T> {
   final double menuWidth;
   final String? headerTitle;
 
-  static const Curve _enterCurve = Cubic(0.23, 1.0, 0.32, 1.0);
-  // 轻度过冲物理弹感（仅用于卡片与菜单缩放/位移，绝不用于 opacity/blur）
-  static const Curve _springCurve = Cubic(0.16, 1.12, 0.30, 1.0);
-  static const Curve _exitCurve = Cubic(0.32, 0.72, 0.0, 1.0);
+  ui.Image? _unclaimedBackdrop;
+
+  /// 将快照所有权安全移交至 OverlayState，由其 dispose() 负责销毁，杜绝 route 先销毁导致渲染已释放纹理
+  ui.Image? takeBackdrop() {
+    final img = _unclaimedBackdrop;
+    _unclaimedBackdrop = null;
+    return img;
+  }
 
   @override
   Color? get barrierColor => Colors.transparent;
 
+  // 点击空白处、Escape 键与系统返回键均交由覆层内部三弹簧吸回动画统一处理
   @override
-  bool get barrierDismissible => true;
+  bool get barrierDismissible => false;
 
   @override
   String? get barrierLabel => '关闭菜单';
 
+  // 进出场均由路由内部三弹簧物理状态机精确接管，直到液态玻璃吸回卡片后才卸载路由
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 260);
+  Duration get transitionDuration => Duration.zero;
 
   @override
-  Duration get reverseTransitionDuration => const Duration(milliseconds: 150);
+  Duration get reverseTransitionDuration => Duration.zero;
+
+  @override
+  void dispose() {
+    _unclaimedBackdrop?.dispose();
+    _unclaimedBackdrop = null;
+    super.dispose();
+  }
 
   @override
   Widget buildPage(
@@ -109,7 +287,6 @@ class _AnchoredBlurMenuRoute<T> extends PopupRoute<T> {
   ) {
     return _AnchoredBlurMenuOverlay<T>(
       route: this,
-      animation: animation,
       initialAnchorRect: initialAnchorRect,
       remeasureAnchor: remeasureAnchor,
       anchorPreviewBuilder: anchorPreviewBuilder,
@@ -123,7 +300,6 @@ class _AnchoredBlurMenuRoute<T> extends PopupRoute<T> {
 class _AnchoredBlurMenuOverlay<T> extends StatefulWidget {
   const _AnchoredBlurMenuOverlay({
     required this.route,
-    required this.animation,
     required this.initialAnchorRect,
     required this.remeasureAnchor,
     required this.anchorPreviewBuilder,
@@ -132,8 +308,7 @@ class _AnchoredBlurMenuOverlay<T> extends StatefulWidget {
     this.headerTitle,
   });
 
-  final PopupRoute<T> route;
-  final Animation<double> animation;
+  final _AnchoredBlurMenuRoute<T> route;
   final Rect? initialAnchorRect;
   final Rect? Function() remeasureAnchor;
   final WidgetBuilder anchorPreviewBuilder;
@@ -147,22 +322,166 @@ class _AnchoredBlurMenuOverlay<T> extends StatefulWidget {
 }
 
 class _AnchoredBlurMenuOverlayState<T>
-    extends State<_AnchoredBlurMenuOverlay<T>> {
-  bool _dismissed = false;
+    extends State<_AnchoredBlurMenuOverlay<T>>
+    with SingleTickerProviderStateMixin {
+  final LiquidPopupPhysics _physics = LiquidPopupPhysics();
+  final ValueNotifier<int> _frameTick = ValueNotifier<int>(0);
+  final GlobalKey _menuMeasureKey = GlobalKey();
+
+  late final Ticker _ticker;
+  Duration? _lastElapsed;
+  double _closingElapsed = 0.0;
+
+  bool _closing = false;
+  bool _popped = false;
+  T? _pendingResult;
+  bool _reduceMotion = false;
+  bool _started = false;
+
+  ui.Image? _ownedBackdrop;
+  bool _backdropOrientationInvalid = false;
   Rect? _anchorRect;
+  double? _measuredPanelHeight;
   Size? _lastScreenSize;
+  ui.FragmentShader? _cachedShader;
+
+  ui.FragmentShader? _acquireShader() {
+    if (_cachedShader != null) return _cachedShader;
+    final program = _LiquidPopupShaderCache.program;
+    if (program == null) return null;
+    _cachedShader = program.fragmentShader();
+    return _cachedShader;
+  }
 
   @override
   void initState() {
     super.initState();
     _anchorRect = widget.initialAnchorRect;
+    _ownedBackdrop = widget.route.takeBackdrop();
+    _ticker = createTicker(_onTick);
   }
 
-  void _safePop([T? result]) {
-    if (_dismissed || !mounted) return;
-    if (!widget.route.isCurrent) return;
-    _dismissed = true;
-    Navigator.of(context).pop<T>(result);
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (!_started) {
+      _started = true;
+      _physics.setOpen(true);
+      _ensureTicking();
+      WidgetsBinding.instance.addPostFrameCallback((_) => _syncMeasuredPanel());
+    }
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    _frameTick.dispose();
+    _cachedShader?.dispose();
+    _cachedShader = null;
+    _ownedBackdrop?.dispose();
+    _ownedBackdrop = null;
+    super.dispose();
+  }
+
+  void _syncMeasuredPanel() {
+    if (!mounted) return;
+    final ro = _menuMeasureKey.currentContext?.findRenderObject();
+    if (ro is RenderBox && ro.attached && ro.hasSize) {
+      final h = ro.size.height;
+      if (h > 10.0 &&
+          (_measuredPanelHeight == null ||
+              (h - _measuredPanelHeight!).abs() > 0.5)) {
+        setState(() => _measuredPanelHeight = h);
+      }
+    }
+  }
+
+  void _ensureTicking() {
+    if (!_ticker.isActive) {
+      _lastElapsed = null;
+      _ticker.start();
+    }
+  }
+
+  void _onTick(Duration elapsed) {
+    final double dt = _lastElapsed == null
+        ? (1.0 / 120.0)
+        : ((elapsed - _lastElapsed!).inMicroseconds / 1e6).clamp(0.001, 0.05);
+    _lastElapsed = elapsed;
+
+    final bool moving = _reduceMotion
+        ? _physics.stepReduceMotion(dt)
+        : _physics.step(dt);
+    if (_closing) {
+      _closingElapsed += dt;
+    }
+    _frameTick.value++;
+
+    final bool closed = _reduceMotion
+        ? _physics.isReduceMotionClosed
+        : _physics.isFullyClosed;
+    final double maxCloseSec = _reduceMotion ? 0.18 : 0.36;
+
+    if (_closing && (closed || _closingElapsed >= maxCloseSec)) {
+      _ticker.stop();
+      _finishPop();
+      return;
+    }
+
+    if (!moving) {
+      _ticker.stop();
+      if (_closing) {
+        _finishPop();
+      }
+    }
+  }
+
+  void _beginClose([T? result]) {
+    if (_closing || _popped || !mounted) return;
+    if (!widget.route.isActive) return;
+    _closing = true;
+    _pendingResult = result;
+    _closingElapsed = 0.0;
+
+    _physics.setOpen(false);
+    _ensureTicking();
+    // 立即锁定 AbsorbPointer，防止退场期间连点穿透或二次触发
+    setState(() {});
+  }
+
+  void _finishPop() {
+    if (_popped || !mounted) return;
+    if (!widget.route.isActive) return;
+    _popped = true;
+    final nav = widget.route.navigator;
+    if (nav == null) return;
+    if (widget.route.isCurrent) {
+      nav.pop<T>(_pendingResult);
+    } else {
+      // 若退场途中上方被压入临时路由，安全移除当前路由避免覆层残留锁死屏幕
+      nav.removeRoute(widget.route);
+    }
+  }
+
+  LiquidPopupGeometry _computeCurrentGeom({
+    required Rect effectiveAnchor,
+    required Rect targetPanelRect,
+    required bool expandDown,
+    required bool hasAnchor,
+  }) {
+    if (_reduceMotion) {
+      return _physics.computeReduceMotionGeometry(
+        baseAnchor: effectiveAnchor,
+        targetPanel: targetPanelRect,
+      );
+    }
+    return _physics.computeGeometry(
+      baseAnchor: effectiveAnchor,
+      targetPanel: targetPanelRect,
+      expandDown: expandDown,
+      hasAnchor: hasAnchor,
+    );
   }
 
   @override
@@ -176,35 +495,44 @@ class _AnchoredBlurMenuOverlayState<T>
     final highContrast = mq.highContrast;
     final glassActive = p.liquidGlassEnabled && !highContrast;
 
-    // 窗口旋转或分屏尺寸变更时异步重测锚点位置，防止浮起卡片与菜单漂移
+    // 窗口旋转或分屏尺寸变更时异步重测锚点位置，纵横比翻转时停用旧方向静态快照
     if (_lastScreenSize != null && _lastScreenSize != screen) {
+      final bool wasPortrait = _lastScreenSize!.height >= _lastScreenSize!.width;
+      final bool isPortrait = screen.height >= screen.width;
+      if (wasPortrait != isPortrait) {
+        _backdropOrientationInvalid = true;
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _dismissed) return;
+        if (!mounted || _closing) return;
         final updated = widget.remeasureAnchor();
         if (updated != null && updated != _anchorRect) {
           setState(() => _anchorRect = updated);
         }
+        _syncMeasuredPanel();
       });
     }
     _lastScreenSize = screen;
 
     const double edgeMargin = 16.0;
-    const double menuGap = 10.0;
+    const double menuGap = 12.0;
     final double safeLeft = pad.left + edgeMargin;
     final double safeRight = pad.right + edgeMargin;
     final double safeTop = pad.top + edgeMargin;
     final double safeBottom = pad.bottom + edgeMargin;
-    final double maxUsableW = math.max(120.0, screen.width - safeLeft - safeRight);
+    final double maxUsableW =
+        math.max(120.0, screen.width - safeLeft - safeRight);
     final double clampedWidth = math.min(widget.menuWidth, maxUsableW);
 
     final double textScale = mq.textScaler.scale(1.0).clamp(1.0, 2.0);
-    final double estMenuHeight = (widget.headerTitle != null ? 36.0 * textScale : 0.0) +
-        widget.items.fold<double>(
-          14.0,
-          (sum, item) =>
-              sum + (item.subtitle != null ? 58.0 : 48.0) * textScale,
-        );
+    final double estMenuHeight =
+        (widget.headerTitle != null ? 36.0 * textScale : 0.0) +
+            widget.items.fold<double>(
+              14.0,
+              (sum, item) =>
+                  sum + (item.subtitle != null ? 62.0 : 48.0) * textScale,
+            );
 
+    final bool hasAnchor = _anchorRect != null;
     final Rect effectiveAnchor = _anchorRect ??
         Rect.fromCenter(
           center: Offset(screen.width / 2, screen.height * 0.24),
@@ -212,8 +540,10 @@ class _AnchoredBlurMenuOverlayState<T>
           height: 98,
         );
 
-    final double spaceBelow =
-        math.max(0.0, screen.height - safeBottom - effectiveAnchor.bottom - menuGap);
+    final double spaceBelow = math.max(
+      0.0,
+      screen.height - safeBottom - effectiveAnchor.bottom - menuGap,
+    );
     final double spaceAbove =
         math.max(0.0, effectiveAnchor.top - safeTop - menuGap);
     final bool expandDown =
@@ -224,32 +554,60 @@ class _AnchoredBlurMenuOverlayState<T>
       0.0,
       math.min(availableH, screen.height * 0.65),
     );
+    final double resolvedPanelH = math.min(
+      maxMenuHeight,
+      math.max(24.0, _measuredPanelHeight ?? estMenuHeight),
+    );
 
-    final double maxLeft = math.max(safeLeft, screen.width - safeRight - clampedWidth);
+    final double maxLeft =
+        math.max(safeLeft, screen.width - safeRight - clampedWidth);
     final double menuLeft = effectiveAnchor.left.clamp(safeLeft, maxLeft);
 
-    // 严格紧贴锚点上下边界定位，绝不反盖浮起卡片；空间不足时由 ConstrainedBox 内部滚动承接
-    final double menuTop = effectiveAnchor.bottom + menuGap;
-    final double menuBottom = screen.height - effectiveAnchor.top + menuGap;
+    final double menuTop = expandDown
+        ? (effectiveAnchor.bottom + menuGap)
+        : (effectiveAnchor.top - menuGap - resolvedPanelH);
+    final Rect targetPanelRect = Rect.fromLTWH(
+      menuLeft,
+      menuTop,
+      clampedWidth,
+      resolvedPanelH,
+    );
 
-    // 连续 Origin-aware 锚点对齐（精确指向触发卡片中心，而非简单二元切分）
-    final double relX = clampedWidth > 0
-        ? (((effectiveAnchor.center.dx - menuLeft) / clampedWidth) * 2.0 - 1.0)
-            .clamp(-0.85, 0.85)
-        : -0.85;
-    final Alignment originAlignment = Alignment(relX, expandDown ? -1.0 : 1.0);
+    // 静态最大绘制包围盒（外扩 34px 完整承接 8+22=30px 底部软影），动画全程 0 Layout
+    final Rect rawMaxUnion =
+        (hasAnchor ? effectiveAnchor.expandToInclude(targetPanelRect) : targetPanelRect)
+            .inflate(34.0);
+    final Rect maxUnionBounds = Rect.fromLTRB(
+      math.max(0.0, rawMaxUnion.left),
+      math.max(0.0, rawMaxUnion.top),
+      math.min(screen.width, rawMaxUnion.right),
+      math.min(screen.height, rawMaxUnion.bottom),
+    );
 
-    // 预构建静态子树并隔离 RepaintBoundary：动画每帧仅做纯 GPU Transform / Opacity 合成，
-    // 彻底避免每帧重建液态玻璃画笔、文本排版与动态 BoxShadow 光栅化造成的掉帧
+    final bool showBlurredSnapshot = _ownedBackdrop != null &&
+        !_backdropOrientationInvalid &&
+        !highContrast &&
+        !reduceMotion;
+
+    final Widget cachedBackdropTexture = showBlurredSnapshot
+        ? RepaintBoundary(
+            child: RawImage(
+              image: _ownedBackdrop,
+              fit: BoxFit.cover,
+              filterQuality: FilterQuality.medium,
+            ),
+          )
+        : const SizedBox.expand();
+
     final Widget cachedAnchorPreview = RepaintBoundary(
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(20),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.14),
-              blurRadius: 20,
-              offset: const Offset(0, 8),
+              color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.12),
+              blurRadius: 18,
+              offset: const Offset(0, 7),
               spreadRadius: -4,
             ),
           ],
@@ -258,326 +616,508 @@ class _AnchoredBlurMenuOverlayState<T>
       ),
     );
 
-    final Widget cachedMenuPanel = ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: maxMenuHeight),
-      child: _AnchoredMenuPanel<T>(
-        items: widget.items,
-        headerTitle: widget.headerTitle,
-        glassActive: glassActive,
-        reduceMotion: reduceMotion,
-        routeAnimation: widget.animation,
-        expandDown: expandDown,
-        onSelect: _safePop,
-      ),
-    );
+    final Color panelFillColor = !glassActive
+        ? p.surfaceElevated
+        : (isDark
+            ? (p.isWarm ? const Color(0xE21E1C19) : const Color(0xE2141724))
+            : (p.isWarm ? const Color(0xEEFFFDF9) : const Color(0xECFFFFFF)));
 
-    return Material(
-      type: MaterialType.transparency,
-      child: AnimatedBuilder(
-        animation: widget.animation,
-        builder: (context, _) {
-          final raw = widget.animation.value.clamp(0.0, 1.0);
-          final isReversing =
-              widget.animation.status == AnimationStatus.reverse;
-          // 退场使用 flipped 强 ease-out 且无回弹，进场用分离的平滑曲线（透明度/模糊）与微弹曲线（缩放/位移）
-          final double smoothT = (isReversing
-                  ? _AnchoredBlurMenuRoute._exitCurve.flipped.transform(raw)
-                  : _AnchoredBlurMenuRoute._enterCurve.transform(raw))
-              .clamp(0.0, 1.0);
-          final double springT = (isReversing || reduceMotion)
-              ? smoothT
-              : _AnchoredBlurMenuRoute._springCurve.transform(raw);
+    final double maxScrim = highContrast
+        ? (isDark ? 0.62 : 0.40)
+        : (showBlurredSnapshot
+            ? (isDark ? 0.36 : 0.16)
+            : (isDark ? 0.48 : 0.24));
 
-          // 前 70% 快速完成模糊到位，后 30% 锁死常量 sigma=10，把末段 GPU 帧预算留给弹性落位与选项错落
-          final double blurT = (smoothT / 0.70).clamp(0.0, 1.0);
-          final double blurSigma =
-              (highContrast || reduceMotion) ? 0.0 : (10.0 * blurT);
-          final double maxScrim = highContrast
-              ? (isDark ? 0.62 : 0.40)
-              : (isDark ? 0.42 : 0.22);
-          final double scrimAlpha = maxScrim * smoothT;
-          // 菜单透明度前 60% 迅速显形，避免展开中段发灰
-          final double menuOpacity = (smoothT / 0.60).clamp(0.0, 1.0);
-          final double anchorScale =
-              reduceMotion ? 1.0 : (1.0 + 0.035 * springT);
-          final double menuScale =
-              reduceMotion ? 1.0 : (0.91 + 0.09 * springT);
-          final double menuShiftY = reduceMotion
-              ? 0.0
-              : ((expandDown ? -10.0 : 10.0) * (1.0 - springT));
+    final ui.FragmentShader? cachedShader =
+        glassActive ? _acquireShader() : null;
 
-          final Widget backdropOverlay = ColoredBox(
-            color: (isDark ? Colors.black : const Color(0xFF0F172A))
-                .withValues(alpha: scrimAlpha),
-          );
-
-          return AbsorbPointer(
-            absorbing: _dismissed || isReversing,
-            child: Stack(
-              fit: StackFit.expand,
+    // 预构建静态菜单内容（Semantics / ScrollView / Column 均在 ticker 外，120Hz 零重建）
+    final Widget staticHeader = widget.headerTitle != null
+        ? RepaintBoundary(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // 1. 全屏单层渐进高斯模糊 + 聚焦遮罩（sigma <= 10 + TileMode.clamp 兼顾柔焦与 120Hz 帧预算）
-                Positioned.fill(
-                  child: Semantics(
-                    button: true,
-                    label: '关闭菜单',
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => _safePop(),
-                      child: (highContrast || reduceMotion)
-                          ? backdropOverlay
-                          : BackdropFilter(
-                              enabled: blurSigma >= 0.05,
-                              filter: ui.ImageFilter.blur(
-                                sigmaX: blurSigma,
-                                sigmaY: blurSigma,
-                                tileMode: ui.TileMode.clamp,
-                              ),
-                              child: backdropOverlay,
-                            ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+                  child: Text(
+                    widget.headerTitle!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: p.textTertiary,
                     ),
                   ),
                 ),
-
-                // 2. 锚点卡片在原位清晰浮起（缓存纹理，仅做 GPU 缩放）
-                if (_anchorRect != null)
-                  Positioned.fromRect(
-                    rect: _anchorRect!,
-                    child: ExcludeSemantics(
-                      child: IgnorePointer(
-                        child: Transform.scale(
-                          scale: anchorScale,
-                          alignment: Alignment.center,
-                          child: cachedAnchorPreview,
-                        ),
-                      ),
-                    ),
-                  ),
-
-                // 3. 紧贴卡片向下（或自动上翻）延展的液态玻璃菜单
-                if (maxMenuHeight > 24.0)
-                  Positioned(
-                    left: menuLeft,
-                    top: expandDown ? menuTop : null,
-                    bottom: expandDown ? null : menuBottom,
-                    width: clampedWidth,
-                    child: Semantics(
-                      scopesRoute: true,
-                      explicitChildNodes: true,
-                      namesRoute: true,
-                      label: widget.headerTitle ?? '操作菜单',
-                      child: FocusTraversalGroup(
-                        child: Opacity(
-                          opacity: menuOpacity,
-                          child: Transform.translate(
-                            offset: Offset(0, menuShiftY),
-                            child: Transform.scale(
-                              scale: menuScale,
-                              alignment: originAlignment,
-                              child: cachedMenuPanel,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                Divider(height: 1, color: p.border),
               ],
             ),
-          );
-        },
-      ),
-    );
-  }
-}
+          )
+        : const SizedBox.shrink();
 
-class _AnchoredMenuPanel<T> extends StatelessWidget {
-  const _AnchoredMenuPanel({
-    required this.items,
-    required this.glassActive,
-    required this.reduceMotion,
-    required this.routeAnimation,
-    required this.expandDown,
-    required this.onSelect,
-    this.headerTitle,
-  });
+    final List<Widget> staticRows = [
+      for (var i = 0; i < widget.items.length; i++)
+        RepaintBoundary(
+          child: _AnchoredMenuRow<T>(
+            item: widget.items[i],
+            reduceMotion: reduceMotion,
+            onSelect: () => _beginClose(widget.items[i].value),
+          ),
+        ),
+    ];
 
-  final List<AnchoredBlurMenuItem<T>> items;
-  final bool glassActive;
-  final bool reduceMotion;
-  final Animation<double> routeAnimation;
-  final bool expandDown;
-  final ValueChanged<T> onSelect;
-  final String? headerTitle;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    final isDark = context.isDark;
-    final radius = BorderRadius.circular(20);
-
-    final Widget content = SingleChildScrollView(
+    final Widget staticMenuColumn = SingleChildScrollView(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (headerTitle != null) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-              child: Text(
-                headerTitle!,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: p.textTertiary,
-                ),
-              ),
+          if (widget.headerTitle != null)
+            ValueListenableBuilder<int>(
+              valueListenable: _frameTick,
+              child: staticHeader,
+              builder: (_, __, child) {
+                final geom = _computeCurrentGeom(
+                  effectiveAnchor: effectiveAnchor,
+                  targetPanelRect: targetPanelRect,
+                  expandDown: expandDown,
+                  hasAnchor: hasAnchor,
+                );
+                return Opacity(opacity: geom.contentOpacity, child: child);
+              },
             ),
-            Divider(height: 1, color: p.border),
-          ],
-          for (var i = 0; i < items.length; i++) ...[
-            if (i > 0 && items[i].dividerBefore)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Divider(
-                  height: 1,
-                  thickness: 0.6,
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.10)
-                      : Colors.black.withValues(alpha: 0.08),
+          for (var i = 0; i < widget.items.length; i++) ...[
+            if (i > 0 && widget.items[i].dividerBefore)
+              ValueListenableBuilder<int>(
+                valueListenable: _frameTick,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Divider(
+                    height: 1,
+                    thickness: 0.6,
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.10)
+                        : Colors.black.withValues(alpha: 0.08),
+                  ),
                 ),
+                builder: (_, __, child) {
+                  final geom = _computeCurrentGeom(
+                    effectiveAnchor: effectiveAnchor,
+                    targetPanelRect: targetPanelRect,
+                    expandDown: expandDown,
+                    hasAnchor: hasAnchor,
+                  );
+                  return Opacity(opacity: geom.contentOpacity, child: child);
+                },
               )
             else if (i > 0)
-              Divider(
-                height: 0.5,
-                indent: 48,
-                endIndent: 14,
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.06)
-                    : Colors.black.withValues(alpha: 0.05),
+              ValueListenableBuilder<int>(
+                valueListenable: _frameTick,
+                child: Divider(
+                  height: 0.5,
+                  indent: 48,
+                  endIndent: 14,
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.06)
+                      : Colors.black.withValues(alpha: 0.05),
+                ),
+                builder: (_, __, child) {
+                  final geom = _computeCurrentGeom(
+                    effectiveAnchor: effectiveAnchor,
+                    targetPanelRect: targetPanelRect,
+                    expandDown: expandDown,
+                    hasAnchor: hasAnchor,
+                  );
+                  return Opacity(opacity: geom.contentOpacity, child: child);
+                },
               ),
-            _StaggeredMenuItemReveal(
-              animation: routeAnimation,
-              index: i,
-              totalCount: items.length,
-              expandDown: expandDown,
-              reduceMotion: reduceMotion,
-              child: _AnchoredMenuRow<T>(
-                item: items[i],
-                reduceMotion: reduceMotion,
-                onSelect: () => onSelect(items[i].value),
-              ),
+            // 合并 contentOpacity * itemReveal 为单层 Opacity，杜绝嵌套 saveLayer 离屏合成
+            ValueListenableBuilder<int>(
+              valueListenable: _frameTick,
+              child: staticRows[i],
+              builder: (_, __, child) {
+                final geom = _computeCurrentGeom(
+                  effectiveAnchor: effectiveAnchor,
+                  targetPanelRect: targetPanelRect,
+                  expandDown: expandDown,
+                  hasAnchor: hasAnchor,
+                );
+                final double itemT = reduceMotion
+                    ? 1.0
+                    : _physics.itemReveal(
+                        i,
+                        widget.items.length,
+                        expandDown: expandDown,
+                      );
+                final double mergedOpacity =
+                    (geom.contentOpacity * itemT).clamp(0.0, 1.0);
+                final double itemDy = reduceMotion
+                    ? 0.0
+                    : ((expandDown ? -5.0 : 5.0) * (1.0 - itemT));
+                return Opacity(
+                  opacity: mergedOpacity,
+                  child: Transform.translate(
+                    offset: Offset(0, itemDy),
+                    child: child,
+                  ),
+                );
+              },
             ),
           ],
         ],
       ),
     );
 
-    if (!glassActive) {
-      return Stack(
-        fit: StackFit.passthrough,
-        children: [
-          Positioned.fill(
-            child: RepaintBoundary(
-              child: Material(
-                color: p.surfaceElevated,
-                elevation: isDark ? 12 : 10,
-                shadowColor:
-                    Colors.black.withValues(alpha: isDark ? 0.55 : 0.16),
-                shape: RoundedRectangleBorder(
-                  borderRadius: radius,
-                  side: BorderSide(color: p.border, width: 0.8),
+    final Widget staticMenuBox = ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: ConstrainedBox(
+        key: _menuMeasureKey,
+        constraints: BoxConstraints(maxHeight: maxMenuHeight),
+        child: staticMenuColumn,
+      ),
+    );
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _beginClose();
+        }
+      },
+      child: FocusScope(
+        autofocus: true,
+        child: CallbackShortcuts(
+          bindings: <ShortcutActivator, VoidCallback>{
+            const SingleActivator(LogicalKeyboardKey.escape): _beginClose,
+          },
+          child: Focus(
+            autofocus: true,
+            child: Actions(
+              actions: <Type, Action<Intent>>{
+                DismissIntent: CallbackAction<DismissIntent>(
+                  onInvoke: (_) {
+                    _beginClose();
+                    return null;
+                  },
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: const SizedBox.expand(),
+              },
+              child: Material(
+              type: MaterialType.transparency,
+              child: AbsorbPointer(
+                absorbing: _closing || _popped,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // 1. 低清快照预模糊全屏背景 + 柔和聚焦遮罩（0 次实时 BackdropFilter）
+                    Positioned.fill(
+                      child: Semantics(
+                        button: true,
+                        label: '关闭菜单',
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => _beginClose(),
+                          child: ValueListenableBuilder<int>(
+                            valueListenable: _frameTick,
+                            child: cachedBackdropTexture,
+                            builder: (_, __, backdropChild) {
+                              final geom = _computeCurrentGeom(
+                                effectiveAnchor: effectiveAnchor,
+                                targetPanelRect: targetPanelRect,
+                                expandDown: expandDown,
+                                hasAnchor: hasAnchor,
+                              );
+                              final Color scrimColor = (isDark
+                                      ? Colors.black
+                                      : const Color(0xFF0F172A))
+                                  .withValues(
+                                alpha: maxScrim * geom.backdropAlpha,
+                              );
+                              return Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  if (showBlurredSnapshot)
+                                    Opacity(
+                                      opacity: geom.backdropAlpha,
+                                      child: backdropChild,
+                                    ),
+                                  ColoredBox(color: scrimColor),
+                                ],
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    ),
+
+                    // 2. 静态包围盒 + RepaintBoundary + repaint:_frameTick 液态融合壳体（120Hz 零 Layout / 零重建）
+                    if (maxMenuHeight > 24.0 &&
+                        maxUnionBounds.width > 2 &&
+                        maxUnionBounds.height > 2)
+                      Positioned.fromRect(
+                        rect: maxUnionBounds,
+                        child: IgnorePointer(
+                          child: RepaintBoundary(
+                            child: CustomPaint(
+                              painter: _LiquidPopupShellPainter(
+                                repaint: _frameTick,
+                                origin: maxUnionBounds.topLeft,
+                                geometryBuilder: () => _computeCurrentGeom(
+                                  effectiveAnchor: effectiveAnchor,
+                                  targetPanelRect: targetPanelRect,
+                                  expandDown: expandDown,
+                                  hasAnchor: hasAnchor,
+                                ),
+                                anchorRadius: 20.0,
+                                hasAnchor: hasAnchor,
+                                fillColor: panelFillColor,
+                                borderColor: p.border,
+                                isDark: isDark,
+                                glassActive: glassActive,
+                                shader: cachedShader,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+
+                    // 3. 清晰浮起的锚点卡片（静态 Positioned + 缓存纹理，仅做纯 GPU 位移与缩放）
+                    if (hasAnchor)
+                      Positioned.fromRect(
+                        rect: effectiveAnchor,
+                        child: ExcludeSemantics(
+                          child: IgnorePointer(
+                            child: ValueListenableBuilder<int>(
+                              valueListenable: _frameTick,
+                              child: cachedAnchorPreview,
+                              builder: (_, __, child) {
+                                final geom = _computeCurrentGeom(
+                                  effectiveAnchor: effectiveAnchor,
+                                  targetPanelRect: targetPanelRect,
+                                  expandDown: expandDown,
+                                  hasAnchor: hasAnchor,
+                                );
+                                final Offset centerDelta =
+                                    geom.anchorRect.center -
+                                        effectiveAnchor.center;
+                                return Transform.translate(
+                                  offset: centerDelta,
+                                  child: Transform.scale(
+                                    scale: geom.anchorScale,
+                                    alignment: Alignment.center,
+                                    child: child,
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+
+                    // 4. 菜单选项内容层：随 geom.panelRect 同步位移与缩放，绝不穿出液态玻璃壳体，且静态子树零重建
+                    if (maxMenuHeight > 24.0)
+                      Positioned(
+                        left: menuLeft,
+                        top: expandDown
+                            ? (effectiveAnchor.bottom + menuGap)
+                            : null,
+                        bottom: expandDown
+                            ? null
+                            : (screen.height - effectiveAnchor.top + menuGap),
+                        width: clampedWidth,
+                        child: Semantics(
+                          scopesRoute: true,
+                          explicitChildNodes: true,
+                          namesRoute: true,
+                          label: widget.headerTitle ?? '操作菜单',
+                          child: FocusTraversalGroup(
+                            child: ValueListenableBuilder<int>(
+                              valueListenable: _frameTick,
+                              child: staticMenuBox,
+                              builder: (_, __, child) {
+                                final geom = _computeCurrentGeom(
+                                  effectiveAnchor: effectiveAnchor,
+                                  targetPanelRect: targetPanelRect,
+                                  expandDown: expandDown,
+                                  hasAnchor: hasAnchor,
+                                );
+                                final Offset panelDelta =
+                                    geom.panelRect.topLeft -
+                                        targetPanelRect.topLeft;
+                                final Matrix4 m = Matrix4.identity()
+                                  ..translateByDouble(
+                                    panelDelta.dx,
+                                    panelDelta.dy + geom.contentOffsetY,
+                                    0.0,
+                                    1.0,
+                                  )
+                                  ..scaleByDouble(
+                                    geom.panelScaleX,
+                                    geom.panelScaleY,
+                                    1.0,
+                                    1.0,
+                                  );
+                                return IgnorePointer(
+                                  ignoring: geom.contentOpacity < 0.25,
+                                  child: Transform(
+                                    transform: m,
+                                    alignment: Alignment.topLeft,
+                                    child: child,
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
-          ClipRRect(borderRadius: radius, child: content),
-        ],
-      );
-    }
-
-    // 背后全屏已模糊，面板不再套第二层 BackdropFilter，避免双层叠糊超帧预算与 Opacity 闪烁；
-    // 背景玻璃壳独立 RepaintBoundary 只绘制一次，避免选项错落入场每帧重绘菲涅耳高光边与阴影
-    final panelFill = isDark
-        ? (p.isWarm ? const Color(0xE01E1C19) : const Color(0xE0141724))
-        : (p.isWarm ? const Color(0xEBFFFDF9) : const Color(0xEAFFFFFF));
-
-    return Stack(
-      fit: StackFit.passthrough,
-      children: [
-        Positioned.fill(
-          child: RepaintBoundary(
-            child: LiquidGlassSurface(
-              borderRadius: radius,
-              color: panelFill,
-              useBackdropBlur: false,
-              showShadow: true,
-              rimIntensity: 1.2,
-              rimStrokeWidth: 1.0,
-              enablePrismTrack: false,
-              child: const SizedBox.expand(),
-            ),
-          ),
         ),
-        ClipRRect(borderRadius: radius, child: content),
-      ],
+        ),
+      ),
     );
   }
 }
 
-/// 选项错落入场：进场按 36ms 间隔做纯 GPU 位移 + 淡入，退场随容器同步收起不拖沓
-class _StaggeredMenuItemReveal extends StatelessWidget {
-  const _StaggeredMenuItemReveal({
-    required this.animation,
-    required this.index,
-    required this.totalCount,
-    required this.expandDown,
-    required this.reduceMotion,
-    required this.child,
+/// 液态玻璃融桥壳体绘制器：
+/// 通过 `repaint: _frameTick` 直接监听帧信号驱动重绘，动画期 0 Widget 重建与 0 Layout；
+/// - Impeller + FragmentShader 就绪：单 Pass GLSL `smooth-min` SDF 真实液态细颈 + 菲涅耳棱边；
+/// - 降级路径（Skia / 非液态玻璃 / 单测）：`Path.combine(union)` 无缝合并面板与液态细颈，消除叠色接缝。
+class _LiquidPopupShellPainter extends CustomPainter {
+  _LiquidPopupShellPainter({
+    required super.repaint,
+    required this.origin,
+    required this.geometryBuilder,
+    required this.anchorRadius,
+    required this.hasAnchor,
+    required this.fillColor,
+    required this.borderColor,
+    required this.isDark,
+    required this.glassActive,
+    required this.shader,
   });
 
-  final Animation<double> animation;
-  final int index;
-  final int totalCount;
-  final bool expandDown;
-  final bool reduceMotion;
-  final Widget child;
-
-  static const Curve _curve = Cubic(0.23, 1.0, 0.32, 1.0);
+  final Offset origin;
+  final LiquidPopupGeometry Function() geometryBuilder;
+  final double anchorRadius;
+  final bool hasAnchor;
+  final Color fillColor;
+  final Color borderColor;
+  final bool isDark;
+  final bool glassActive;
+  final ui.FragmentShader? shader;
 
   @override
-  Widget build(BuildContext context) {
-    final cached = RepaintBoundary(child: child);
-    if (reduceMotion) return cached;
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final geom = geometryBuilder();
+    if (geom.panelAlpha <= 0.004) return;
 
-    final int order = expandDown ? index : (totalCount - 1 - index);
-    final double start = (0.08 + order * 0.14).clamp(0.0, 0.36);
-    final double end = (start + 0.56).clamp(start + 0.20, 1.0);
-    final double dyFrom = expandDown ? -6.0 : 6.0;
+    final Rect localAnchor = geom.anchorRect.shift(-origin);
+    final Rect localPanel = geom.panelRect.shift(-origin);
 
-    return AnimatedBuilder(
-      animation: animation,
-      child: cached,
-      builder: (context, child) {
-        // 始终保持固定树层级，防止用户在进场末段抢先点击时因切树销毁子行手势与按压状态
-        final bool settled = animation.status == AnimationStatus.reverse ||
-            animation.value >= end;
-        final double t = settled
-            ? 1.0
-            : _curve.transform(
-                ((animation.value - start) / (end - start)).clamp(0.0, 1.0),
-              );
-        return Opacity(
-          opacity: t,
-          child: Transform.translate(
-            offset: Offset(0, dyFrom * (1.0 - t)),
-            child: child,
-          ),
-        );
-      },
+    final activeShader = shader;
+    if (glassActive && activeShader != null) {
+      activeShader
+        ..setFloat(0, size.width)
+        ..setFloat(1, size.height)
+        ..setFloat(2, localAnchor.center.dx)
+        ..setFloat(3, localAnchor.center.dy)
+        ..setFloat(4, localAnchor.width * 0.5)
+        ..setFloat(5, localAnchor.height * 0.5)
+        ..setFloat(6, localPanel.center.dx)
+        ..setFloat(7, localPanel.center.dy)
+        ..setFloat(8, localPanel.width * 0.5)
+        ..setFloat(9, localPanel.height * 0.5)
+        ..setFloat(10, anchorRadius)
+        ..setFloat(11, geom.panelRadius)
+        ..setFloat(12, geom.smoothK)
+        ..setFloat(13, geom.panelAlpha)
+        ..setFloat(14, isDark ? 1.0 : 0.0)
+        ..setFloat(15, geom.bridge)
+        ..setFloat(16, fillColor.r)
+        ..setFloat(17, fillColor.g)
+        ..setFloat(18, fillColor.b)
+        ..setFloat(19, fillColor.a)
+        ..setFloat(20, hasAnchor ? 1.0 : 0.0);
+
+      canvas.drawRect(Offset.zero & size, Paint()..shader = activeShader);
+      return;
+    }
+
+    // Canvas 平滑降级路径：用 Path.combine(union) 一次性绘制面板与液态细颈，杜绝半透明叠色接缝
+    final RRect panelRRect = RRect.fromRectAndRadius(
+      localPanel,
+      Radius.circular(geom.panelRadius),
     );
+    Path shapePath = Path()..addRRect(panelRRect);
+
+    if (hasAnchor && geom.smoothK > 1.5 && geom.bridge > 0.08) {
+      final bool expandDown = localPanel.center.dy >= localAnchor.center.dy;
+      final double yStart =
+          expandDown ? localAnchor.bottom - 1.5 : localAnchor.top + 1.5;
+      final double yEnd =
+          expandDown ? localPanel.top + 1.5 : localPanel.bottom - 1.5;
+      final double overlapLeft = math.max(localAnchor.left, localPanel.left);
+      final double overlapRight = math.min(localAnchor.right, localPanel.right);
+      final double neckCx = overlapRight > overlapLeft
+          ? (overlapLeft + overlapRight) * 0.5
+          : localAnchor.center.dx;
+      final double baseHalfW =
+          math.min(localAnchor.width, localPanel.width) *
+              (0.24 + 0.16 * geom.bridge);
+      final double waistHalfW = baseHalfW * (0.38 + 0.42 * geom.bridge);
+      final double midY = (yStart + yEnd) * 0.5;
+
+      final Path neck = Path()
+        ..moveTo(neckCx - baseHalfW, yStart)
+        ..quadraticBezierTo(neckCx - waistHalfW, midY, neckCx - baseHalfW, yEnd)
+        ..lineTo(neckCx + baseHalfW, yEnd)
+        ..quadraticBezierTo(
+          neckCx + waistHalfW,
+          midY,
+          neckCx + baseHalfW,
+          yStart,
+        )
+        ..close();
+      shapePath = Path.combine(PathOperation.union, shapePath, neck);
+    }
+
+    canvas.drawShadow(
+      shapePath,
+      Colors.black.withValues(alpha: (isDark ? 0.50 : 0.16) * geom.panelAlpha),
+      isDark ? 14.0 : 10.0,
+      false,
+    );
+
+    final Paint fillPaint = Paint()
+      ..color = fillColor.withValues(alpha: fillColor.a * geom.panelAlpha)
+      ..style = PaintingStyle.fill;
+    canvas.drawPath(shapePath, fillPaint);
+
+    final Paint strokePaint = Paint()
+      ..color = (glassActive
+              ? (isDark
+                  ? Colors.white.withValues(alpha: 0.22 * geom.panelAlpha)
+                  : Colors.white.withValues(alpha: 0.72 * geom.panelAlpha))
+              : borderColor.withValues(alpha: geom.panelAlpha))
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = glassActive ? 1.0 : 0.8;
+    canvas.drawPath(shapePath, strokePaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiquidPopupShellPainter oldDelegate) {
+    return oldDelegate.origin != origin ||
+        oldDelegate.anchorRadius != anchorRadius ||
+        oldDelegate.hasAnchor != hasAnchor ||
+        oldDelegate.fillColor != fillColor ||
+        oldDelegate.borderColor != borderColor ||
+        oldDelegate.isDark != isDark ||
+        oldDelegate.glassActive != glassActive ||
+        oldDelegate.shader != shader;
   }
 }
 

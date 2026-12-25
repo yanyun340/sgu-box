@@ -20,6 +20,7 @@ import '../../features/timetable/presentation/timetable_page.dart';
 import '../../features/toolbox/presentation/toolbox_page.dart';
 import '../../features/water/presentation/quzhi_qr_scan_page.dart';
 import '../../features/water/presentation/water_page.dart';
+import '../widgets/anchored_blur_menu.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/telegram_floating_nav_bar.dart';
 
@@ -149,42 +150,45 @@ class _MainShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return LiquidGlassAmbientBackdrop(
-      forcePaint: true,
-      child: Scaffold(
-        extendBody: true,
-        body: navigationShell,
-        bottomNavigationBar: TelegramFloatingNavBar(
-        currentIndex: navigationShell.currentIndex,
-        onSelected: (idx) {
-          navigationShell.goBranch(
-            idx,
-            initialLocation: idx == navigationShell.currentIndex,
-          );
-        },
-        items: const [
-          TelegramNavItem(
-            icon: CupertinoIcons.sun_max,
-            selectedIcon: CupertinoIcons.sun_max_fill,
-            label: '今日',
+    return RepaintBoundary(
+      key: anchoredBlurBackdropKey,
+      child: LiquidGlassAmbientBackdrop(
+        forcePaint: true,
+        child: Scaffold(
+          extendBody: true,
+          body: navigationShell,
+          bottomNavigationBar: TelegramFloatingNavBar(
+            currentIndex: navigationShell.currentIndex,
+            onSelected: (idx) {
+              navigationShell.goBranch(
+                idx,
+                initialLocation: idx == navigationShell.currentIndex,
+              );
+            },
+            items: const [
+              TelegramNavItem(
+                icon: CupertinoIcons.sun_max,
+                selectedIcon: CupertinoIcons.sun_max_fill,
+                label: '今日',
+              ),
+              TelegramNavItem(
+                icon: CupertinoIcons.calendar,
+                selectedIcon: CupertinoIcons.calendar_today,
+                label: '课表',
+              ),
+              TelegramNavItem(
+                icon: CupertinoIcons.qrcode,
+                selectedIcon: CupertinoIcons.qrcode_viewfinder,
+                label: '身份码',
+              ),
+              TelegramNavItem(
+                icon: CupertinoIcons.square_grid_2x2,
+                selectedIcon: CupertinoIcons.square_grid_2x2_fill,
+                label: '工具箱',
+              ),
+            ],
           ),
-          TelegramNavItem(
-            icon: CupertinoIcons.calendar,
-            selectedIcon: CupertinoIcons.calendar_today,
-            label: '课表',
-          ),
-          TelegramNavItem(
-            icon: CupertinoIcons.qrcode,
-            selectedIcon: CupertinoIcons.qrcode_viewfinder,
-            label: '身份码',
-          ),
-          TelegramNavItem(
-            icon: CupertinoIcons.square_grid_2x2,
-            selectedIcon: CupertinoIcons.square_grid_2x2_fill,
-            label: '工具箱',
-          ),
-        ],
-      ),
+        ),
       ),
     );
   }

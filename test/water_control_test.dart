@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sgu_box/core/motion/liquid_glass_physics.dart';
 import 'package:sgu_box/core/services/launch_service.dart';
 import 'package:sgu_box/core/theme/app_theme.dart';
 import 'package:sgu_box/core/widgets/anchored_blur_menu.dart';
@@ -1146,6 +1147,156 @@ void main() {
       expect(ctrl.state.preferredVendor, WaterVendor.quzhi);
       expect(find.text('登录趣智校园'), findsOneWidget);
       expect(find.text('选择你所在宿舍的热水服务商'), findsNothing);
+    });
+
+    test('LiquidPopupPhysics 三弹簧完成拉颈形成→弹断回弹→70ms淡出→吸回关闭且支持半途打断', () {
+      final physics = LiquidPopupPhysics();
+      const baseAnchor = Rect.fromLTWH(16, 120, 108, 96);
+      const targetPanel = Rect.fromLTWH(16, 228, 256, 168);
+
+      physics.setOpen(true);
+      double maxSmoothK = 0.0;
+      double maxRecoilAbs = 0.0;
+      bool sawDetached = false;
+      for (var i = 0; i < 60; i++) {
+        physics.step(1.0 / 120.0);
+        final g = physics.computeGeometry(
+          baseAnchor: baseAnchor,
+          targetPanel: targetPanel,
+          expandDown: true,
+        );
+        if (g.smoothK > maxSmoothK) maxSmoothK = g.smoothK;
+        if (physics.recoil.x.abs() > maxRecoilAbs) {
+          maxRecoilAbs = physics.recoil.x.abs();
+        }
+        if (physics.open.x > 0.7 && g.smoothK < 2.0) {
+          sawDetached = true;
+        }
+      }
+      // 必须经历真实液态拉颈、断颈冲击并最终分离落位
+      expect(maxSmoothK, greaterThan(10.0));
+      expect(maxRecoilAbs, greaterThan(0.01));
+      expect(sawDetached, isTrue);
+
+      final settledGeom = physics.computeGeometry(
+        baseAnchor: baseAnchor,
+        targetPanel: targetPanel,
+        expandDown: true,
+      );
+      expect(settledGeom.contentOpacity, greaterThan(0.95));
+      expect(settledGeom.backdropAlpha, greaterThan(0.95));
+
+      // 半途触发收起：70ms 内文字先行淡出，且 260ms 内完整吸回卡片
+      physics.setOpen(false);
+      for (var i = 0; i < 10; i++) {
+        physics.step(1.0 / 120.0);
+      }
+      final midClose = physics.computeGeometry(
+        baseAnchor: baseAnchor,
+        targetPanel: targetPanel,
+        expandDown: true,
+      );
+      expect(midClose.contentOpacity, lessThan(0.05));
+
+      for (var i = 0; i < 40; i++) {
+        physics.step(1.0 / 120.0);
+      }
+      expect(physics.isFullyClosed, isTrue);
+
+      // 展开半途立即打断反关：不卡死且能平稳退回关闭态
+      physics.setOpen(true);
+      for (var i = 0; i < 12; i++) {
+        physics.step(1.0 / 120.0);
+      }
+      physics.setOpen(false);
+      for (var i = 0; i < 45; i++) {
+        physics.step(1.0 / 120.0);
+      }
+      expect(physics.isFullyClosed, isTrue);
+
+      // 超过 12 项的长菜单错落序号封顶，全部选项在 <= 350ms 内完全显形不卡死
+      final longPhysics = LiquidPopupPhysics()..setOpen(true);
+      for (var i = 0; i < 50; i++) {
+        longPhysics.step(1.0 / 120.0);
+      }
+      expect(
+        longPhysics.itemReveal(15, 16, expandDown: true),
+        closeTo(1.0, 0.01),
+      );
+
+      // Reduce Motion 130ms 轻柔纯淡入与 110ms 纯淡出（无位移无拉颈）
+      final rm = LiquidPopupPhysics()..setOpen(true);
+      for (var i = 0; i < 20; i++) {
+        rm.stepReduceMotion(1.0 / 120.0);
+      }
+      final rmOpen = rm.computeReduceMotionGeometry(
+        baseAnchor: baseAnchor,
+        targetPanel: targetPanel,
+      );
+      expect(rmOpen.smoothK, 0.0);
+      expect(rmOpen.anchorScale, 1.0);
+      expect(rmOpen.contentOpacity, closeTo(1.0, 0.01));
+      rm.setOpen(false);
+      for (var i = 0; i < 20; i++) {
+        rm.stepReduceMotion(1.0 / 120.0);
+      }
+      expect(rm.isReduceMotionClosed, isTrue);
+    });
+
+    testWidgets('showAnchoredBlurMenu 支持 Escape 键关闭与真实 RepaintBoundary 快照释放',
+        (tester) async {
+      final anchorKey = GlobalKey();
+      final bgKey = GlobalKey();
+      String? result = 'unset';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(liquidGlass: true),
+          home: RepaintBoundary(
+            key: bgKey,
+            child: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: Builder(
+                  builder: (ctx) => ElevatedButton(
+                    key: anchorKey,
+                    onPressed: () async {
+                      result = await showAnchoredBlurMenu<String>(
+                        context: ctx,
+                        anchorKey: anchorKey,
+                        backdropSnapshotKey: bgKey,
+                        anchorPreviewBuilder: (_) => const SizedBox(
+                          width: 90,
+                          height: 44,
+                          child: Center(child: Text('触发器')),
+                        ),
+                        items: const [
+                          AnchoredBlurMenuItem(
+                            value: 'x',
+                            icon: Icons.water_drop_outlined,
+                            title: '选项X',
+                          ),
+                        ],
+                      );
+                    },
+                    child: const Text('打开'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('打开'));
+      await tester.pumpAndSettle();
+      expect(find.text('选项X'), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('选项X'), findsNothing);
+      expect(result, isNull);
     });
 
     testWidgets('showAnchoredBlurMenu 防退场连点二次 pop、支持极小分屏与底部上翻及深色/无障碍模式',

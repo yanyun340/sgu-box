@@ -66,15 +66,16 @@ class _WaterShortcutState extends ConsumerState<_WaterShortcut> {
 
       HapticFeedback.selectionClick();
       final p = context.palette;
-      final isDark = context.isDark;
-      setState(() => _menuOpen = true);
       final chosen = await showAnchoredBlurMenu<WaterVendor>(
         context: context,
         anchorKey: _cardKey,
         menuWidth: 256,
         headerTitle: '选择你宿舍的热水服务商',
-        anchorPreviewBuilder: (_) => _buildTile(
-          isDark: isDark,
+        onOverlayOpened: () {
+          if (mounted) setState(() => _menuOpen = true);
+        },
+        anchorPreviewBuilder: (ctx) => _buildTile(
+          isDark: ctx.isDark,
           active: water.isAnyWaterActive,
           title: water.homeTitleText,
           summary: water.homeSummaryText,
@@ -125,17 +126,18 @@ class _WaterShortcutState extends ConsumerState<_WaterShortcut> {
 
       HapticFeedback.mediumImpact();
       final p = context.palette;
-      final isDark = context.isDark;
       final current = water.preferredVendor;
-      setState(() => _menuOpen = true);
 
       final chosen = await showAnchoredBlurMenu<WaterVendor>(
         context: context,
         anchorKey: _cardKey,
         menuWidth: 256,
         headerTitle: '切换默认宿舍热水服务商',
-        anchorPreviewBuilder: (_) => _buildTile(
-          isDark: isDark,
+        onOverlayOpened: () {
+          if (mounted) setState(() => _menuOpen = true);
+        },
+        anchorPreviewBuilder: (ctx) => _buildTile(
+          isDark: ctx.isDark,
           active: water.isAnyWaterActive,
           title: water.homeTitleText,
           summary: water.homeSummaryText,

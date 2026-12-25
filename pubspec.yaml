@@ -55,5 +55,6 @@ flutter:
     - shaders/prism_backdrop.frag
     - shaders/liquid_glass_control.frag
     - shaders/liquid_glass_lens.frag
+    - shaders/liquid_glass_popup.frag
   assets:
     - CHANGELOG.md
