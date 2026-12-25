@@ -360,6 +360,9 @@ class OcrTimetableParser {
     return null;
   }
 
+  static const String _buildingPattern =
+      r'(?:西区实验教学楼|西区实验楼|教学楼|实验楼|信息楼|综合楼|外语楼|理科楼|文科楼|艺术楼|理工楼|科技楼|笃行楼|致远楼|厚德楼|明德楼|英东楼|英东|田家炳|逸夫楼|紫荆|丹霞|仁智|明辨|体育馆|体育场|田径场|游泳馆|实训楼|大礼堂|阶梯教室|机房|教[一二三四五六七八九十\d]|主楼|北楼|南楼|东楼|西楼|南区|北区|东区|西区)';
+
   static String? _extractLocation(String text) {
     final atMatch = RegExp(r'@([^\s,，;；|]+)').firstMatch(text);
     if (atMatch != null) return atMatch.group(1)!.trim();
@@ -370,7 +373,7 @@ class OcrTimetableParser {
     if (labeled != null) return labeled.group(1)!.trim();
 
     final building = RegExp(
-      r'((?:教学楼|实验楼|信息楼|综合楼|外语楼|理科楼|文科楼|艺术楼|体育馆|实训楼|教[一二三四五六七八九十\d]|主楼|北楼|南楼|东楼|西楼)[A-Za-z0-9\-一二三四五六七八九十]*)',
+      '($_buildingPattern[A-Za-z0-9\\-一二三四五六七八九十\\.…]*)',
     ).firstMatch(text);
     if (building != null) return building.group(1)!.trim();
 
@@ -409,9 +412,7 @@ class OcrTimetableParser {
     s = s.replaceAll(RegExp(r'@[^\s,，;；|]+'), ' ');
     s = s.replaceAll(RegExp(r'(?:上课地点|地点|教室)\s*:\s*[^\s,，;；|]+'), ' ');
     s = s.replaceAll(
-      RegExp(
-        r'(?:教学楼|实验楼|信息楼|综合楼|外语楼|理科楼|文科楼|艺术楼|体育馆|实训楼|教[一二三四五六七八九十\d]|主楼|北楼|南楼|东楼|西楼)[A-Za-z0-9\-一二三四五六七八九十]*',
-      ),
+      RegExp('$_buildingPattern[A-Za-z0-9\\-一二三四五六七八九十\\.…]*'),
       ' ',
     );
     s = s.replaceAll(

@@ -20,8 +20,12 @@ class _OcrImportSheetState extends State<OcrImportSheet> {
   String? _error;
   bool _grid = false;
   bool _hasEllipsis = false;
+  bool _hasUnknownWeek = false;
 
   static final _ellipsisRegex = RegExp(r'\.{2,}|…');
+  static final _gridHeaderRegex = RegExp(
+    r'^周[一二三四五六日] 第\d+-[\d?]+节 第[\d?]+(?:-\d+)?(?:[单双]?周|周(?:\([单双]周?\))?) ',
+  );
 
   @override
   void dispose() {
@@ -56,9 +60,9 @@ class _OcrImportSheetState extends State<OcrImportSheet> {
         return;
       }
       _controller.text = text;
-      _grid = screenshot &&
-          RegExp(r'^周[一二三四五六日] 第\d+-[\d?]+节 第[\d?]+周 ').hasMatch(text);
+      _grid = screenshot && _gridHeaderRegex.hasMatch(text);
       _hasEllipsis = _grid && _ellipsisRegex.hasMatch(text);
+      _hasUnknownWeek = _grid && text.contains('第?周');
       if (_grid && text.contains('?')) {
         _error = '有内容被截断或未识别，请补全问号处，或删除该行';
       } else if (OcrTimetableParser.parseText(text).isEmpty) {
@@ -120,6 +124,18 @@ class _OcrImportSheetState extends State<OcrImportSheet> {
         last <= 25;
   }
 
+  void _applyBatchWeekRange(String replacement) {
+    final updated = _controller.text.replaceAll('第?周', replacement);
+    _controller.text = updated;
+    setState(() {
+      _hasUnknownWeek = _grid && updated.contains('第?周');
+      _hasEllipsis = _grid && _ellipsisRegex.hasMatch(updated);
+      if (!updated.contains('?')) {
+        _error = null;
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return AppBottomSheetScaffold(
@@ -156,6 +172,24 @@ class _OcrImportSheetState extends State<OcrImportSheet> {
           Text(_grid
               ? '仅导入图中显示的周次。请核对每行的星期、节次、周次和教室。'
               : '示例  周一 第1-2节 第1-16周 高等数学 @教一302'),
+          if (_hasUnknownWeek) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                ActionChip(
+                  avatar: const Icon(Icons.auto_fix_high_rounded, size: 16),
+                  label: const Text('一键补全为 第1-16周'),
+                  onPressed: _busy ? null : () => _applyBatchWeekRange('第1-16周'),
+                ),
+                ActionChip(
+                  label: const Text('设为 第1-18周'),
+                  onPressed: _busy ? null : () => _applyBatchWeekRange('第1-18周'),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: 8),
           TextField(
             controller: _controller,
@@ -165,13 +199,16 @@ class _OcrImportSheetState extends State<OcrImportSheet> {
             onChanged: (value) {
               final nextGrid = _grid && value.trim().isNotEmpty;
               final nextEllipsis = nextGrid && _ellipsisRegex.hasMatch(value);
+              final nextUnknownWeek = nextGrid && value.contains('第?周');
               if (_error != null ||
                   nextGrid != _grid ||
-                  nextEllipsis != _hasEllipsis) {
+                  nextEllipsis != _hasEllipsis ||
+                  nextUnknownWeek != _hasUnknownWeek) {
                 setState(() {
                   _error = null;
                   _grid = nextGrid;
                   _hasEllipsis = nextEllipsis;
+                  _hasUnknownWeek = nextUnknownWeek;
                 });
               }
             },

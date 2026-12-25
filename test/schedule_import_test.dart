@@ -335,4 +335,57 @@ void main() {
     expect(find.textContaining('教一302'), findsWidgets);
     expect(find.textContaining('＠'), findsNothing);
   });
+
+  test('支持第15教学周表头、卡片内置周次区间及无@多行韶院教室拆分', () async {
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => {
+        'header': '韶院盒子 第 15 教学周',
+        'cards': [
+          {'day': 1, 'start': 1, 'end': 2, 'text': '高等数学\n笃行楼A302'},
+          {'day': 3, 'start': 3, 'end': 4, 'text': '数据结构\n(1-15单周)\n科技楼201'},
+        ],
+      },
+    );
+    final courses = await OcrTimetableParser.parseImage(
+      'sgu_schedule.png',
+      engine: const NativeOcrEngine(),
+    );
+    expect(courses, hasLength(2));
+    expect(courses[0].name, '高等数学');
+    expect(courses[0].location, '笃行楼A302');
+    expect([courses[0].startWeek, courses[0].endWeek], [15, 15]);
+    expect(courses[1].name, '数据结构');
+    expect(courses[1].location, '科技楼201');
+    expect([courses[1].startWeek, courses[1].endWeek], [1, 15]);
+    expect(courses[1].parity, WeekParity.odd);
+  });
+
+  testWidgets('缺少顶部周次时支持一键批量补全第1-16周后正常预览导入', (tester) async {
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => {
+        'header': '2026-2027-1 学期课表',
+        'cards': [
+          {'day': 1, 'start': 1, 'end': 2, 'text': '线性代数\n理工楼B102'},
+          {'day': 2, 'start': 3, 'end': 4, 'text': '大学英语@英东楼205'},
+        ],
+      },
+    );
+    await _open(tester, '截图 / OCR 智能导入');
+    await tester.tap(find.text('选择课表截图'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('一键补全为 第1-16周'), findsOneWidget);
+    await tester.tap(find.text('一键补全为 第1-16周'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('一键补全为 第1-16周'), findsNothing);
+    await tester.tap(find.text('解析并预览'));
+    await tester.pumpAndSettle();
+    expect(find.text('线性代数'), findsOneWidget);
+    expect(find.textContaining('理工楼B102'), findsOneWidget);
+    expect(find.text('大学英语'), findsOneWidget);
+    expect(find.textContaining('英东楼205'), findsOneWidget);
+  });
 }

@@ -31,8 +31,15 @@ internal object TimetableOcr {
     private val worker = Executors.newSingleThreadExecutor()
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val requestSeq = AtomicLong(0)
-    private val sectionRegex = Regex("""^第?(\d{1,2})节?$""")
-    private val dayHeaderRegex = Regex("""^(?:星期|周)([一二三四五六日天])$""")
+    private val sectionRegex = Regex("""^第?0?(\d{1,2})节?$""")
+    private val sectionPairRegex = Regex("""^第?0?(\d{1,2})\s*[-~至]\s*0?(\d{1,2})节?$""")
+    private val bigSectionRegex = Regex("""^第([一二三四五六])大节$""")
+    private val dayHeaderRegex = Regex("""^(?:星期|周)([一二三四五六日天])(?:\d{1,2}[/\-.]?\d{0,2})?$""")
+    private val bareDayHeaderRegex = Regex("""^([一二三四五六日天])$""")
+    private val headerDateRegex = Regex("""^\d{1,2}(?:[/.\-]\d{1,2})?$""")
+    private val englishDayRegex = Regex("""^(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:\.?|\d{1,2}[/\-.]?\d{0,2})?$""", RegexOption.IGNORE_CASE)
+    private val bottomNavLabels = setOf("日程", "课表", "课程表", "学习", "我的", "今日", "首页", "发现", "工具箱", "身份码", "消息")
+    private val adFooterLabels = setOf("我要反馈", "关闭广告", "广告")
     private val dayMap = mapOf(
         "一" to 1,
         "二" to 2,
@@ -42,6 +49,14 @@ internal object TimetableOcr {
         "六" to 6,
         "日" to 7,
         "天" to 7,
+    )
+    private val bigSectionMap = mapOf(
+        "一" to 1,
+        "二" to 3,
+        "三" to 5,
+        "四" to 7,
+        "五" to 9,
+        "六" to 11,
     )
 
     private class RequestCancelledException : RuntimeException()
@@ -72,13 +87,101 @@ internal object TimetableOcr {
         else -> "识别引擎异常，请重试或粘贴文字"
     }
 
-    internal data class HeaderMatch(val day: Int, val centerX: Int, val centerY: Int, val bottom: Int)
+    internal data class HeaderMatch(
+        val day: Int,
+        val centerX: Int,
+        val centerY: Int,
+        val bottom: Int,
+        val bare: Boolean = false,
+    )
 
     internal data class DetectedHeaders(val dayCenters: Map<Int, Int>, val bottom: Int)
 
-    /** 从顶部候选文本中挑出最完整、最靠近网格的星期表头行。 */
+    internal fun parseSectionNumber(raw: String): Int? {
+        val text = raw.trim().replace(" ", "")
+        if (text.isEmpty()) return null
+        sectionRegex.matchEntire(text)?.let { m ->
+            val n = m.groupValues[1].toIntOrNull()
+            if (n != null && n in 1..12) return n
+        }
+        sectionPairRegex.matchEntire(text)?.let { m ->
+            val a = m.groupValues[1].toIntOrNull()
+            val b = m.groupValues[2].toIntOrNull()
+            if (a != null && b != null && a in 1..11 && b == a + 1) return a
+        }
+        bigSectionRegex.matchEntire(text)?.let { m ->
+            return bigSectionMap[m.groupValues[1]]
+        }
+        return null
+    }
+
+    internal fun parseDayHeaderToken(raw: String): Pair<Int, Boolean>? {
+        val text = raw.trim().replace(" ", "")
+        if (text.isEmpty()) return null
+        dayHeaderRegex.matchEntire(text)?.let { m ->
+            val day = dayMap[m.groupValues[1]] ?: return null
+            return day to false
+        }
+        englishDayRegex.matchEntire(text)?.let { m ->
+            val day = when (m.groupValues[1].lowercase().take(3)) {
+                "mon" -> 1
+                "tue" -> 2
+                "wed" -> 3
+                "thu" -> 4
+                "fri" -> 5
+                "sat" -> 6
+                "sun" -> 7
+                else -> return null
+            }
+            return day to false
+        }
+        bareDayHeaderRegex.matchEntire(text)?.let { m ->
+            val day = dayMap[m.groupValues[1]] ?: return null
+            return day to true
+        }
+        return null
+    }
+
+    internal fun detectFooterTop(boxes: List<TimetableGrid.TextBox>, height: Int, width: Int): Int {
+        val minY = (height * 0.65).toInt()
+        val yTol = maxOf(14, width / 28)
+        val navCandidates = boxes.filter { box ->
+            box.top >= minY && box.text.trim().replace(" ", "") in bottomNavLabels
+        }
+        var footerTop = height
+        val rows = mutableListOf<MutableList<TimetableGrid.TextBox>>()
+        for (item in navCandidates.sortedBy { it.centerY }) {
+            val target = rows.firstOrNull { row ->
+                abs(row.map { it.centerY }.average() - item.centerY) <= yTol
+            }
+            if (target != null) target.add(item) else rows.add(mutableListOf(item))
+        }
+        rows.filter { row -> row.map { it.text.trim() }.distinct().size >= 2 }
+            .minOfOrNull { row -> row.minOf { it.top } }
+            ?.let { navTop -> footerTop = minOf(footerTop, maxOf(0, navTop - 10)) }
+
+        boxes.filter { box ->
+            box.top >= (height * 0.75).toInt() && box.text.trim().replace(" ", "") in adFooterLabels
+        }.minOfOrNull { it.top }?.let { adTop ->
+            footerTop = minOf(footerTop, maxOf(0, adTop - 10))
+        }
+        return footerTop
+    }
+
+    /** 从顶部候选文本中挑出最完整、最靠近网格的星期表头行（优先带周/星期前缀，无前缀时支持 WakeUp 裸单字 一..日）。 */
     internal fun pickDayHeaders(matches: List<HeaderMatch>, width: Int): DetectedHeaders {
         if (matches.size < 2) return DetectedHeaders(emptyMap(), 0)
+        val explicit = pickRow(matches.filter { !it.bare }, width, minCount = 2)
+        if (explicit.dayCenters.size >= 2) return explicit
+        return pickRow(matches, width, minCount = 3)
+    }
+
+    private fun pickRow(
+        matches: List<HeaderMatch>,
+        width: Int,
+        minCount: Int,
+    ): DetectedHeaders {
+        if (matches.size < minCount) return DetectedHeaders(emptyMap(), 0)
         val yTol = maxOf(12, width / 30)
         val rows = mutableListOf<MutableList<HeaderMatch>>()
         for (match in matches.sortedBy { it.centerY }) {
@@ -95,7 +198,10 @@ internal object TimetableOcr {
                 }
                 dedup.values.toList()
             }
-            .filter { it.size >= 2 }
+            .filter { row ->
+                row.size >= minCount &&
+                    row.sortedBy { it.centerX }.zipWithNext().all { (a, b) -> b.day > a.day && b.centerX > a.centerX }
+            }
             .maxWithOrNull(compareBy<List<HeaderMatch>> { it.size }.thenBy { it.map { m -> m.centerY }.average() })
             ?: return DetectedHeaders(emptyMap(), 0)
         return DetectedHeaders(
@@ -281,47 +387,118 @@ internal object TimetableOcr {
         )
         checkActive(reqId)
         val plain = mapOf("lines" to original.map { it.text })
-        val anchors = mutableMapOf<Int, Int>()
+
+        // 收集左侧时间栏所有候选节次（兼容较宽时间栏与 ML Kit 将 "1 08:00" 合并为同一行的情况）
+        val leftMaxX = maxOf(width / 10, (width * 15) / 100)
+        val minAnchorY = height / 25
+        val anchorCandidates = mutableListOf<Pair<Int, Int>>()
         for (line in original) {
             val box = line.boundingBox ?: continue
-            if (box.centerX() > width / 10 || box.centerY() < width / 6) continue
-            val m = sectionRegex.matchEntire(line.text.trim()) ?: continue
-            val n = m.groupValues[1].toIntOrNull() ?: continue
-            if (n in 1..12) anchors[n] = box.centerY()
+            if (box.centerY() < minAnchorY) continue
+            if (box.centerX() <= leftMaxX) {
+                parseSectionNumber(line.text)?.let { n ->
+                    anchorCandidates.add(n to box.centerY())
+                    continue
+                }
+            }
+            // 若整行未被匹配（例如 "1 08:00"），检查最左侧 Element
+            val firstEl = line.elements.minByOrNull { it.boundingBox?.left ?: Int.MAX_VALUE }
+            val elBox = firstEl?.boundingBox ?: continue
+            if (elBox.centerX() <= leftMaxX && elBox.centerY() >= minAnchorY) {
+                parseSectionNumber(firstEl.text)?.let { n ->
+                    anchorCandidates.add(n to elBox.centerY())
+                }
+            }
         }
-        if (anchors.isEmpty()) return plain
+        if (anchorCandidates.isEmpty()) return plain
 
         val sourcePixels = IntArray(width * height).also {
             bitmap.getPixels(it, 0, width, 0, 0, width, height)
         }
         val grid = TimetableGrid(width, height, sourcePixels)
-        val sectionAnchors = grid.sectionCenters(anchors)
-        val minSectionY = sectionAnchors.values.minOrNull() ?: (width / 2)
-        val headerScanLimit = minOf(width / 2, minSectionY - width / 25)
-        val headerMatches = original.mapNotNull { line ->
-            val box = line.boundingBox ?: return@mapNotNull null
-            if (box.centerY() >= headerScanLimit) return@mapNotNull null
-            val m = dayHeaderRegex.matchEntire(line.text.trim().replace(" ", "")) ?: return@mapNotNull null
-            val day = dayMap[m.groupValues[1]] ?: return@mapNotNull null
-            HeaderMatch(day, box.centerX(), box.centerY(), box.bottom)
+        val consistentAnchors = grid.selectConsistentAnchors(anchorCandidates)
+        val sectionAnchors = grid.sectionCenters(consistentAnchors)
+        val geo = grid.gridGeometry(sectionAnchors)
+        val minSectionY = geo?.inliers?.values?.minOrNull()
+            ?: sectionAnchors.values.minOrNull()
+            ?: (width / 2)
+        val pitch = geo?.pitch ?: (width / 8)
+        val headerScanLimit = maxOf(width / 8, minSectionY - maxOf(8, pitch / 4))
+
+        // 同时检查 Line 与 Element，兼容 ML Kit 将“周一 周二 周三 周四 周五”合并为一行的情况
+        val headerMatches = mutableListOf<HeaderMatch>()
+        for (line in original) {
+            val lineBox = line.boundingBox ?: continue
+            if (lineBox.centerY() >= headerScanLimit) continue
+            val direct = parseDayHeaderToken(line.text)
+            if (direct != null) {
+                headerMatches.add(
+                    HeaderMatch(direct.first, lineBox.centerX(), lineBox.centerY(), lineBox.bottom, bare = direct.second),
+                )
+                continue
+            }
+            for (el in line.elements) {
+                val elBox = el.boundingBox ?: continue
+                if (elBox.centerY() >= headerScanLimit) continue
+                val parsed = parseDayHeaderToken(el.text) ?: continue
+                headerMatches.add(
+                    HeaderMatch(parsed.first, elBox.centerX(), elBox.centerY(), elBox.bottom, bare = parsed.second),
+                )
+            }
         }
         val headers = pickDayHeaders(headerMatches, width)
-        val cards = grid.detect(sectionAnchors, headers.dayCenters, headers.bottom)
+        // 若星期表头正下方还有日期行（如 WakeUp 的 14..20 及当日反色日期胶囊），将 headerBottom 下推至日期行下沿，避免误扫描进第 1 节。
+        var effectiveHeaderBottom = headers.bottom
+        if (headers.bottom > 0) {
+            val dateMaxY = minOf(minSectionY - maxOf(6, pitch / 5), headers.bottom + (pitch * 0.55).toInt())
+            val dateBottoms = mutableListOf<Int>()
+            for (line in original) {
+                val lb = line.boundingBox ?: continue
+                if (lb.top >= headers.bottom - 6 && lb.bottom <= dateMaxY && headerDateRegex.matches(line.text.trim())) {
+                    dateBottoms.add(lb.bottom)
+                    continue
+                }
+                for (el in line.elements) {
+                    val eb = el.boundingBox ?: continue
+                    if (eb.top >= headers.bottom - 6 && eb.bottom <= dateMaxY && headerDateRegex.matches(el.text.trim())) {
+                        dateBottoms.add(eb.bottom)
+                    }
+                }
+            }
+            if (dateBottoms.size >= 3) {
+                effectiveHeaderBottom = maxOf(effectiveHeaderBottom, dateBottoms.max())
+            }
+        }
+        val textBoxes = original.mapNotNull { line ->
+            val b = line.boundingBox ?: return@mapNotNull null
+            TimetableGrid.TextBox(line.text, b.left, b.top, b.right, b.bottom)
+        }
+        val footerTop = detectFooterTop(textBoxes, height, width)
+        val cards = grid.detect(sectionAnchors, headers.dayCenters, effectiveHeaderBottom, textBoxes, footerTop)
         if (cards.isEmpty() || cards.size > 84) return plain
 
         val whiteGroup = cards.filter { it.style == TimetableGrid.CardStyle.WHITE_ON_COLOR }
         val tintedGroup = cards.filter { it.style == TimetableGrid.CardStyle.TINTED_CARD }
+        val textBoxGroup = cards.filter { it.style == TimetableGrid.CardStyle.TEXT_BOX }
         val courses = (
             (if (whiteGroup.isNotEmpty()) readWhiteTextCards(width, whiteGroup, grid, client, reqId, onDeferClient) else emptyList()) +
-                (if (tintedGroup.isNotEmpty()) readTintedCards(width, height, sourcePixels, tintedGroup, grid, client, reqId, onDeferClient) else emptyList())
+                (if (tintedGroup.isNotEmpty()) readTintedCards(width, height, sourcePixels, tintedGroup, grid, client, reqId, onDeferClient) else emptyList()) +
+                textBoxGroup.map { card ->
+                    mapOf(
+                        "day" to card.day,
+                        "start" to card.start,
+                        "end" to card.end,
+                        "text" to card.text,
+                    )
+                }
             ).sortedWith(compareBy({ it["start"] as Int }, { it["day"] as Int }))
         if (courses.isEmpty() || courses.all { (it["text"] as? String).isNullOrBlank() }) {
             return plain
         }
 
-        val headerLimit = maxOf(width / 3, headers.bottom)
+        val headerLimit = maxOf(width / 3, headers.bottom, minSectionY - pitch / 3)
         val header = original.filter { (it.boundingBox?.bottom ?: height) <= headerLimit }
-            .joinToString("") { it.text }
+            .joinToString(" ") { it.text }
         return plain + mapOf("header" to header, "cards" to courses)
     }
 
@@ -416,7 +593,7 @@ internal object TimetableOcr {
             }
             if (target != null) target.add(line) else rows.add(mutableListOf(line))
         }
-        return rows.joinToString("") { row ->
+        return rows.joinToString("\n") { row ->
             row.sortedBy { it.boundingBox!!.left }.joinToString("") { it.text }
         }
     }
