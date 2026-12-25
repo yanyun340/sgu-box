@@ -209,6 +209,8 @@ void main() {
         expect(find.text('第 16 教学周'), findsOneWidget);
         expect(find.text('液态玻璃卡片'), findsOneWidget);
         expect(find.text('选项一'), findsOneWidget);
+        // 背景已固定为静态光学画布，挂载后不占用全局 30fps 时钟
+        expect(PrismPointerField.instance.activeClockHolders, 0);
 
         if (theme.extension<AppSurfacePalette>()!.liquidGlassEnabled) {
           // L1 内容卡克制去彩虹追光、低边框强度；L2 悬浮胶囊保留通透真模糊与高光边

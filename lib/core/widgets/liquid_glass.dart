@@ -130,10 +130,10 @@ class _LiquidGlassBackdropScope extends InheritedWidget {
   bool updateShouldNotify(_LiquidGlassBackdropScope oldWidget) => false;
 }
 
-/// Obsidian Prism 风格活态光学氛围背板（30fps 丝绸焦散 / 液态云母 + 退后台 0fps 休眠）：
-/// - 使用单层全屏 `Paint.shader`（非 `BackdropFilter`），零坐标偏差、零黑晕、GPU 占用极低
-/// - 放在独立 `RepaintBoundary` 内，前景列表滑动全程锁定 120fps
-/// - 顶层透明 `Listener` 写入全局指尖坐标，驱动全站卡片 120fps 零延迟棱镜光谱追光边
+/// 静态光学氛围背板（0fps 零耗电静态构图 + 顶层零重建指针光场）：
+/// - 使用单层全屏 `Paint.shader`（非 `BackdropFilter`），仅在主题/氛围切换或着色器首帧就绪时重绘一次
+/// - 放在独立 `RepaintBoundary` 内，前景列表滑动全程锁定 120fps，待机 0fps 零 GPU 开销
+/// - 顶层透明 `Listener` 仅写入全局指尖坐标，驱动 L2 悬浮层近场镜面微光
 class LiquidGlassAmbientBackdrop extends StatefulWidget {
   const LiquidGlassAmbientBackdrop({
     super.key,
@@ -152,11 +152,7 @@ class LiquidGlassAmbientBackdrop extends StatefulWidget {
 class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
     with SingleTickerProviderStateMixin {
   late final AnimationController _decayCtrl;
-  bool _holdingClock = false;
   int _activePointers = 0;
-
-  bool get _isTestBinding =>
-      WidgetsBinding.instance.runtimeType.toString().contains('Test');
 
   @override
   void initState() {
@@ -175,66 +171,12 @@ class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _syncClock();
-  }
-
-  @override
-  void didUpdateWidget(covariant LiquidGlassAmbientBackdrop oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.forcePaint != widget.forcePaint) {
-      _syncClock();
-    }
-  }
-
-  void _syncClock() {
-    if (!mounted) return;
-    final p = context.palette;
-    final mq = MediaQuery.maybeOf(context);
-    final reduceMotion = mq?.disableAnimations ?? false;
-    final highContrast = mq?.highContrast ?? false;
-    final tickerEnabled = TickerMode.valuesOf(context).enabled;
-    final nested =
-        !widget.forcePaint && _LiquidGlassBackdropScope.isActive(context);
-    // 仅处于可见激活路由（tickerEnabled=true）的背板持有全局共享 30fps 时钟，
-    // 被不透明二级页（地图/相机等）遮挡时自动释放并休眠。
-    final shouldHold = !_isTestBinding &&
-        tickerEnabled &&
-        p.liquidGlassEnabled &&
-        !highContrast &&
-        !reduceMotion &&
-        !nested;
-
-    if (shouldHold && !_holdingClock) {
-      _holdingClock = true;
-      PrismPointerField.instance.acquireClock();
-    } else if (!shouldHold && _holdingClock) {
-      _holdingClock = false;
-      PrismPointerField.instance.releaseClock();
-    }
-  }
-
-  @override
   void dispose() {
-    if (_holdingClock) {
-      _holdingClock = false;
-      PrismPointerField.instance.releaseClock();
-    }
     if (_activePointers > 0) {
       PrismPointerField.instance.strength.value = 0.0;
-      PrismPointerField.instance.clearTargetParallax();
     }
     _decayCtrl.dispose();
     super.dispose();
-  }
-
-  void _updateParallax(Offset globalPos) {
-    final size = MediaQuery.maybeSizeOf(context);
-    if (size == null || size.width <= 0 || size.height <= 0) return;
-    final nx = ((globalPos.dx / size.width) - 0.5) * 2.0;
-    final ny = ((globalPos.dy / size.height) - 0.5) * 2.0;
-    PrismPointerField.instance.setTargetParallax(Offset(nx, ny));
   }
 
   void _onPointerDown(PointerDownEvent e) {
@@ -243,7 +185,6 @@ class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
     PrismPointerField.instance.globalPos.value = e.position;
     _decayCtrl.value = 1.0;
     PrismPointerField.instance.strength.value = 1.0;
-    _updateParallax(e.position);
   }
 
   void _onPointerMove(PointerMoveEvent e) {
@@ -252,14 +193,12 @@ class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
       _decayCtrl.value = 1.0;
       PrismPointerField.instance.strength.value = 1.0;
     }
-    _updateParallax(e.position);
   }
 
   void _onPointerEnd() {
     _activePointers = math.max(0, _activePointers - 1);
     if (_activePointers == 0) {
       _decayCtrl.animateBack(0.0, curve: Curves.easeOutCubic);
-      PrismPointerField.instance.clearTargetParallax();
     }
   }
 
@@ -296,8 +235,6 @@ class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
                     painter: _PrismWorldBackdropPainter(
                       isDark: isDark,
                       atmosphere: p.atmosphere,
-                      timeListenable: field.ambientTimeSec,
-                      parallaxListenable: field.parallax,
                       shaderReadyListenable: field.shaderReady,
                     ),
                   ),
@@ -316,29 +253,21 @@ class _PrismWorldBackdropPainter extends CustomPainter {
   _PrismWorldBackdropPainter({
     required this.isDark,
     required this.atmosphere,
-    required this.timeListenable,
-    required this.parallaxListenable,
     required this.shaderReadyListenable,
-  }) : super(
-          repaint: Listenable.merge([
-            timeListenable,
-            parallaxListenable,
-            shaderReadyListenable,
-          ]),
-        );
+  }) : super(repaint: shaderReadyListenable);
+
+  /// 固定静态光学相位（左上与右下双柔光池错落平衡，0fps 不随时间或指针漂移）
+  static const double _fixedPhaseSec = 1.2;
 
   final bool isDark;
   final PrismAtmosphere atmosphere;
-  final ValueListenable<double> timeListenable;
-  final ValueListenable<Offset> parallaxListenable;
   final ValueListenable<bool> shaderReadyListenable;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     final rect = Offset.zero & size;
-    final t = timeListenable.value;
-    final ptr = parallaxListenable.value;
+    const t = _fixedPhaseSec;
     final isWarm = atmosphere == PrismAtmosphere.warmAlabaster;
     final isMica = atmosphere == PrismAtmosphere.liquidMica;
     final program = PrismPointerField.instance.backdropProgram;
@@ -351,13 +280,13 @@ class _PrismWorldBackdropPainter extends CustomPainter {
       shader.setFloat(3, isDark ? 1.0 : 0.0);
       shader.setFloat(4, isMica ? 1.0 : 0.0);
       shader.setFloat(5, isWarm ? 1.0 : 0.0);
-      shader.setFloat(6, ptr.dx);
-      shader.setFloat(7, ptr.dy);
+      shader.setFloat(6, 0.0);
+      shader.setFloat(7, 0.0);
       canvas.drawRect(rect, Paint()..shader = shader);
       return;
     }
 
-    // 2D Canvas 丝绸焦散回退（着色器首帧加载前及测试环境使用，视觉高度一致）
+    // 2D Canvas 丝绸焦散回退（着色器首帧加载前及测试环境使用，静态构图一致）
     final stops = isDark
         ? (isWarm
             ? const [Color(0xFF100E0D), Color(0xFF171412), Color(0xFF1D1714)]
@@ -393,20 +322,20 @@ class _PrismWorldBackdropPainter extends CustomPainter {
 
     drawOrb(
       Offset(
-        size.width * (0.30 + math.sin(t * 0.42) * 0.22 + ptr.dx * 0.06),
-        size.height * (0.20 + math.cos(t * 0.34) * 0.16 - ptr.dy * 0.05),
+        size.width * (0.30 + math.sin(t * 0.42) * 0.22),
+        size.height * (0.20 + math.cos(t * 0.34) * 0.16),
       ),
       shortSide * 0.88,
-      accent.withValues(alpha: isDark ? 0.28 : 0.22),
+      accent.withValues(alpha: isDark ? 0.24 : 0.18),
     );
     drawOrb(
       Offset(
-        size.width * (0.72 + math.cos(t * 0.37) * 0.22 - ptr.dx * 0.05),
-        size.height * (0.64 + math.sin(t * 0.45) * 0.18 + ptr.dy * 0.04),
+        size.width * (0.72 + math.cos(t * 0.37) * 0.22),
+        size.height * (0.64 + math.sin(t * 0.45) * 0.18),
       ),
       shortSide * 0.80,
       (isWarm ? const Color(0xFFF6BD60) : const Color(0xFF9B72CB))
-          .withValues(alpha: isDark ? 0.22 : 0.18),
+          .withValues(alpha: isDark ? 0.18 : 0.14),
     );
   }
 
