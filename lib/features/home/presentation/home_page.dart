@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
-import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/anchored_blur_menu.dart';
 import '../../../core/widgets/liquid_glass.dart';
@@ -16,13 +15,6 @@ import '../../timetable/domain/course_model.dart';
 import '../../timetable/presentation/timetable_controller.dart';
 import '../../water/domain/water_models.dart';
 import '../../water/presentation/water_controller.dart';
-
-enum _WaterMenuAction {
-  selectTanei,
-  selectQuzhi,
-  rechargeTanei,
-  rechargeQuzhi,
-}
 
 class _WaterShortcut extends ConsumerStatefulWidget {
   const _WaterShortcut();
@@ -137,10 +129,10 @@ class _WaterShortcutState extends ConsumerState<_WaterShortcut> {
       final current = water.preferredVendor;
       setState(() => _menuOpen = true);
 
-      final action = await showAnchoredBlurMenu<_WaterMenuAction>(
+      final chosen = await showAnchoredBlurMenu<WaterVendor>(
         context: context,
         anchorKey: _cardKey,
-        menuWidth: 268,
+        menuWidth: 256,
         headerTitle: '切换默认宿舍热水服务商',
         anchorPreviewBuilder: (_) => _buildTile(
           isDark: isDark,
@@ -149,59 +141,27 @@ class _WaterShortcutState extends ConsumerState<_WaterShortcut> {
           summary: water.homeSummaryText,
         ),
         items: [
-          AnchoredBlurMenuItem<_WaterMenuAction>(
-            value: _WaterMenuAction.selectTanei,
+          AnchoredBlurMenuItem<WaterVendor>(
+            value: WaterVendor.tanei,
             icon: Icons.water_drop_outlined,
             iconColor: p.primary,
             title: '塔内生活',
             subtitle: '设为首页默认 · 纯云端控水',
             selected: current == WaterVendor.tanei,
           ),
-          AnchoredBlurMenuItem<_WaterMenuAction>(
-            value: _WaterMenuAction.selectQuzhi,
+          AnchoredBlurMenuItem<WaterVendor>(
+            value: WaterVendor.quzhi,
             icon: Icons.shower_outlined,
             iconColor: p.primary,
             title: '趣智校园',
             subtitle: '设为首页默认 · 云端 / 蓝牙直达',
             selected: current == WaterVendor.quzhi,
           ),
-          AnchoredBlurMenuItem<_WaterMenuAction>(
-            value: _WaterMenuAction.rechargeTanei,
-            icon: Icons.account_balance_wallet_outlined,
-            iconColor: p.textSecondary,
-            title: '塔内生活 · 充值 / 换绑',
-            subtitle: '复制名称并前往微信搜索打开',
-            dividerBefore: true,
-          ),
-          AnchoredBlurMenuItem<_WaterMenuAction>(
-            value: _WaterMenuAction.rechargeQuzhi,
-            icon: Icons.bolt_rounded,
-            iconColor: p.textSecondary,
-            title: '趣智校园 · 充值 / 蓝牙',
-            subtitle: '直达支付宝趣智免广告小程序',
-          ),
         ],
       );
       if (mounted) setState(() => _menuOpen = false);
-      if (action == null || !mounted) return;
-
-      switch (action) {
-        case _WaterMenuAction.selectTanei:
-          await ref
-              .read(waterProvider.notifier)
-              .setPreferredVendor(WaterVendor.tanei);
-        case _WaterMenuAction.selectQuzhi:
-          await ref
-              .read(waterProvider.notifier)
-              .setPreferredVendor(WaterVendor.quzhi);
-        case _WaterMenuAction.rechargeTanei:
-          await LaunchService.openWeChatMiniProgramBySearch(
-            context,
-            miniProgramName: '塔内生活',
-          );
-        case _WaterMenuAction.rechargeQuzhi:
-          await LaunchService.openQuzhiAlipay(context);
-      }
+      if (chosen == null || !mounted) return;
+      await ref.read(waterProvider.notifier).setPreferredVendor(chosen);
     } finally {
       if (mounted && _menuOpen) {
         setState(() => _menuOpen = false);
@@ -238,20 +198,22 @@ class _WaterShortcutState extends ConsumerState<_WaterShortcut> {
       onLongPressHint: '切换默认宿舍热水服务商',
       child: GestureDetector(
         onLongPress: _showLongPressMenu,
-        child: KeyedSubtree(
-          key: _cardKey,
-          // 菜单打开期间隐藏底层原卡占位，消除半透明液态玻璃边缘双重重影
-          child: Visibility(
-            visible: !_menuOpen,
-            maintainSize: true,
-            maintainAnimation: true,
-            maintainState: true,
-            child: _buildTile(
-              isDark: isDark,
-              active: active,
-              title: title,
-              summary: summary,
-              onTap: _handleTap,
+        child: RepaintBoundary(
+          child: KeyedSubtree(
+            key: _cardKey,
+            // 菜单打开期间隐藏底层原卡占位，消除半透明液态玻璃边缘双重重影
+            child: Visibility(
+              visible: !_menuOpen,
+              maintainSize: true,
+              maintainAnimation: true,
+              maintainState: true,
+              child: _buildTile(
+                isDark: isDark,
+                active: active,
+                title: title,
+                summary: summary,
+                onTap: _handleTap,
+              ),
             ),
           ),
         ),

@@ -82,6 +82,8 @@ class _AnchoredBlurMenuRoute<T> extends PopupRoute<T> {
   final String? headerTitle;
 
   static const Curve _enterCurve = Cubic(0.23, 1.0, 0.32, 1.0);
+  // 轻度过冲物理弹感（仅用于卡片与菜单缩放/位移，绝不用于 opacity/blur）
+  static const Curve _springCurve = Cubic(0.16, 1.12, 0.30, 1.0);
   static const Curve _exitCurve = Cubic(0.32, 0.72, 0.0, 1.0);
 
   @override
@@ -94,7 +96,7 @@ class _AnchoredBlurMenuRoute<T> extends PopupRoute<T> {
   String? get barrierLabel => '关闭菜单';
 
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 220);
+  Duration get transitionDuration => const Duration(milliseconds: 260);
 
   @override
   Duration get reverseTransitionDuration => const Duration(milliseconds: 150);
@@ -237,6 +239,38 @@ class _AnchoredBlurMenuOverlayState<T>
         : -0.85;
     final Alignment originAlignment = Alignment(relX, expandDown ? -1.0 : 1.0);
 
+    // 预构建静态子树并隔离 RepaintBoundary：动画每帧仅做纯 GPU Transform / Opacity 合成，
+    // 彻底避免每帧重建液态玻璃画笔、文本排版与动态 BoxShadow 光栅化造成的掉帧
+    final Widget cachedAnchorPreview = RepaintBoundary(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.14),
+              blurRadius: 20,
+              offset: const Offset(0, 8),
+              spreadRadius: -4,
+            ),
+          ],
+        ),
+        child: widget.anchorPreviewBuilder(context),
+      ),
+    );
+
+    final Widget cachedMenuPanel = ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxMenuHeight),
+      child: _AnchoredMenuPanel<T>(
+        items: widget.items,
+        headerTitle: widget.headerTitle,
+        glassActive: glassActive,
+        reduceMotion: reduceMotion,
+        routeAnimation: widget.animation,
+        expandDown: expandDown,
+        onSelect: _safePop,
+      ),
+    );
+
     return Material(
       type: MaterialType.transparency,
       child: AnimatedBuilder(
@@ -245,22 +279,32 @@ class _AnchoredBlurMenuOverlayState<T>
           final raw = widget.animation.value.clamp(0.0, 1.0);
           final isReversing =
               widget.animation.status == AnimationStatus.reverse;
-          // 退场时使用 flipped 曲线：让 1->0 过程同样遵循前快后缓的 ease-out，杜绝黏滞 ease-in
-          final double t = isReversing
-              ? _AnchoredBlurMenuRoute._exitCurve.flipped.transform(raw)
-              : _AnchoredBlurMenuRoute._enterCurve.transform(raw);
-          final double safeT = t.clamp(0.0, 1.0);
+          // 退场使用 flipped 强 ease-out 且无回弹，进场用分离的平滑曲线（透明度/模糊）与微弹曲线（缩放/位移）
+          final double smoothT = (isReversing
+                  ? _AnchoredBlurMenuRoute._exitCurve.flipped.transform(raw)
+                  : _AnchoredBlurMenuRoute._enterCurve.transform(raw))
+              .clamp(0.0, 1.0);
+          final double springT = (isReversing || reduceMotion)
+              ? smoothT
+              : _AnchoredBlurMenuRoute._springCurve.transform(raw);
 
+          // 前 70% 快速完成模糊到位，后 30% 锁死常量 sigma=10，把末段 GPU 帧预算留给弹性落位与选项错落
+          final double blurT = (smoothT / 0.70).clamp(0.0, 1.0);
           final double blurSigma =
-              (highContrast || reduceMotion) ? 0.0 : (14.0 * safeT);
+              (highContrast || reduceMotion) ? 0.0 : (10.0 * blurT);
           final double maxScrim = highContrast
               ? (isDark ? 0.62 : 0.40)
               : (isDark ? 0.42 : 0.22);
-          final double scrimAlpha = maxScrim * safeT;
-          final double anchorScale = reduceMotion ? 1.0 : (1.0 + 0.03 * safeT);
-          final double menuScale = reduceMotion ? 1.0 : (0.90 + 0.10 * safeT);
-          final double menuShiftY =
-              reduceMotion ? 0.0 : ((expandDown ? -6.0 : 6.0) * (1.0 - safeT));
+          final double scrimAlpha = maxScrim * smoothT;
+          // 菜单透明度前 60% 迅速显形，避免展开中段发灰
+          final double menuOpacity = (smoothT / 0.60).clamp(0.0, 1.0);
+          final double anchorScale =
+              reduceMotion ? 1.0 : (1.0 + 0.035 * springT);
+          final double menuScale =
+              reduceMotion ? 1.0 : (0.91 + 0.09 * springT);
+          final double menuShiftY = reduceMotion
+              ? 0.0
+              : ((expandDown ? -10.0 : 10.0) * (1.0 - springT));
 
           final Widget backdropOverlay = ColoredBox(
             color: (isDark ? Colors.black : const Color(0xFF0F172A))
@@ -272,7 +316,7 @@ class _AnchoredBlurMenuOverlayState<T>
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // 1. 全屏单层渐进高斯模糊 + 聚焦遮罩（仅此一层 BackdropFilter，<= 14px 帧预算）
+                // 1. 全屏单层渐进高斯模糊 + 聚焦遮罩（sigma <= 10 + TileMode.clamp 兼顾柔焦与 120Hz 帧预算）
                 Positioned.fill(
                   child: Semantics(
                     button: true,
@@ -283,9 +327,11 @@ class _AnchoredBlurMenuOverlayState<T>
                       child: (highContrast || reduceMotion)
                           ? backdropOverlay
                           : BackdropFilter(
+                              enabled: blurSigma >= 0.05,
                               filter: ui.ImageFilter.blur(
                                 sigmaX: blurSigma,
                                 sigmaY: blurSigma,
+                                tileMode: ui.TileMode.clamp,
                               ),
                               child: backdropOverlay,
                             ),
@@ -293,7 +339,7 @@ class _AnchoredBlurMenuOverlayState<T>
                   ),
                 ),
 
-                // 2. 锚点卡片在原位清晰浮起（排除重复语义焦点，避免读屏器读出不可点副本）
+                // 2. 锚点卡片在原位清晰浮起（缓存纹理，仅做 GPU 缩放）
                 if (_anchorRect != null)
                   Positioned.fromRect(
                     rect: _anchorRect!,
@@ -302,22 +348,7 @@ class _AnchoredBlurMenuOverlayState<T>
                         child: Transform.scale(
                           scale: anchorScale,
                           alignment: Alignment.center,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(20),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(
-                                    alpha: (isDark ? 0.48 : 0.16) * safeT,
-                                  ),
-                                  blurRadius: 24,
-                                  offset: const Offset(0, 10),
-                                  spreadRadius: -4,
-                                ),
-                              ],
-                            ),
-                            child: widget.anchorPreviewBuilder(context),
-                          ),
+                          child: cachedAnchorPreview,
                         ),
                       ),
                     ),
@@ -337,24 +368,13 @@ class _AnchoredBlurMenuOverlayState<T>
                       label: widget.headerTitle ?? '操作菜单',
                       child: FocusTraversalGroup(
                         child: Opacity(
-                          opacity: safeT,
+                          opacity: menuOpacity,
                           child: Transform.translate(
                             offset: Offset(0, menuShiftY),
                             child: Transform.scale(
                               scale: menuScale,
                               alignment: originAlignment,
-                              child: ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxHeight: maxMenuHeight,
-                                ),
-                                child: _AnchoredMenuPanel<T>(
-                                  items: widget.items,
-                                  headerTitle: widget.headerTitle,
-                                  glassActive: glassActive,
-                                  reduceMotion: reduceMotion,
-                                  onSelect: _safePop,
-                                ),
-                              ),
+                              child: cachedMenuPanel,
                             ),
                           ),
                         ),
@@ -375,6 +395,8 @@ class _AnchoredMenuPanel<T> extends StatelessWidget {
     required this.items,
     required this.glassActive,
     required this.reduceMotion,
+    required this.routeAnimation,
+    required this.expandDown,
     required this.onSelect,
     this.headerTitle,
   });
@@ -382,6 +404,8 @@ class _AnchoredMenuPanel<T> extends StatelessWidget {
   final List<AnchoredBlurMenuItem<T>> items;
   final bool glassActive;
   final bool reduceMotion;
+  final Animation<double> routeAnimation;
+  final bool expandDown;
   final ValueChanged<T> onSelect;
   final String? headerTitle;
 
@@ -432,10 +456,17 @@ class _AnchoredMenuPanel<T> extends StatelessWidget {
                     ? Colors.white.withValues(alpha: 0.06)
                     : Colors.black.withValues(alpha: 0.05),
               ),
-            _AnchoredMenuRow<T>(
-              item: items[i],
+            _StaggeredMenuItemReveal(
+              animation: routeAnimation,
+              index: i,
+              totalCount: items.length,
+              expandDown: expandDown,
               reduceMotion: reduceMotion,
-              onSelect: () => onSelect(items[i].value),
+              child: _AnchoredMenuRow<T>(
+                item: items[i],
+                reduceMotion: reduceMotion,
+                onSelect: () => onSelect(items[i].value),
+              ),
             ),
           ],
         ],
@@ -443,33 +474,109 @@ class _AnchoredMenuPanel<T> extends StatelessWidget {
     );
 
     if (!glassActive) {
-      return Material(
-        color: p.surfaceElevated,
-        elevation: isDark ? 12 : 10,
-        shadowColor: Colors.black.withValues(alpha: isDark ? 0.55 : 0.16),
-        shape: RoundedRectangleBorder(
-          borderRadius: radius,
-          side: BorderSide(color: p.border, width: 0.8),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: content,
+      return Stack(
+        fit: StackFit.passthrough,
+        children: [
+          Positioned.fill(
+            child: RepaintBoundary(
+              child: Material(
+                color: p.surfaceElevated,
+                elevation: isDark ? 12 : 10,
+                shadowColor:
+                    Colors.black.withValues(alpha: isDark ? 0.55 : 0.16),
+                shape: RoundedRectangleBorder(
+                  borderRadius: radius,
+                  side: BorderSide(color: p.border, width: 0.8),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: const SizedBox.expand(),
+              ),
+            ),
+          ),
+          ClipRRect(borderRadius: radius, child: content),
+        ],
       );
     }
 
-    // 背后全屏已模糊，面板不再套第二层 BackdropFilter，避免双层叠糊超帧预算与 Opacity 闪烁
+    // 背后全屏已模糊，面板不再套第二层 BackdropFilter，避免双层叠糊超帧预算与 Opacity 闪烁；
+    // 背景玻璃壳独立 RepaintBoundary 只绘制一次，避免选项错落入场每帧重绘菲涅耳高光边与阴影
     final panelFill = isDark
         ? (p.isWarm ? const Color(0xE01E1C19) : const Color(0xE0141724))
         : (p.isWarm ? const Color(0xEBFFFDF9) : const Color(0xEAFFFFFF));
 
-    return LiquidGlassSurface(
-      borderRadius: radius,
-      color: panelFill,
-      useBackdropBlur: false,
-      showShadow: true,
-      rimIntensity: 1.2,
-      rimStrokeWidth: 1.0,
-      enablePrismTrack: false,
-      child: content,
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        Positioned.fill(
+          child: RepaintBoundary(
+            child: LiquidGlassSurface(
+              borderRadius: radius,
+              color: panelFill,
+              useBackdropBlur: false,
+              showShadow: true,
+              rimIntensity: 1.2,
+              rimStrokeWidth: 1.0,
+              enablePrismTrack: false,
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+        ClipRRect(borderRadius: radius, child: content),
+      ],
+    );
+  }
+}
+
+/// 选项错落入场：进场按 36ms 间隔做纯 GPU 位移 + 淡入，退场随容器同步收起不拖沓
+class _StaggeredMenuItemReveal extends StatelessWidget {
+  const _StaggeredMenuItemReveal({
+    required this.animation,
+    required this.index,
+    required this.totalCount,
+    required this.expandDown,
+    required this.reduceMotion,
+    required this.child,
+  });
+
+  final Animation<double> animation;
+  final int index;
+  final int totalCount;
+  final bool expandDown;
+  final bool reduceMotion;
+  final Widget child;
+
+  static const Curve _curve = Cubic(0.23, 1.0, 0.32, 1.0);
+
+  @override
+  Widget build(BuildContext context) {
+    final cached = RepaintBoundary(child: child);
+    if (reduceMotion) return cached;
+
+    final int order = expandDown ? index : (totalCount - 1 - index);
+    final double start = (0.08 + order * 0.14).clamp(0.0, 0.36);
+    final double end = (start + 0.56).clamp(start + 0.20, 1.0);
+    final double dyFrom = expandDown ? -6.0 : 6.0;
+
+    return AnimatedBuilder(
+      animation: animation,
+      child: cached,
+      builder: (context, child) {
+        // 始终保持固定树层级，防止用户在进场末段抢先点击时因切树销毁子行手势与按压状态
+        final bool settled = animation.status == AnimationStatus.reverse ||
+            animation.value >= end;
+        final double t = settled
+            ? 1.0
+            : _curve.transform(
+                ((animation.value - start) / (end - start)).clamp(0.0, 1.0),
+              );
+        return Opacity(
+          opacity: t,
+          child: Transform.translate(
+            offset: Offset(0, dyFrom * (1.0 - t)),
+            child: child,
+          ),
+        );
+      },
     );
   }
 }

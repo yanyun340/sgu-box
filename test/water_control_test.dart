@@ -1013,18 +1013,18 @@ void main() {
       expect(find.text('登录塔内生活'), findsNothing);
     });
 
-    testWidgets('HomePage 长按菜单塔内生活入口改为复制名称并拉起微信，不再走明文 Scheme',
-        (tester) async {
-      // 使用常见手机竖屏尺寸（360x800），贴近真实首页锚点延展菜单布局
+    testWidgets('HomePage 长按宿舍热水菜单仅保留两家服务商，不显示充值直达项', (tester) async {
       tester.view.physicalSize = const Size(1080, 2400);
       tester.view.devicePixelRatio = 3.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final harness = _mockLaunchChannels();
       final ctrl = WaterController(
         store: _MemoryWaterStore(savedPreferred: WaterVendor.tanei),
-        clients: {WaterVendor.tanei: _FakeWaterClient(WaterVendor.tanei)},
+        clients: {
+          WaterVendor.tanei: _FakeWaterClient(WaterVendor.tanei),
+          WaterVendor.quzhi: _FakeWaterClient(WaterVendor.quzhi),
+        },
         pollInterval: const Duration(hours: 1),
         autoInit: false,
       );
@@ -1048,15 +1048,18 @@ void main() {
 
       await tester.longPress(find.text('宿舍热水'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('塔内生活 · 充值 / 换绑'));
+
+      expect(find.text('切换默认宿舍热水服务商'), findsOneWidget);
+      expect(find.text('塔内生活'), findsOneWidget);
+      expect(find.text('趣智校园'), findsOneWidget);
+      expect(find.text('塔内生活 · 充值 / 换绑'), findsNothing);
+      expect(find.text('趣智校园 · 充值 / 蓝牙'), findsNothing);
+
+      await tester.tap(find.text('趣智校园'));
       await tester.pumpAndSettle();
 
-      expect(harness.copiedText, '塔内生活');
-      expect(harness.launchedPackages, [
-        ['com.tencent.mm'],
-      ]);
-      expect(harness.urlLaunchCalls, 0);
-      expect(find.text('已复制「塔内生活」，请在微信顶部搜索进入'), findsOneWidget);
+      expect(ctrl.state.preferredVendor, WaterVendor.quzhi);
+      expect(find.text('趣智热水'), findsOneWidget);
     });
 
     test('老用户已登录趣智但未存偏好时自动沿用，且 init 并发不覆盖用户新选择', () async {
