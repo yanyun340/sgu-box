@@ -9,7 +9,12 @@ import '../data/pdd_webview_session.dart';
 /// 拼多多官方 H5 动态身份码（内置免重登持久化 WebView）
 /// 登录态 Cookie 仅保留在用户手机本地 WebView 容器中，不经过任何第三方服务器
 class PddCodeWebViewPage extends StatefulWidget {
-  const PddCodeWebViewPage({super.key});
+  const PddCodeWebViewPage({
+    super.key,
+    this.initialOpenLogin = false,
+  });
+
+  final bool initialOpenLogin;
 
   static const String identityCodeUrl = PddWebViewSession.identityCodeUrl;
   static const String loginUrl = PddWebViewSession.loginUrl;
@@ -22,11 +27,16 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
   late final WebViewController _controller;
   final PddLoginGuardState _loginGuard = PddLoginGuardState();
   double _progress = 0;
-  bool _brightnessBoosted = false;
+  bool _rotateCodeOnly = false;
+  late bool _brightnessBoosted;
 
   @override
   void initState() {
     super.initState();
+    _brightnessBoosted = !widget.initialOpenLogin;
+    if (_brightnessBoosted) {
+      _boostBrightness();
+    }
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setUserAgent(PddWebViewSession.mobileUserAgent)
@@ -73,6 +83,11 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
               await PddWebViewSession.syncCookiesAndFlush(
                 controller: _controller,
               );
+              await _applyCodeOrientation();
+              Future<void>.delayed(const Duration(milliseconds: 450), () {
+                if (!mounted) return;
+                _applyCodeOrientation();
+              });
             }
           },
         ),
@@ -85,7 +100,21 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
     await PddWebViewSession.configureController(_controller);
     await PddWebViewSession.syncCookiesAndFlush();
     if (!mounted) return;
-    await _controller.loadRequest(Uri.parse(PddCodeWebViewPage.identityCodeUrl));
+    if (widget.initialOpenLogin) {
+      _loginGuard.markManualLoginStart();
+      await _controller.loadRequest(Uri.parse(PddCodeWebViewPage.loginUrl));
+    } else {
+      await _controller
+          .loadRequest(Uri.parse(PddCodeWebViewPage.identityCodeUrl));
+    }
+  }
+
+  Future<void> _applyCodeOrientation() async {
+    await PddWebViewSession.applyHorizontalCodeLayout(
+      _controller,
+      horizontal: !_rotateCodeOnly,
+      enlarged: true,
+    );
   }
 
   Future<void> _openLoginPage() async {
@@ -119,17 +148,27 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
     super.dispose();
   }
 
+  Future<void> _toggleCodeRotation() async {
+    HapticFeedback.selectionClick();
+    setState(() => _rotateCodeOnly = !_rotateCodeOnly);
+    await _applyCodeOrientation();
+  }
+
   Future<void> _toggleBrightness() async {
     HapticFeedback.selectionClick();
     final next = !_brightnessBoosted;
     setState(() => _brightnessBoosted = next);
     if (next) {
-      try {
-        await ScreenBrightness.instance.setApplicationScreenBrightness(0.95);
-      } catch (_) {}
+      await _boostBrightness();
     } else {
       await _restoreBrightness();
     }
+  }
+
+  Future<void> _boostBrightness() async {
+    try {
+      await ScreenBrightness.instance.setApplicationScreenBrightness(0.95);
+    } catch (_) {}
   }
 
   Future<void> _restoreBrightness() async {
@@ -142,10 +181,18 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('拼多多动态身份码'),
+        title: const Text('拼多多身份码'),
         actions: [
           IconButton(
-            tooltip: _brightnessBoosted ? '恢复默认亮度' : '高亮屏幕（便于扫码）',
+            tooltip: _rotateCodeOnly ? '还原横向码区' : '仅旋转码区',
+            icon: Icon(
+              Icons.screen_rotation_alt_rounded,
+              color: _rotateCodeOnly ? AppColors.primary : null,
+            ),
+            onPressed: _toggleCodeRotation,
+          ),
+          IconButton(
+            tooltip: _brightnessBoosted ? '恢复默认亮度' : '高亮屏幕',
             icon: Icon(
               _brightnessBoosted
                   ? Icons.brightness_high_rounded
@@ -156,10 +203,10 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
           ),
           TextButton(
             onPressed: _openLoginPage,
-            child: const Text('手机登录'),
+            child: const Text('登录'),
           ),
           IconButton(
-            tooltip: '回到身份码页',
+            tooltip: '回到身份码',
             icon: const Icon(Icons.qr_code_2_rounded),
             onPressed: _openIdentityCodePage,
           ),

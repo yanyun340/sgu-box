@@ -1,61 +1,126 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 
-/// 淘宝 / 菜鸟驿站官方 H5 动态身份码（内置免重登持久化 WebView）
+/// 淘宝内置菜鸟驿站动态身份码（竖屏大码展示 + 可选仅旋转码区 + 免重登持久化 WebView）
 /// 登录态 Cookie 仅保留在用户手机本地 WebView 容器中，不经过任何第三方服务器
 class CainiaoCodeWebViewPage extends StatefulWidget {
-  const CainiaoCodeWebViewPage({super.key});
+  const CainiaoCodeWebViewPage({
+    super.key,
+    this.initialOpenLogin = false,
+  });
+
+  final bool initialOpenLogin;
+
+  static const String identityCodeUrl =
+      LaunchService.taobaoStationIdentityCodeUrl;
+  static const String taobaoLoginUrl = LaunchService.taobaoStationLoginUrl;
 
   @override
   State<CainiaoCodeWebViewPage> createState() => _CainiaoCodeWebViewPageState();
 }
 
 class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
-  static const _identityCodeUrl =
-      'https://page.cainiao.com/cn-app-web/identity-code/index.html#/?source=&bizEntry=TAOBAO_GUOGUO';
-  static const _taobaoLoginUrl =
-      'https://login.m.taobao.com/login.htm?redirectURL=https%3A%2F%2Fpage.cainiao.com%2Fcn-app-web%2Fidentity-code%2Findex.html%23%2F%3Fsource%3D%26bizEntry%3DTAOBAO_GUOGUO';
-
   static const _mobileUa =
       'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 
   late final WebViewController _controller;
   double _progress = 0;
+  bool _rotateCodeOnly = false;
+  bool _onLoginPage = false;
+  late bool _brightnessBoosted;
+
+  static bool _isLoginUrl(String url) {
+    final lower = url.toLowerCase();
+    return lower.contains('login.m.taobao.com') ||
+        lower.contains('login.taobao.com') ||
+        lower.contains('passport.taobao.com');
+  }
 
   @override
   void initState() {
     super.initState();
-    _boostBrightness();
+    _onLoginPage = widget.initialOpenLogin;
+    _brightnessBoosted = !widget.initialOpenLogin;
+    if (_brightnessBoosted) {
+      _boostBrightness();
+    }
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setUserAgent(_mobileUa)
       ..setNavigationDelegate(
         NavigationDelegate(
+          onPageStarted: (url) {
+            if (!mounted) return;
+            final isLogin = _isLoginUrl(url);
+            if (isLogin != _onLoginPage) {
+              setState(() => _onLoginPage = isLogin);
+            }
+          },
           onProgress: (p) {
             if (mounted) setState(() => _progress = p / 100);
           },
           onNavigationRequest: (req) {
             final uri = Uri.tryParse(req.url);
             if (uri == null) return NavigationDecision.navigate;
-            // 阻止 H5 强行拉起外部 App 导致中断网页亮码，仅允许 http/https
+            // 阻止 H5 强行拉起外部 App 中断网页亮码，仅允许 http/https
             if (uri.scheme != 'http' && uri.scheme != 'https') {
               return NavigationDecision.prevent;
             }
             return NavigationDecision.navigate;
           },
         ),
-      )
-      ..loadRequest(Uri.parse(_identityCodeUrl));
+      );
+    _initAndLoad();
+  }
+
+  Future<void> _initAndLoad() async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      final platform = _controller.platform;
+      if (platform is AndroidWebViewController) {
+        final cookiePlatform = WebViewCookieManager().platform;
+        if (cookiePlatform is AndroidWebViewCookieManager) {
+          await cookiePlatform.setAcceptThirdPartyCookies(platform, true);
+        }
+        await platform.setUseWideViewPort(true);
+      }
+    }
+    if (!mounted) return;
+    await _controller.loadRequest(
+      Uri.parse(
+        widget.initialOpenLogin
+            ? CainiaoCodeWebViewPage.taobaoLoginUrl
+            : CainiaoCodeWebViewPage.identityCodeUrl,
+      ),
+    );
   }
 
   @override
   void dispose() {
     _restoreBrightness();
     super.dispose();
+  }
+
+  void _toggleCodeRotation() {
+    HapticFeedback.selectionClick();
+    setState(() => _rotateCodeOnly = !_rotateCodeOnly);
+  }
+
+  Future<void> _toggleBrightness() async {
+    HapticFeedback.selectionClick();
+    final next = !_brightnessBoosted;
+    setState(() => _brightnessBoosted = next);
+    if (next) {
+      await _boostBrightness();
+    } else {
+      await _restoreBrightness();
+    }
   }
 
   Future<void> _boostBrightness() async {
@@ -70,22 +135,60 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
     } catch (_) {}
   }
 
+  Future<void> _openLoginPage() async {
+    if (_rotateCodeOnly || !_onLoginPage) {
+      setState(() {
+        _rotateCodeOnly = false;
+        _onLoginPage = true;
+      });
+    }
+    await _controller.loadRequest(
+      Uri.parse(CainiaoCodeWebViewPage.taobaoLoginUrl),
+    );
+  }
+
+  Future<void> _openCodePage() async {
+    if (_onLoginPage) {
+      setState(() => _onLoginPage = false);
+    }
+    await _controller.loadRequest(
+      Uri.parse(CainiaoCodeWebViewPage.identityCodeUrl),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final effectiveRotate = _rotateCodeOnly && !_onLoginPage;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('菜鸟动态身份码'),
+        title: const Text('淘宝驿站身份码'),
         actions: [
-          TextButton(
-            onPressed: () =>
-                _controller.loadRequest(Uri.parse(_taobaoLoginUrl)),
-            child: const Text('登录淘宝'),
+          IconButton(
+            tooltip: effectiveRotate ? '还原横向码区' : '仅旋转码区',
+            icon: Icon(
+              Icons.screen_rotation_alt_rounded,
+              color: effectiveRotate ? AppColors.primary : null,
+            ),
+            onPressed: _onLoginPage ? null : _toggleCodeRotation,
           ),
           IconButton(
-            tooltip: '回到身份码页',
+            tooltip: _brightnessBoosted ? '恢复亮度' : '高亮屏幕',
+            icon: Icon(
+              _brightnessBoosted
+                  ? Icons.brightness_high_rounded
+                  : Icons.brightness_medium_outlined,
+              color: _brightnessBoosted ? AppColors.warning : null,
+            ),
+            onPressed: _toggleBrightness,
+          ),
+          TextButton(
+            onPressed: _openLoginPage,
+            child: const Text('登录'),
+          ),
+          IconButton(
+            tooltip: '回到身份码',
             icon: const Icon(Icons.qr_code_2_rounded),
-            onPressed: () =>
-                _controller.loadRequest(Uri.parse(_identityCodeUrl)),
+            onPressed: _openCodePage,
           ),
           IconButton(
             tooltip: '刷新',
@@ -93,9 +196,9 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
             onPressed: () => _controller.reload(),
           ),
           IconButton(
-            tooltip: '打开菜鸟 / 淘宝 App',
+            tooltip: '直达淘宝驿站身份码',
             icon: const Icon(Icons.open_in_new_rounded),
-            onPressed: () => LaunchService.openTaobao(context),
+            onPressed: () => LaunchService.openTaobaoIdentityCode(context),
           ),
         ],
       ),
@@ -109,7 +212,10 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
               color: AppColors.primary,
             ),
           Expanded(
-            child: WebViewWidget(controller: _controller),
+            child: RotatedBox(
+              quarterTurns: effectiveRotate ? 1 : 0,
+              child: WebViewWidget(controller: _controller),
+            ),
           ),
         ],
       ),

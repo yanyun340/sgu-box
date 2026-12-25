@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -70,6 +71,10 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "openWeChatScan" -> result.success(openWeChatScan())
+                    "openTaobaoIdentityCode" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        result.success(openTaobaoIdentityCode(url))
+                    }
                     "openPackages" -> {
                         @Suppress("UNCHECKED_CAST")
                         val packages = call.argument<List<String>>("packages") ?: emptyList()
@@ -728,6 +733,55 @@ class MainActivity : FlutterActivity() {
             }
         }
         return null
+    }
+
+    /**
+     * 淘宝内置菜鸟驿站身份码直达（参考 gcy2255/identity_code 真机实测路径）：
+     * 显式拉起淘宝导出的内置浏览器 Activity（com.taobao.browser.BrowserActivity），
+     * 加载 m-end-identity-code/home?x-ssr=true&skeleton=true&forceThemis=true 跳过首页直达身份码页。
+     */
+    private fun openTaobaoIdentityCode(url: String): String {
+        val taobaoPkg = "com.taobao.taobao"
+        val target = url.ifBlank {
+            "https://pages-fast.m.taobao.com/wow/z/uniapp/1100410/last-mile-fe/m-end-identity-code/home" +
+                "?x-ssr=true&skeleton=true&forceThemis=true"
+        }
+
+        try {
+            val explicit = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                component = ComponentName(taobaoPkg, "com.taobao.browser.BrowserActivity")
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+            }
+            startActivity(explicit)
+            return "direct"
+        } catch (_: Exception) {}
+
+        val fallbacks = listOf(
+            target,
+            "taobao://pages-fast.m.taobao.com/wow/z/uniapp/1100410/last-mile-fe/m-end-identity-code/home",
+        )
+        for (uriStr in fallbacks) {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriStr)).apply {
+                    setPackage(taobaoPkg)
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    )
+                }
+                if (intent.resolveActivity(packageManager) != null) {
+                    startActivity(intent)
+                    return "direct"
+                }
+            } catch (_: Exception) {}
+        }
+
+        return if (openPackages(listOf(taobaoPkg)) != null) "app" else "failed"
     }
 
     /**

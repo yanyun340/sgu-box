@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../domain/code_entry.dart';
@@ -9,11 +10,18 @@ class TuxiCredentials {
     required this.unionId,
     this.smallUnionId = '',
     this.userAgent = '',
+    this.detectedFormat = '',
   });
+
+  /// 抓包工具过滤用的目标域名
+  static const String captureFilterHost = 'ztwjgateway.zto.com';
 
   final String unionId;
   final String smallUnionId;
   final String userAgent;
+
+  /// 解析来源格式标签（仅用于界面即时预览提示，不持久化）
+  final String detectedFormat;
 
   bool get isValid => unionId.trim().isNotEmpty;
 
@@ -23,45 +31,209 @@ class TuxiCredentials {
     return '${u.substring(0, 4)}****${u.substring(u.length - 4)}';
   }
 
-  /// 智能解析用户输入：
-  /// 1. 支持直接粘贴 Reqable 复制的 `getSignCode` 整段 cURL，自动提取
-  ///    `unionId`、`x-small-unionid` 与 `User-Agent`；
-  /// 2. 也支持直接粘贴纯 `unionId`。
+  /// 智能解析用户输入（零体积全格式提取）：
+  /// 1. HAR 抓包导出 JSON（Reqable / Charles / Proxyman / DevTools `.har`）；
+  /// 2. Reqable / HttpCanary / Charles 复制的 `getSignCode` cURL；
+  /// 3. Raw HTTP 请求报文（含 Header 与 JSON Body）；
+  /// 4. 纯 JSON 片段或纯 `unionId` / `x-small-unionid`。
   static TuxiCredentials parseFromRawInput(String rawInput) {
-    final normalized = rawInput
+    final trimmed = rawInput.trim();
+    if (trimmed.isEmpty) {
+      return const TuxiCredentials(unionId: '');
+    }
+
+    // 1. 优先尝试解析 HAR / JSON 对象（如导入 .har 抓包文件或粘贴 JSON）
+    if (trimmed.startsWith('{')) {
+      final fromJson = _tryParseHarOrJson(trimmed);
+      if (fromJson != null && fromJson.isValid) {
+        return fromJson;
+      }
+    }
+
+    final normalized = trimmed
         .replaceAll('^\r\n', ' ')
         .replaceAll('^\n', ' ')
         .replaceAll('\\\r\n', ' ')
         .replaceAll('\\\n', ' ')
         .trim();
 
-    if (normalized.isEmpty) {
-      return const TuxiCredentials(unionId: '');
-    }
-
     final hasStructured = RegExp(
-      r'\bcurl\b|unionId|x-small-unionid',
+      r'\bcurl\b|\bPOST\s+/|\bHTTP/\d|unionId|union_id|x-small-unionid',
       caseSensitive: false,
     ).hasMatch(normalized);
 
     if (!hasStructured) {
-      return TuxiCredentials(unionId: normalized);
+      // 拒绝将域名（如 ztwjgateway.zto.com）、URL 或普通带空格/中文的文本误判为纯 unionId
+      if (!_looksLikePlainUnionId(normalized)) {
+        return const TuxiCredentials(unionId: '');
+      }
+      return TuxiCredentials(
+        unionId: normalized,
+        detectedFormat: '纯 unionId',
+      );
     }
 
-    final unionMatch = RegExp(
-      r'''["']unionId["']\s*:\s*["']([^"']+)["']''',
+    final jsonUnionMatch = RegExp(
+      r'''\\?["']union_?id\\?["']\s*:\s*\\?["']([^"'\\\s]+)\\?["']''',
       caseSensitive: false,
     ).firstMatch(normalized);
-    final unionId = unionMatch?.group(1)?.trim() ?? '';
+    final kvUnionMatch = jsonUnionMatch == null
+        ? RegExp(
+            r'''(?<![-\w])union_?id\s*[=:]\s*([^\s&'",;]+)''',
+            caseSensitive: false,
+          ).firstMatch(normalized)
+        : null;
+    var unionId =
+        (jsonUnionMatch?.group(1) ?? kvUnionMatch?.group(1) ?? '').trim();
 
     final smallUnionId = _extractHeader(normalized, 'x-small-unionid');
+    if (unionId.isEmpty && smallUnionId.isNotEmpty) {
+      unionId = smallUnionId;
+    }
     final ua = _extractHeader(normalized, 'user-agent');
+
+    final format = RegExp(r'\bcurl\b', caseSensitive: false).hasMatch(normalized)
+        ? 'cURL 命令'
+        : RegExp(r'\bPOST\s+/|\bHTTP/\d', caseSensitive: false)
+                .hasMatch(normalized)
+            ? 'Raw HTTP 报文'
+            : '请求片段';
 
     return TuxiCredentials(
       unionId: unionId,
       smallUnionId: smallUnionId,
       userAgent: ua,
+      detectedFormat: format,
     );
+  }
+
+  static TuxiCredentials? _tryParseHarOrJson(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+
+      // 1a. HAR 格式：{ "log": { "entries": [ ... ] } }
+      final log = decoded['log'];
+      if (log is Map && log['entries'] is List) {
+        final entries = log['entries'] as List;
+        TuxiCredentials? fallback;
+        for (final entry in entries) {
+          if (entry is! Map) continue;
+          final req = entry['request'];
+          if (req is! Map) continue;
+          final url = (req['url'] as String? ?? '').toLowerCase();
+          final headers = _readHarHeaders(req['headers']);
+          final zopName = (headers['x-zop-name'] ?? '').toLowerCase();
+          final postData = req['postData'];
+          final bodyText =
+              postData is Map ? (postData['text'] as String? ?? '') : '';
+
+          final isTuxiReq = url.contains('zto.com') ||
+              zopName.contains('getsigncode') ||
+              headers.containsKey('x-small-unionid');
+          if (!isTuxiReq) continue;
+
+          var unionId = _extractUnionIdFromJsonText(bodyText);
+          final smallUnionId = (headers['x-small-unionid'] ?? '').trim();
+          if (unionId.isEmpty && smallUnionId.isNotEmpty) {
+            unionId = smallUnionId;
+          }
+          if (unionId.isEmpty) continue;
+
+          final parsed = TuxiCredentials(
+            unionId: unionId,
+            smallUnionId: smallUnionId,
+            userAgent: (headers['user-agent'] ?? '').trim(),
+            detectedFormat: 'HAR 抓包文件',
+          );
+          if (zopName == 'getsigncode' || bodyText.contains('unionId')) {
+            return parsed;
+          }
+          fallback ??= parsed;
+        }
+        return fallback;
+      }
+
+      // 1b. 普通 JSON 对象：{ "data": { "unionId": "..." } } 或 { "unionId": "...", "x-small-unionid": "..." }
+      final directUnion = _extractUnionIdFromMap(decoded);
+      if (directUnion.isNotEmpty) {
+        final smallUnion = _extractStringField(decoded, const [
+          'x-small-unionid',
+          'smallUnionId',
+        ]);
+        final ua = _extractStringField(decoded, const [
+          'userAgent',
+          'user-agent',
+          'User-Agent',
+        ]);
+        return TuxiCredentials(
+          unionId: directUnion,
+          smallUnionId: smallUnion,
+          userAgent: ua,
+          detectedFormat: 'JSON 载荷',
+        );
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static bool _looksLikePlainUnionId(String candidate) {
+    if (candidate.length < 8 || candidate.length > 128) return false;
+    if (candidate.contains('://') || candidate.contains('.')) return false;
+    return RegExp(r'^[A-Za-z0-9_\-=+/]+$').hasMatch(candidate);
+  }
+
+  static String _extractStringField(
+    Map<dynamic, dynamic> map,
+    List<String> keys,
+  ) {
+    for (final key in keys) {
+      final v = map[key];
+      if (v is String && v.trim().isNotEmpty) return v.trim();
+    }
+    return '';
+  }
+
+  static Map<String, String> _readHarHeaders(dynamic rawHeaders) {
+    final map = <String, String>{};
+    if (rawHeaders is List) {
+      for (final item in rawHeaders) {
+        if (item is Map) {
+          final name = (item['name'] as String? ?? '').trim().toLowerCase();
+          final value = (item['value'] as String? ?? '').trim();
+          if (name.isNotEmpty) map[name] = value;
+        }
+      }
+    }
+    return map;
+  }
+
+  static String _extractUnionIdFromJsonText(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return '';
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map) {
+        return _extractUnionIdFromMap(decoded);
+      }
+    } catch (_) {}
+    final m = RegExp(
+      r'''["']union_?[iI]d["']\s*:\s*["']([^"']+)["']''',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    return m?.group(1)?.trim() ?? '';
+  }
+
+  static String _extractUnionIdFromMap(Map<dynamic, dynamic> map) {
+    for (final key in const ['unionId', 'union_id', 'x-small-unionid']) {
+      final v = map[key];
+      if (v is String && v.trim().isNotEmpty) return v.trim();
+    }
+    final data = map['data'];
+    if (data is Map) {
+      return _extractUnionIdFromMap(data);
+    }
+    return '';
   }
 
   static String _extractHeader(String source, String headerName) {
@@ -71,6 +243,20 @@ class TuxiCredentials {
     ).firstMatch(source);
     if (quoted != null) {
       return quoted.group(1)!.trim();
+    }
+    final line = RegExp(
+      '''(?:^|[\\r\\n])${RegExp.escape(headerName)}\\s*:\\s*([^\\r\\n'"]+)''',
+      caseSensitive: false,
+    ).firstMatch(source);
+    if (line != null) {
+      return line.group(1)!.trim();
+    }
+    final plain = RegExp(
+      '''${RegExp.escape(headerName)}\\s*:\\s*([^\\s'"]+)''',
+      caseSensitive: false,
+    ).firstMatch(source);
+    if (plain != null) {
+      return plain.group(1)!.trim();
     }
     return '';
   }

@@ -122,6 +122,113 @@ class PddWebViewSession {
     return out;
   }
 
+  /// 构造拼多多身份码页的「单码区横向正常展示」注入脚本。
+  ///
+  /// 拼多多官方 H5 的 `.identification-code-content` 默认硬编码了 `transform: rotate(90deg)`，
+  /// 导致在竖屏页面里条形码竖着挤在一侧。注入此样式后仅将显示码区域还原为横向正立展示
+  /// （与淘宝驿站风格一致），同时保持页面其余 UI 与整机屏幕为正常竖屏，不破坏「切换灯条身份码」等功能。
+  static String buildHorizontalCodeLayoutJs({
+    bool horizontal = true,
+    bool enlarged = false,
+  }) {
+    if (!horizontal) {
+      return "(function(){var el=document.getElementById('sgu-pdd-horizontal-fix');if(el)el.remove();})();";
+    }
+    final minBarHeight = enlarged ? '168px' : '138px';
+    final codeFontSize = enlarged ? '16px' : '13.5px';
+    final mobileFontSize = enlarged ? '14.5px' : '13px';
+    final css = '''
+html,body{background:#fff !important;overflow-x:hidden !important;}
+.index_identification-code-container__Nyu_t,
+[class*="identification-code-container"]{
+  background:#fff !important;
+  padding:0 !important;
+}
+.identification-code-tips{
+  height:2.35rem !important;
+  line-height:2.35rem !important;
+  font-size:0.84rem !important;
+  background:#f5f6f8 !important;
+  width:100% !important;
+}
+.identification-code-wrapper{
+  display:flex !important;
+  align-items:center !important;
+  justify-content:center !important;
+  width:100% !important;
+  padding:12px 8px !important;
+  box-sizing:border-box !important;
+  overflow:hidden !important;
+  background:#fff !important;
+}
+.identification-code-wrapper .identification-code-content{
+  position:static !important;
+  inset:auto !important;
+  left:auto !important;
+  top:auto !important;
+  right:auto !important;
+  bottom:auto !important;
+  transform:none !important;
+  -webkit-transform:none !important;
+  width:100% !important;
+  max-width:100% !important;
+  height:auto !important;
+  min-height:0 !important;
+  overflow:visible !important;
+  padding:4px 2px !important;
+  box-sizing:border-box !important;
+}
+.identification-code-wrapper .identification-code-content .identification-code-img{
+  width:100% !important;
+  max-width:100% !important;
+  height:auto !important;
+  min-height:$minBarHeight !important;
+  object-fit:contain !important;
+}
+.identification-code-wrapper .identification-code-content .identification-code-content-code{
+  margin:12px 0 0 !important;
+  font-size:$codeFontSize !important;
+  line-height:1.4 !important;
+  white-space:nowrap !important;
+  overflow:hidden !important;
+  text-overflow:ellipsis !important;
+  letter-spacing:0.3px !important;
+}
+.identification-code-wrapper .identification-code-content .identification-code-mobile-info{
+  margin-top:10px !important;
+  font-size:$mobileFontSize !important;
+}
+.identification-code-wrapper .identification-code-content .identification-code-content-text{
+  margin-top:4px !important;
+  font-size:11.5px !important;
+}
+''';
+    final encodedCss = jsonEncode(css);
+    return "(function(){try{var id='sgu-pdd-horizontal-fix';"
+        "var s=document.getElementById(id);"
+        "if(!s){s=document.createElement('style');s.id=id;"
+        "(document.head||document.documentElement).appendChild(s);}"
+        "s.textContent=$encodedCss;}catch(e){}})();";
+  }
+
+  /// 在拼多多身份码 WebView 中应用或撤回「单码区横向正常展示」样式
+  static Future<void> applyHorizontalCodeLayout(
+    WebViewController controller, {
+    bool horizontal = true,
+    bool enlarged = false,
+  }) async {
+    try {
+      await controller.runJavaScript(
+        buildHorizontalCodeLayoutJs(
+          horizontal: horizontal,
+          enlarged: enlarged,
+        ),
+      );
+    } catch (_) {
+      // 忽略页面销毁或测试环境异常
+    }
+  }
+
   /// 开启 Android WebView 第三方 Cookie 支持（允许 m.pinduoduo.net 与 api.pinduoduo.com 跨站携带凭证）
   static Future<void> configureController(WebViewController controller) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
