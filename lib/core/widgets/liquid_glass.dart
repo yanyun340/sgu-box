@@ -449,70 +449,64 @@ class LiquidGlassRimPainter extends CustomPainter {
   static const double _prismRadius = 175.0;
 
   List<Color> _prismColors() {
+    // 收敛为 iOS 液态玻璃纯白镜面折射边 + 极淡环境色晕，去除刺眼彩虹光谱
     if (isWarm) {
       return isDark
           ? const [
-              Color(0xF2FFF6EE),
-              Color(0xFFF6BD60),
-              Color(0xFFF0A37E),
-              Color(0xFFD97757),
-              Color(0x00D97757),
+              Color(0xD8FFF8F0),
+              Color(0x88F0D2B4),
+              Color(0x40D99B78),
+              Color(0x00D99B78),
             ]
           : const [
-              Color(0xFFF59E0B),
-              Color(0xFFD97706),
-              Color(0xFFEA580C),
-              Color(0xFFC25934),
-              Color(0x00C25934),
+              Color(0xD8FFFFFF),
+              Color(0x70C25934),
+              Color(0x28D97757),
+              Color(0x00D97757),
             ];
     }
     return isDark
         ? const [
-            Color(0xF5FFFFFF),
-            Color(0xFF4285F4),
-            Color(0xFF9B72CB),
-            Color(0xFFEA4335),
-            Color(0xFFFBBC04),
-            Color(0x00FBBC04),
+            Color(0xE0FFFFFF),
+            Color(0x78B8D4FF),
+            Color(0x36669DF6),
+            Color(0x00669DF6),
           ]
         : const [
-            Color(0xFF0EA5E9),
-            Color(0xFF2563EB),
-            Color(0xFF7C3AED),
-            Color(0xFFE11D48),
-            Color(0xFFD97706),
-            Color(0x00D97706),
+            Color(0xE0FFFFFF),
+            Color(0x6693B4F5),
+            Color(0x262563EB),
+            Color(0x002563EB),
           ];
   }
 
-  List<double> _prismStops() => isWarm
-      ? const [0.0, 0.26, 0.54, 0.82, 1.0]
-      : const [0.0, 0.22, 0.48, 0.72, 0.90, 1.0];
+  List<double> _prismStops() => const [0.0, 0.32, 0.68, 1.0];
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     final rect = Offset.zero & size;
     final outerRRect = borderRadius.toRRect(rect);
-    final k = intensity.clamp(0.5, 1.35);
+    final k = intensity.clamp(0.45, 1.35);
 
-    // 1. 静态建筑级细边框（深色冷蓝银细线 #DAE4FF1F / 浅色克制板岩细线 #0F172A18）
+    // 1. 静态建筑级细边框（L1 内容卡极轻克制，L2 悬浮玻璃略清透）
+    final borderScale = k < 0.8 ? 0.75 : 1.0;
     final baseBorderColor = isDark
         ? (isWarm
-            ? const Color(0x26F5EBDC)
-            : const Color(0x24DAE4FF))
+            ? Color.fromRGBO(245, 235, 220, 0.14 * borderScale)
+            : Color.fromRGBO(218, 228, 255, 0.14 * borderScale))
         : (isWarm
-            ? const Color(0x1F2A2014)
-            : const Color(0x1A0F172A));
+            ? Color.fromRGBO(42, 32, 20, 0.10 * borderScale)
+            : Color.fromRGBO(15, 23, 42, 0.09 * borderScale));
     canvas.drawRRect(
       outerRRect.deflate(0.45),
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.85
+        ..strokeWidth = 0.8
         ..color = baseBorderColor,
     );
 
-    // 2. 招牌顶部 1px 切面镜面高光（--ag-cs-specular: inset 0 1px 0）
+    // 2. 方向性顶部 1px 镜面高光（模拟顶光折射：L2 悬浮玻璃清透锐利，L1 内容卡温润柔和）
     final topSpecular = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.0
@@ -522,17 +516,17 @@ class LiquidGlassRimPainter extends CustomPainter {
         stops: const [0.0, 0.28, 1.0],
         colors: isDark
             ? [
-                Colors.white.withValues(alpha: (0.20 * k).clamp(0.0, 1.0)),
+                Colors.white.withValues(alpha: (0.22 * k).clamp(0.0, 0.34)),
                 Colors.transparent,
-                Colors.white.withValues(alpha: (0.04 * k).clamp(0.0, 1.0)),
+                Colors.white.withValues(alpha: (0.04 * k).clamp(0.0, 0.08)),
               ]
             : [
-                Colors.white.withValues(alpha: (0.95 * k).clamp(0.0, 1.0)),
+                Colors.white.withValues(alpha: (0.90 * k).clamp(0.0, 0.96)),
                 Colors.transparent,
-                Colors.white.withValues(alpha: (0.30 * k).clamp(0.0, 1.0)),
+                Colors.white.withValues(alpha: (0.24 * k).clamp(0.0, 0.36)),
               ],
       ).createShader(rect);
-    canvas.drawRRect(outerRRect.deflate(1.1), topSpecular);
+    canvas.drawRRect(outerRRect.deflate(1.0), topSpecular);
 
     // 3. Obsidian Prism 指尖 120fps 四色棱镜追光边（仅在近场 <=175dp 时绘制）
     if (!enablePrismTrack || resolveBox == null) return;
@@ -697,25 +691,32 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface> {
 
     final baseTint =
         widget.color ?? (widget.useBackdropBlur ? p.glassFill : p.glassCardFill);
-    // 复刻 Obsidian Prism 招牌 172°/176° 切面玻璃光泽渐变
+    final isFloatingGlass = widget.useBackdropBlur;
+    // L2 悬浮层带明显光学顶光渐变；L1 内容卡采用克制温润渐变，按下时微亮反馈
     final topSheen = Color.alphaBlend(
       (isDark
               ? (p.isWarm ? const Color(0x16FFF8EC) : const Color(0x14FFFFFF))
-              : Colors.white.withValues(alpha: widget.pressed ? 0.58 : 0.42))
+              : Colors.white)
           .withValues(
-        alpha: isDark ? (widget.pressed ? 0.14 : 0.075) : (widget.pressed ? 0.58 : 0.42),
+        alpha: isDark
+            ? (widget.pressed
+                ? 0.13
+                : (isFloatingGlass ? 0.10 : 0.045))
+            : (widget.pressed
+                ? 0.55
+                : (isFloatingGlass ? 0.44 : 0.24)),
       ),
       baseTint,
     );
     final midTint = isDark
         ? baseTint
         : Color.alphaBlend(
-            (p.isWarm ? const Color(0x18FAF6EE) : const Color(0x1AF1F6FF)),
+            (p.isWarm ? const Color(0x12FAF6EE) : const Color(0x12F1F6FF)),
             baseTint,
           );
     final bottomTint = isDark
         ? Color.alphaBlend(
-            (p.isWarm ? const Color(0x28100F0D) : const Color(0x280A0B10)),
+            (p.isWarm ? const Color(0x1C100F0D) : const Color(0x1C0A0B10)),
             baseTint,
           )
         : baseTint;
@@ -728,7 +729,7 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface> {
         isWarm: p.isWarm,
         strokeWidth: widget.rimStrokeWidth,
         intensity:
-            widget.pressed ? widget.rimIntensity * 1.18 : widget.rimIntensity,
+            widget.pressed ? (widget.rimIntensity + 0.28) : widget.rimIntensity,
         accentTint: p.primary,
         resolveBox: _resolveBox,
         enablePrismTrack: widget.enablePrismTrack,
@@ -768,43 +769,60 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface> {
 
     if (!widget.showShadow) return surface;
 
-    // 复刻 Obsidian Prism 3 阶接触影 + 悬浮环境深影
+    // 分层阴影：L1 内容卡极轻单层接触影保持清爽；L2 悬浮玻璃双层深影凸显飘浮层次
+    final List<BoxShadow> shadows;
+    if (!isFloatingGlass) {
+      shadows = isDark
+          ? const [
+              BoxShadow(
+                color: Color(0x42000000),
+                blurRadius: 12,
+                offset: Offset(0, 4),
+                spreadRadius: -4,
+              ),
+            ]
+          : const [
+              BoxShadow(
+                color: Color(0x0D0F172A),
+                blurRadius: 12,
+                offset: Offset(0, 4),
+                spreadRadius: -3,
+              ),
+            ];
+    } else {
+      shadows = isDark
+          ? const [
+              BoxShadow(
+                color: Color(0x5A000000),
+                blurRadius: 4,
+                offset: Offset(0, 1),
+              ),
+              BoxShadow(
+                color: Color(0x78000000),
+                blurRadius: 28,
+                offset: Offset(0, 12),
+                spreadRadius: -6,
+              ),
+            ]
+          : [
+              const BoxShadow(
+                color: Color(0x100F172A),
+                blurRadius: 4,
+                offset: Offset(0, 1),
+              ),
+              BoxShadow(
+                color: p.glassShadow,
+                blurRadius: 26,
+                offset: const Offset(0, 10),
+                spreadRadius: -5,
+              ),
+            ];
+    }
+
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: widget.borderRadius,
-        boxShadow: isDark
-            ? const [
-                BoxShadow(
-                  color: Color(0x66000000),
-                  blurRadius: 2,
-                  offset: Offset(0, 1),
-                ),
-                BoxShadow(
-                  color: Color(0x70000000),
-                  blurRadius: 20,
-                  offset: Offset(0, 8),
-                  spreadRadius: -6,
-                ),
-                BoxShadow(
-                  color: Color(0x52000000),
-                  blurRadius: 36,
-                  offset: Offset(0, 18),
-                  spreadRadius: -14,
-                ),
-              ]
-            : [
-                const BoxShadow(
-                  color: Color(0x0F0F172A),
-                  blurRadius: 3,
-                  offset: Offset(0, 1),
-                ),
-                BoxShadow(
-                  color: p.glassShadow,
-                  blurRadius: 26,
-                  offset: const Offset(0, 10),
-                  spreadRadius: -6,
-                ),
-              ],
+        boxShadow: shadows,
       ),
       child: surface,
     );
@@ -852,6 +870,7 @@ class LiquidGlassPill extends StatelessWidget {
         blurSigma: 16,
         showShadow: true,
         rimIntensity: 1.1,
+        enablePrismTrack: false,
         color: Color.alphaBlend(
           tint.withValues(alpha: isDark ? 0.18 : 0.11),
           p.glassFill,
@@ -908,8 +927,8 @@ class LiquidGlassDialog extends StatelessWidget {
     }
 
     final fill = isDark
-        ? (p.isWarm ? const Color(0xDC1A1917) : const Color(0xDC131419))
-        : (p.isWarm ? const Color(0xE8FFFDF9) : const Color(0xE8FFFFFF));
+        ? (p.isWarm ? const Color(0xCC1A1917) : const Color(0xCC12141E))
+        : (p.isWarm ? const Color(0xD9FFFDF9) : const Color(0xD9FFFFFF));
     return Dialog(
       backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
@@ -924,6 +943,7 @@ class LiquidGlassDialog extends StatelessWidget {
         showShadow: true,
         rimIntensity: 1.15,
         rimStrokeWidth: 1.05,
+        enablePrismTrack: false,
         child: child,
       ),
     );

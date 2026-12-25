@@ -88,75 +88,75 @@ void main() {
 
   vec3 col;
   if (uMode < 0.5) {
-    // World 1: Obsidian Caustics / Daylight Crystal / Warm Alabaster
-    float t = uTime * 0.78;
-    vec2 p = uv * 1.32 + uPointer * vec2(0.14, -0.11);
+    // World 1: 克制柔光氛围画布（极缓呼吸流速 + 柔和焦散光池，托底不抢前景内容）
+    float t = uTime * 0.24;
+    vec2 p = uv * 1.24 + uPointer * vec2(0.08, -0.06);
 
-    // 两个沿李萨如轨道平滑游弋的光学极光柔光池（肉眼即刻可感流动呼吸）
-    vec2 orb1 = vec2(sin(t * 0.44) * 0.36 + 0.14, cos(t * 0.35) * 0.34 - 0.16)
-        + uPointer * vec2(0.09, -0.07);
-    vec2 orb2 = vec2(cos(t * 0.38 + 1.8) * 0.38 - 0.16, sin(t * 0.48 + 0.7) * 0.34 + 0.18)
-        - uPointer * vec2(0.07, -0.05);
-    float g1 = exp(-dot(uv - orb1, uv - orb1) * 2.8);
-    float g2 = exp(-dot(uv - orb2, uv - orb2) * 2.5);
+    // 两个极慢游弋的柔和光池，仅提供微弱空间深度
+    vec2 orb1 = vec2(sin(t * 0.44) * 0.30 + 0.14, cos(t * 0.35) * 0.28 - 0.16)
+        + uPointer * vec2(0.06, -0.04);
+    vec2 orb2 = vec2(cos(t * 0.38 + 1.8) * 0.32 - 0.16, sin(t * 0.48 + 0.7) * 0.28 + 0.18)
+        - uPointer * vec2(0.05, -0.03);
+    float g1 = exp(-dot(uv - orb1, uv - orb1) * 2.4);
+    float g2 = exp(-dot(uv - orb2, uv - orb2) * 2.2);
 
-    // 单次域扭曲丝绸焦散场 + RGB 棱镜色散光丝
+    // 单次域扭曲丝绸焦散场（收敛对比度，去噪显净）
     vec2 q = vec2(
-      fbm2(p * 1.12 + vec2(t * 0.17, -t * 0.13)),
-      fbm2(p * 1.12 + vec2(5.2 - t * 0.13, t * 0.16))
+      fbm2(p * 1.06 + vec2(t * 0.14, -t * 0.11)),
+      fbm2(p * 1.06 + vec2(5.2 - t * 0.11, t * 0.13))
     );
     vec2 r = vec2(
-      fbm3(p * 1.28 + 1.48 * q + vec2(t * 0.15, 1.4 - t * 0.12)),
-      fbm3(p * 1.28 + 1.48 * q + vec2(-2.1 - t * 0.11, t * 0.14))
+      fbm3(p * 1.18 + 1.25 * q + vec2(t * 0.12, 1.4 - t * 0.10)),
+      fbm3(p * 1.18 + 1.25 * q + vec2(-2.1 - t * 0.09, t * 0.11))
     );
     float silk = clamp(0.55 * r.x + 0.45 * q.y, 0.0, 1.0);
 
-    vec3 phaseA = vec3(p.x * 1.65 + r.x * 3.15 - r.y * 1.45 + t * 0.34)
-        + vec3(0.05, 0.0, -0.05);
-    vec3 phaseB = vec3(p.y * 1.45 - r.y * 2.75 + q.x * 2.25 - t * 0.28)
-        + vec3(-0.04, 0.0, 0.04);
-    vec3 ridge1 = 1.0 - abs(sin(phaseA * 1.72));
-    vec3 ridge2 = 1.0 - abs(sin(phaseB * 1.54));
-    vec3 cRgb = pow(clamp(ridge1 * 0.58 + ridge2 * 0.42, 0.0001, 1.0), vec3(2.9))
-        * (0.55 + 0.45 * r.x);
+    vec3 phaseA = vec3(p.x * 1.45 + r.x * 2.60 - r.y * 1.20 + t * 0.26)
+        + vec3(0.025, 0.0, -0.025);
+    vec3 phaseB = vec3(p.y * 1.30 - r.y * 2.25 + q.x * 1.85 - t * 0.22)
+        + vec3(-0.02, 0.0, 0.02);
+    vec3 ridge1 = 1.0 - abs(sin(phaseA * 1.55));
+    vec3 ridge2 = 1.0 - abs(sin(phaseB * 1.42));
+    vec3 cRgb = pow(clamp(ridge1 * 0.58 + ridge2 * 0.42, 0.0001, 1.0), vec3(3.2))
+        * (0.50 + 0.50 * r.x);
 
     vec3 bCol = mix(
-      mix(vec3(0.888, 0.922, 0.968), vec3(0.952, 0.930, 0.890), uWarmth),
-      mix(vec3(0.030, 0.038, 0.066), vec3(0.060, 0.050, 0.044), uWarmth),
+      mix(vec3(0.922, 0.941, 0.968), vec3(0.948, 0.935, 0.908), uWarmth),
+      mix(vec3(0.036, 0.042, 0.062), vec3(0.062, 0.056, 0.050), uWarmth),
       uIsDark
     );
     vec3 mCol = mix(
-      mix(vec3(0.775, 0.848, 0.948), vec3(0.880, 0.832, 0.768), uWarmth),
-      mix(vec3(0.088, 0.120, 0.192), vec3(0.148, 0.114, 0.092), uWarmth),
+      mix(vec3(0.862, 0.896, 0.945), vec3(0.905, 0.878, 0.836), uWarmth),
+      mix(vec3(0.072, 0.092, 0.136), vec3(0.112, 0.094, 0.080), uWarmth),
       uIsDark
     );
-    col = mix(bCol, mCol, smoothstep(0.16, 0.84, silk));
+    col = mix(bCol, mCol, smoothstep(0.18, 0.84, silk));
 
-    // 冷调：钴蓝 + 鸢尾紫；暖调：赤陶橙 + 香槟金
-    vec3 pool1 = mix(vec3(0.259, 0.522, 0.957), vec3(0.851, 0.467, 0.341), uWarmth);
-    vec3 pool2 = mix(vec3(0.608, 0.447, 0.796), vec3(0.965, 0.741, 0.376), uWarmth);
-    float poolAmp = mix(0.28, 0.34, uIsDark);
-    col = mix(col, mix(col, pool1, 0.68), g1 * poolAmp);
-    col = mix(col, mix(col, pool2, 0.64), g2 * poolAmp * 0.92);
+    // 低饱和环境柔光池（去刺眼紫红，回归静谧耐看）
+    vec3 pool1 = mix(vec3(0.320, 0.545, 0.920), vec3(0.830, 0.520, 0.390), uWarmth);
+    vec3 pool2 = mix(vec3(0.490, 0.520, 0.820), vec3(0.910, 0.740, 0.480), uWarmth);
+    float poolAmp = mix(0.14, 0.19, uIsDark);
+    col = mix(col, mix(col, pool1, 0.56), g1 * poolAmp);
+    col = mix(col, mix(col, pool2, 0.52), g2 * poolAmp * 0.85);
 
     vec3 causticTint = mix(
-      mix(vec3(0.28, 0.56, 0.98), vec3(0.86, 0.48, 0.32), uWarmth),
-      mix(vec3(0.58, 0.78, 1.00), vec3(0.98, 0.74, 0.50), uWarmth),
+      mix(vec3(0.45, 0.65, 0.96), vec3(0.86, 0.58, 0.42), uWarmth),
+      mix(vec3(0.62, 0.78, 0.98), vec3(0.94, 0.76, 0.56), uWarmth),
       uIsDark
     );
-    col += cRgb * causticTint * mix(0.36, 0.58, uIsDark)
-        * (0.45 + 0.68 * clamp(g1 + g2, 0.0, 1.15));
+    col += cRgb * causticTint * mix(0.11, 0.22, uIsDark)
+        * (0.45 + 0.55 * clamp(g1 + g2, 0.0, 1.0));
 
-    float vig = 1.0 - smoothstep(0.45, 1.42, length(uv * vec2(0.80, 0.90)));
-    col = mix(bCol * mix(0.94, 0.70, uIsDark), col, 0.72 + 0.28 * vig);
+    float vig = 1.0 - smoothstep(0.45, 1.45, length(uv * vec2(0.80, 0.90)));
+    col = mix(bCol * mix(0.97, 0.80, uIsDark), col, 0.78 + 0.22 * vig);
   } else {
-    // World 2: Liquid Mica（液态云母融球游弋 + 折射虹彩波纹）
-    float t = uTime * 0.72;
-    vec2 c1 = vec2(sin(t * 0.64) * 0.26 + 0.12, cos(t * 0.52) * 0.26 - 0.14)
-        + uPointer * vec2(0.11, -0.09);
-    vec2 c2 = vec2(cos(t * 0.48 + 1.1) * 0.28 - 0.14, sin(t * 0.61 + 0.5) * 0.26 + 0.12)
-        - uPointer * vec2(0.08, -0.06);
-    vec2 c3 = vec2(sin(t * 0.41 + 2.3) * 0.26 + 0.04, cos(t * 0.55 + 1.6) * 0.28 + 0.18);
+    // World 2: Liquid Mica（收敛版静谧液态云母，极缓游弋 + 柔和折射轮廓）
+    float t = uTime * 0.22;
+    vec2 c1 = vec2(sin(t * 0.64) * 0.22 + 0.12, cos(t * 0.52) * 0.22 - 0.14)
+        + uPointer * vec2(0.07, -0.05);
+    vec2 c2 = vec2(cos(t * 0.48 + 1.1) * 0.24 - 0.14, sin(t * 0.61 + 0.5) * 0.22 + 0.12)
+        - uPointer * vec2(0.05, -0.04);
+    vec2 c3 = vec2(sin(t * 0.41 + 2.3) * 0.22 + 0.04, cos(t * 0.55 + 1.6) * 0.24 + 0.18);
 
     float sdf = micaSdf(uv, c1, c2, c3);
     vec2 e = vec2(0.012, 0.0);
@@ -164,37 +164,37 @@ void main() {
       micaSdf(uv + e.xy, c1, c2, c3) - sdf,
       micaSdf(uv + e.yx, c1, c2, c3) - sdf
     ) / e.x;
-    vec2 rp = uv + grad * 0.095;
+    vec2 rp = uv + grad * 0.070;
 
     float fld = 0.5
-        + 0.28 * sin(rp.x * 2.5 + t * 0.96 + sin(rp.y * 2.0 - t * 0.64))
-        + 0.26 * cos(rp.y * 2.8 - t * 0.80 + cos(rp.x * 2.2 + t * 0.56));
+        + 0.22 * sin(rp.x * 2.2 + t * 0.72 + sin(rp.y * 1.8 - t * 0.52))
+        + 0.20 * cos(rp.y * 2.4 - t * 0.62 + cos(rp.x * 1.9 + t * 0.46));
 
     vec3 lCol = cosPal(
       fld,
-      vec3(0.888, 0.920, 0.966),
-      vec3(0.086, 0.076, 0.096),
+      vec3(0.918, 0.938, 0.964),
+      vec3(0.042, 0.038, 0.048),
       vec3(0.06, 0.18, 0.34)
     );
     vec3 dCol = cosPal(
       fld,
-      vec3(0.070, 0.092, 0.150),
-      vec3(0.066, 0.076, 0.110),
+      vec3(0.060, 0.074, 0.112),
+      vec3(0.036, 0.042, 0.064),
       vec3(0.10, 0.22, 0.38)
     );
     col = mix(lCol, dCol, uIsDark);
 
-    float inside = 1.0 - smoothstep(-0.08, 0.14, sdf);
-    float sdfNorm = sdf / 0.046;
-    float rim = exp(-(sdfNorm * sdfNorm)) * clamp(length(grad), 0.25, 1.35);
+    float inside = 1.0 - smoothstep(-0.08, 0.16, sdf);
+    float sdfNorm = sdf / 0.052;
+    float rim = exp(-(sdfNorm * sdfNorm)) * clamp(length(grad), 0.20, 1.15);
     vec3 rimSpec = mix(
-      vec3(0.30, 0.62, 1.0),
-      vec3(0.76, 0.56, 1.0),
-      0.5 + 0.5 * sin(atan(grad.y, grad.x + 0.0001) * 2.0 + t * 0.95)
+      vec3(0.50, 0.72, 0.98),
+      vec3(0.76, 0.74, 0.96),
+      0.5 + 0.5 * sin(atan(grad.y, grad.x + 0.0001) * 2.0 + t * 0.65)
     );
-    vec3 innerTint = mix(accent, vec3(0.92, 0.96, 1.0), uIsDark > 0.5 ? 0.26 : 0.55);
-    col = mix(col, mix(col, innerTint, uIsDark > 0.5 ? 0.26 : 0.19), inside)
-        + rimSpec * rim * (uIsDark > 0.5 ? 0.36 : 0.24);
+    vec3 innerTint = mix(accent, vec3(0.92, 0.96, 1.0), uIsDark > 0.5 ? 0.24 : 0.62);
+    col = mix(col, mix(col, innerTint, uIsDark > 0.5 ? 0.16 : 0.11), inside)
+        + rimSpec * rim * (uIsDark > 0.5 ? 0.16 : 0.11);
   }
 
   col += (bnDither(frag) - 0.5) / 255.0;

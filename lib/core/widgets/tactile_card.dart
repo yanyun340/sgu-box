@@ -50,8 +50,10 @@ class _TactileCardState extends State<TactileCard> {
 
     final Widget surface;
     if (glassActive && widget.borderColor == null) {
+      // L1 内容卡片层：保持温润陶瓷/哑光石墨清晰可读，关闭彩虹追光并压低边框强度，
+      // 把真正的通透液态玻璃留给底部导航栏、弹层与弹窗（L2 悬浮控制层）。
       final Color? tintedGlass = widget.color?.withValues(
-        alpha: widget.color!.a.clamp(0.0, isDark ? 0.78 : 0.84),
+        alpha: widget.color!.a.clamp(0.0, isDark ? 0.88 : 0.93),
       );
       surface = LiquidGlassSurface(
         borderRadius: radius,
@@ -59,7 +61,8 @@ class _TactileCardState extends State<TactileCard> {
         color: tintedGlass,
         useBackdropBlur: false,
         showShadow: true,
-        rimIntensity: 1.0,
+        rimIntensity: 0.55,
+        enablePrismTrack: false,
         pressed: _pressed && interactive,
         child: widget.child,
       );

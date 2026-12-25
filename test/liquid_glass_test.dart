@@ -210,6 +210,28 @@ void main() {
         expect(find.text('液态玻璃卡片'), findsOneWidget);
         expect(find.text('选项一'), findsOneWidget);
 
+        if (theme.extension<AppSurfacePalette>()!.liquidGlassEnabled) {
+          // L1 内容卡克制去彩虹追光、低边框强度；L2 悬浮胶囊保留通透真模糊与高光边
+          final cardSurface = tester.widget<LiquidGlassSurface>(
+            find.descendant(
+              of: find.byType(TactileCard),
+              matching: find.byType(LiquidGlassSurface),
+            ),
+          );
+          expect(cardSurface.useBackdropBlur, isFalse);
+          expect(cardSurface.enablePrismTrack, isFalse);
+          expect(cardSurface.rimIntensity, lessThan(0.8));
+
+          final pillSurface = tester.widget<LiquidGlassSurface>(
+            find.descendant(
+              of: find.byType(LiquidGlassPill),
+              matching: find.byType(LiquidGlassSurface),
+            ),
+          );
+          expect(pillSurface.useBackdropBlur, isTrue);
+          expect(pillSurface.rimIntensity, greaterThanOrEqualTo(1.0));
+        }
+
         await tester.tap(find.text('打开弹窗'));
         await tester.pumpAndSettle();
         expect(find.text('玻璃弹窗'), findsOneWidget);
