@@ -93,3 +93,9 @@ git push origin v1.1.0
 推送 `v*` 标签后，GitHub Actions 将自动构建签名版 `arm64` APK，生成 `SHA256SUMS.txt`，并创建 GitHub Release 自动附带全部产物。
 
 > 如需手动触发构建测试，也可在 GitHub 仓库的 **Actions -> 构建与发布 Android 正式版 -> Run workflow** 中填写可选参数 `version`（例如 `1.1.0`）执行构建。
+
+---
+
+## 开源致谢与第三方许可
+
+本项目部分液态玻璃交互物理与光学折射实现参考并移植自 MIT 开源项目 [bilalgursen/liquid-glass](https://github.com/bilalgursen/liquid-glass)（经由 LeiBox 组件目录发现）。完整第三方开源许可声明请见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
