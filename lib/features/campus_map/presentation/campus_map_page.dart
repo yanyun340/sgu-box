@@ -405,6 +405,7 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
           ? SystemUiOverlayStyle.light
           : SystemUiOverlayStyle.dark,
       child: Scaffold(
+      backgroundColor: p.canvas,
       body: Stack(
         children: [
           // 1. 全屏 120fps 交互式校园地图底图（RepaintBoundary 隔离浮层重绘；禁用全屏右滑返回）
@@ -929,6 +930,7 @@ class _GlassBar extends StatelessWidget {
           useBackdropBlur: useBlur,
           blurSigma: 8,
           showShadow: true,
+          enablePrismTrack: false,
           rimIntensity: 1.05,
           color: useBlur
               ? (isDark ? const Color(0xCC141B2B) : const Color(0xDCFFFFFF))

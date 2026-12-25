@@ -1,7 +1,10 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sgu_box/core/services/changelog_service.dart';
 import 'package:sgu_box/core/services/update_service.dart';
+import 'package:sgu_box/core/theme/app_theme.dart';
+import 'package:sgu_box/core/widgets/whats_new_dialog.dart';
 import 'package:sgu_box/features/identity_code/domain/code_entry.dart';
 import 'package:sgu_box/features/timetable/domain/course_model.dart';
 
@@ -288,6 +291,56 @@ void main() {
       final upgraded = await ChangelogService.checkWhatsNew();
       expect(upgraded, isNotNull);
       expect(upgraded!.version, '1.6.6');
+    });
+
+    testWidgets('WhatsNewDialog 点击全部记录后串行等待历史弹窗关闭，避免启动期叠加 UpdateDialog', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      const release = ChangelogRelease(
+        version: '1.6.6',
+        date: '2026-12-25',
+        sections: [
+          ChangelogSection(heading: '优化', items: ['测试条目']),
+        ],
+      );
+      ChangelogService.currentVersionOverride = () async => '1.6.6';
+      ChangelogService.loadAllOverride = () async => const [release];
+      addTearDown(() {
+        ChangelogService.currentVersionOverride = null;
+        ChangelogService.loadAllOverride = null;
+      });
+
+      late BuildContext hostContext;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) {
+                hostContext = ctx;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        ),
+      );
+
+      var dialogFlowFinished = false;
+      final flow = WhatsNewDialog.showForRelease(hostContext, release)
+          .whenComplete(() => dialogFlowFinished = true);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('全部记录'));
+      await tester.pumpAndSettle();
+
+      // 历史日志 BottomSheet 仍在展示期间，showForRelease 不得提前返回
+      expect(dialogFlowFinished, isFalse);
+
+      // 关闭历史日志 Sheet 后流程才结束，且版本号已记为已读
+      Navigator.of(hostContext).pop();
+      await tester.pumpAndSettle();
+      await flow;
+      expect(dialogFlowFinished, isTrue);
+      expect(await ChangelogService.checkWhatsNew(), isNull);
     });
   });
 }

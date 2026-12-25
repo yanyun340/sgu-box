@@ -95,6 +95,13 @@ class AppParallaxPageTransitionsBuilder extends PageTransitionsBuilder {
   @override
   Duration get transitionDuration => kTransitionDuration;
 
+  /// 全屏不透明地图/相机路由豁免全局活态 GLSL 背板与 120Hz 指针监听，确保 120fps 零额外开销。
+  static const Set<String> _ambientBackdropExcludedRoutes = <String>{
+    '/campus-map',
+    '/shuttle',
+    '/quzhi-scan',
+  };
+
   @override
   Widget buildTransitions<T>(
     PageRoute<T> route,
@@ -103,7 +110,11 @@ class AppParallaxPageTransitionsBuilder extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    final Widget themedChild = route.isFirst
+    final String? routeName = route.settings.name;
+    final bool skipAmbientBackdrop = route.isFirst ||
+        (routeName != null &&
+            _ambientBackdropExcludedRoutes.contains(routeName));
+    final Widget themedChild = skipAmbientBackdrop
         ? child
         : LiquidGlassAmbientBackdrop(forcePaint: true, child: child);
 

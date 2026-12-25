@@ -122,10 +122,12 @@ final appRouter = GoRouter(
     ),
     GoRoute(
       path: '/campus-map',
+      name: '/campus-map',
       builder: (context, state) => const CampusMapPage(),
     ),
     GoRoute(
       path: '/shuttle',
+      name: '/shuttle',
       builder: (context, state) => const ShuttlePage(),
     ),
     GoRoute(
@@ -134,6 +136,7 @@ final appRouter = GoRouter(
     ),
     GoRoute(
       path: '/quzhi-scan',
+      name: '/quzhi-scan',
       builder: (context, state) => const QuzhiQrScanPage(),
     ),
   ],

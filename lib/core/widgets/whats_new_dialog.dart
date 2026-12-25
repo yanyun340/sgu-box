@@ -21,6 +21,7 @@ class WhatsNewDialog {
     bool markSeenOnClose = true,
   }) async {
     final p = context.palette;
+    var openHistory = false;
 
     await showDialog<void>(
       context: context,
@@ -116,8 +117,8 @@ class WhatsNewDialog {
                     Expanded(
                       child: OutlinedButton(
                         onPressed: () {
+                          openHistory = true;
                           Navigator.pop(ctx);
-                          showHistorySheet(context);
                         },
                         child: const Text('全部记录'),
                       ),
@@ -139,6 +140,10 @@ class WhatsNewDialog {
 
     if (markSeenOnClose) {
       await ChangelogService.markVersionSeen(release.version);
+    }
+    // 串行等待历史记录弹窗关闭后再返回，防止启动流程中 UpdateDialog 叠弹在历史记录上方
+    if (openHistory && context.mounted) {
+      await showHistorySheet(context);
     }
   }
 

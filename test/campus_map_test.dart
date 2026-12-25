@@ -10,8 +10,10 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:sgu_box/core/motion/app_page_transitions.dart';
 import 'package:sgu_box/core/services/launch_service.dart';
 import 'package:sgu_box/core/theme/app_theme.dart';
+import 'package:sgu_box/core/widgets/liquid_glass.dart';
 import 'package:sgu_box/features/campus_guide/data/sgu_campus_guide_data.dart';
 import 'package:sgu_box/features/campus_map/data/cached_tile_provider.dart';
 import 'package:sgu_box/features/campus_map/data/campus_location_service.dart';
@@ -929,6 +931,66 @@ void main() {
       expect(stopMarkers.length, ShuttleStop.stops.length);
       expect(stopMarkers.every((m) => m.key is ValueKey<String>), isTrue);
       expect(stopMarkers.every((m) => m.child is RepaintBoundary), isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    testWidgets('经由全局路由进入校园地图时豁免活态 GLSL 背板且关闭浮层棱镜追光', (tester) async {
+      final navKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            navigatorKey: navKey,
+            theme: AppTheme.light().copyWith(
+              pageTransitionsTheme: const PageTransitionsTheme(
+                builders: {
+                  TargetPlatform.android: AppParallaxPageTransitionsBuilder(),
+                  TargetPlatform.iOS: AppParallaxPageTransitionsBuilder(),
+                  TargetPlatform.windows: AppParallaxPageTransitionsBuilder(),
+                  TargetPlatform.macOS: AppParallaxPageTransitionsBuilder(),
+                  TargetPlatform.linux: AppParallaxPageTransitionsBuilder(),
+                },
+              ),
+            ),
+            routes: {
+              '/': (_) => const LiquidGlassAmbientBackdrop(
+                    forcePaint: true,
+                    child: Scaffold(body: Text('RootShell')),
+                  ),
+              '/campus-map': (_) => const MediaQuery(
+                    data: MediaQueryData(
+                      size: Size(390, 844),
+                      disableAnimations: true,
+                    ),
+                    child: CampusMapPage(),
+                  ),
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+
+      navKey.currentState!.pushNamed('/campus-map');
+      await tester.pumpAndSettle();
+
+      // 地图路由豁免外层 LiquidGlassAmbientBackdrop（不额外挂载全屏 30fps Shader）
+      expect(
+        find.ancestor(
+          of: find.byType(CampusMapPage),
+          matching: find.byType(LiquidGlassAmbientBackdrop),
+        ),
+        findsNothing,
+      );
+      // 地图页内所有 LiquidGlassSurface 均关闭 120Hz 棱镜追光
+      final mapSurfaces = tester.widgetList<LiquidGlassSurface>(
+        find.descendant(
+          of: find.byType(CampusMapPage),
+          matching: find.byType(LiquidGlassSurface),
+        ),
+      );
+      expect(mapSurfaces, isNotEmpty);
+      expect(mapSurfaces.every((s) => !s.enablePrismTrack), isTrue);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();

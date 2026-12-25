@@ -100,18 +100,19 @@ class CachedDiskTileProvider extends TileProvider {
     required this.layerKey,
     Dio? dio,
     Future<String?> Function()? cacheDirResolver,
-  })  : _dio = dio ??
-            Dio(
-              BaseOptions(
-                connectTimeout: const Duration(seconds: 6),
-                receiveTimeout: const Duration(seconds: 8),
-                responseType: ResponseType.bytes,
-                headers: const {
-                  'User-Agent': 'Mozilla/5.0 (Linux; Android 14) SGUBox/1.3',
-                },
-              ),
-            ),
+  })  : _dio = dio ?? _sharedDefaultDio,
         _cacheDirResolver = cacheDirResolver;
+
+  static final Dio _sharedDefaultDio = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 6),
+      receiveTimeout: const Duration(seconds: 8),
+      responseType: ResponseType.bytes,
+      headers: const {
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 14) SGUBox/1.3',
+      },
+    ),
+  );
 
   final String layerKey;
   final Dio _dio;

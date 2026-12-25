@@ -395,6 +395,7 @@ class _ShuttlePageState extends State<ShuttlePage>
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.dark,
       child: Scaffold(
+      backgroundColor: p.canvas,
       body: Stack(
         children: [
           // 1. 校园小白车候车站点地图（RepaintBoundary 隔离浮层；禁用全屏右滑返回）
@@ -637,6 +638,7 @@ class _ShuttlePageState extends State<ShuttlePage>
                     borderRadius: BorderRadius.circular(22),
                     padding: const EdgeInsets.all(14),
                     useBackdropBlur: false,
+                    enablePrismTrack: false,
                     color: isDark
                         ? const Color(0xE6151C2B)
                         : const Color(0xF0FFFFFF),

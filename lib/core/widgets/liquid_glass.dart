@@ -193,10 +193,13 @@ class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
     final mq = MediaQuery.maybeOf(context);
     final reduceMotion = mq?.disableAnimations ?? false;
     final highContrast = mq?.highContrast ?? false;
+    final tickerEnabled = TickerMode.valuesOf(context).enabled;
     final nested =
         !widget.forcePaint && _LiquidGlassBackdropScope.isActive(context);
-    // 任意处于激活状态的顶层/独立页面背板均持有全局共享 30fps 时钟（单实例引用计数，不重复创建 Timer）
+    // 仅处于可见激活路由（tickerEnabled=true）的背板持有全局共享 30fps 时钟，
+    // 被不透明二级页（地图/相机等）遮挡时自动释放并休眠。
     final shouldHold = !_isTestBinding &&
+        tickerEnabled &&
         p.liquidGlassEnabled &&
         !highContrast &&
         !reduceMotion &&
