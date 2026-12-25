@@ -16,7 +16,78 @@ enum _HomeworkTab {
   expired,
 }
 
-/// 学习通原生只读作业中心（四态分组 + 6h 离线缓存 + 无白屏错误保底）
+/// 按课程聚合后的作业分组模型
+class ChaoxingHomeworkCourseGroup {
+  const ChaoxingHomeworkCourseGroup({
+    required this.courseKey,
+    required this.courseName,
+    required this.items,
+    required this.nearestMinutes,
+    required this.nearestLeftText,
+    required this.hasUrgentDue,
+  });
+
+  final String courseKey;
+  final String courseName;
+  final List<ChaoxingHomeworkItem> items;
+  final int nearestMinutes;
+  final String nearestLeftText;
+  final bool hasUrgentDue;
+}
+
+/// 将筛选后的作业按课程聚合为收纳分组
+List<ChaoxingHomeworkCourseGroup> groupHomeworkByCourse(
+  List<ChaoxingHomeworkItem> items, {
+  required bool sortByUrgency,
+}) {
+  if (items.isEmpty) return const [];
+
+  final grouped = <String, List<ChaoxingHomeworkItem>>{};
+  for (final item in items) {
+    final normalizedCourse = item.courseName.trim();
+    final key = normalizedCourse.isNotEmpty ? normalizedCourse : '未分类课程';
+    grouped.putIfAbsent(key, () => <ChaoxingHomeworkItem>[]).add(item);
+  }
+
+  final groups = grouped.entries.map((entry) {
+    final list = List<ChaoxingHomeworkItem>.from(entry.value);
+    if (sortByUrgency) {
+      list.sort((a, b) => a.leftMinutes.compareTo(b.leftMinutes));
+    }
+    var nearestMin = ChaoxingHomeworkItem.maxLeftMinutes;
+    var nearestText = '';
+    var hasUrgent = false;
+    for (final it in list) {
+      if (it.isDueToday) hasUrgent = true;
+      if (!it.isDone && !it.isExpired && it.leftMinutes < nearestMin) {
+        nearestMin = it.leftMinutes;
+        nearestText = it.leftText;
+      }
+    }
+    return ChaoxingHomeworkCourseGroup(
+      courseKey: entry.key,
+      courseName: entry.key,
+      items: List.unmodifiable(list),
+      nearestMinutes: nearestMin,
+      nearestLeftText: nearestText,
+      hasUrgentDue: hasUrgent,
+    );
+  }).toList();
+
+  groups.sort((a, b) {
+    if (sortByUrgency) {
+      final byUrgency = a.nearestMinutes.compareTo(b.nearestMinutes);
+      if (byUrgency != 0) return byUrgency;
+    }
+    final byCount = b.items.length.compareTo(a.items.length);
+    if (byCount != 0) return byCount;
+    return a.courseName.compareTo(b.courseName);
+  });
+
+  return groups;
+}
+
+/// 学习通原生只读作业中心（四态分组 + 按课程收纳分类 + 6h 离线缓存 + 无白屏错误保底）
 class ChaoxingHomeworkPage extends ConsumerStatefulWidget {
   const ChaoxingHomeworkPage({super.key});
 
@@ -27,6 +98,8 @@ class ChaoxingHomeworkPage extends ConsumerStatefulWidget {
 
 class _ChaoxingHomeworkPageState extends ConsumerState<ChaoxingHomeworkPage> {
   _HomeworkTab _tab = _HomeworkTab.todo;
+  bool _groupByCourse = true;
+  final Set<String> _expandedCourses = <String>{};
 
   @override
   void initState() {
@@ -153,6 +226,30 @@ class _ChaoxingHomeworkPageState extends ConsumerState<ChaoxingHomeworkPage> {
     );
     final summary = ChaoxingHomeworkSummary.fromItems(effectiveItems);
     final items = _filteredItems(effectiveItems);
+    final sortByUrgency =
+        _tab == _HomeworkTab.todo || _tab == _HomeworkTab.today;
+    final courseGroups = _groupByCourse
+        ? groupHomeworkByCourse(items, sortByUrgency: sortByUrgency)
+        : const <ChaoxingHomeworkCourseGroup>[];
+    final allExpanded = courseGroups.isNotEmpty &&
+        courseGroups.every((g) => _expandedCourses.contains(g.courseKey));
+
+    void openDetail(ChaoxingHomeworkItem item) {
+      HapticFeedback.selectionClick();
+      context.push(
+        '/chaoxing/homework/detail',
+        extra: rawByKey[item.key] ?? item,
+      );
+    }
+
+    void openManualActions(ChaoxingHomeworkItem item) {
+      final rawItem = rawByKey[item.key] ?? item;
+      _showManualOverrideActions(
+        rawItem,
+        dashboard.hasManualOverride('cx_hw_${item.key}'),
+        item.isDone,
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -225,6 +322,32 @@ class _ChaoxingHomeworkPageState extends ConsumerState<ChaoxingHomeworkPage> {
                 setState(() => _tab = next);
               },
             ),
+            if (items.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              _ViewModeBar(
+                groupByCourse: _groupByCourse,
+                courseCount: courseGroups.length,
+                allExpanded: allExpanded,
+                onToggleGroupMode: (grouped) {
+                  HapticFeedback.selectionClick();
+                  setState(() => _groupByCourse = grouped);
+                },
+                onToggleExpandAll: () {
+                  HapticFeedback.selectionClick();
+                  setState(() {
+                    if (allExpanded) {
+                      for (final g in courseGroups) {
+                        _expandedCourses.remove(g.courseKey);
+                      }
+                    } else {
+                      for (final g in courseGroups) {
+                        _expandedCourses.add(g.courseKey);
+                      }
+                    }
+                  });
+                },
+              ),
+            ],
             const SizedBox(height: 12),
             if (state.isLoading && !snap.hasItems)
               const Padding(
@@ -238,6 +361,30 @@ class _ChaoxingHomeworkPageState extends ConsumerState<ChaoxingHomeworkPage> {
               )
             else if (items.isEmpty)
               _EmptyTabCard(tab: _tab)
+            else if (_groupByCourse)
+              for (var i = 0; i < courseGroups.length; i++) ...[
+                if (i > 0) const SizedBox(height: 10),
+                _CourseHomeworkFolderCard(
+                  group: courseGroups[i],
+                  tab: _tab,
+                  expanded: _expandedCourses.contains(courseGroups[i].courseKey),
+                  hasManualOverride: (item) =>
+                      dashboard.hasManualOverride('cx_hw_${item.key}'),
+                  onToggle: () {
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      final key = courseGroups[i].courseKey;
+                      if (_expandedCourses.contains(key)) {
+                        _expandedCourses.remove(key);
+                      } else {
+                        _expandedCourses.add(key);
+                      }
+                    });
+                  },
+                  onTapItem: openDetail,
+                  onLongPressItem: openManualActions,
+                ),
+              ]
             else
               for (var i = 0; i < items.length; i++) ...[
                 if (i > 0) const SizedBox(height: 10),
@@ -245,21 +392,8 @@ class _ChaoxingHomeworkPageState extends ConsumerState<ChaoxingHomeworkPage> {
                   item: items[i],
                   isManualOverride:
                       dashboard.hasManualOverride('cx_hw_${items[i].key}'),
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    context.push(
-                      '/chaoxing/homework/detail',
-                      extra: rawByKey[items[i].key] ?? items[i],
-                    );
-                  },
-                  onLongPress: () {
-                    final rawItem = rawByKey[items[i].key] ?? items[i];
-                    _showManualOverrideActions(
-                      rawItem,
-                      dashboard.hasManualOverride('cx_hw_${items[i].key}'),
-                      items[i].isDone,
-                    );
-                  },
+                  onTap: () => openDetail(items[i]),
+                  onLongPress: () => openManualActions(items[i]),
                 ),
               ],
           ],
@@ -510,6 +644,480 @@ class _TabFilterBar extends StatelessWidget {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _ViewModeBar extends StatelessWidget {
+  const _ViewModeBar({
+    required this.groupByCourse,
+    required this.courseCount,
+    required this.allExpanded,
+    required this.onToggleGroupMode,
+    required this.onToggleExpandAll,
+  });
+
+  final bool groupByCourse;
+  final int courseCount;
+  final bool allExpanded;
+  final ValueChanged<bool> onToggleGroupMode;
+  final VoidCallback onToggleExpandAll;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Row(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: p.surfaceMuted,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _ViewModePill(
+                label: '按课程',
+                icon: Icons.folder_outlined,
+                selected: groupByCourse,
+                onTap: () => onToggleGroupMode(true),
+              ),
+              _ViewModePill(
+                label: '平铺',
+                icon: Icons.view_agenda_outlined,
+                selected: !groupByCourse,
+                onTap: () => onToggleGroupMode(false),
+              ),
+            ],
+          ),
+        ),
+        const Spacer(),
+        if (groupByCourse && courseCount > 0) ...[
+          Text(
+            '$courseCount 门课程',
+            style: TextStyle(
+              fontSize: 12,
+              color: p.textTertiary,
+            ),
+          ),
+          if (courseCount > 1) ...[
+            const SizedBox(width: 6),
+            TextButton(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: onToggleExpandAll,
+              child: Text(
+                allExpanded ? '全部收起' : '全部展开',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: p.primary,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+}
+
+class _ViewModePill extends StatelessWidget {
+  const _ViewModePill({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected ? p.surface : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 14,
+              color: selected ? p.primary : p.textSecondary,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? p.primary : p.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CourseHomeworkFolderCard extends StatelessWidget {
+  const _CourseHomeworkFolderCard({
+    required this.group,
+    required this.tab,
+    required this.expanded,
+    required this.hasManualOverride,
+    required this.onToggle,
+    required this.onTapItem,
+    required this.onLongPressItem,
+  });
+
+  final ChaoxingHomeworkCourseGroup group;
+  final _HomeworkTab tab;
+  final bool expanded;
+  final bool Function(ChaoxingHomeworkItem) hasManualOverride;
+  final VoidCallback onToggle;
+  final ValueChanged<ChaoxingHomeworkItem> onTapItem;
+  final ValueChanged<ChaoxingHomeworkItem> onLongPressItem;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isDark = context.isDark;
+
+    final (Color accentBg, Color accentFg) = switch (tab) {
+      _HomeworkTab.todo when group.hasUrgentDue => (
+          isDark ? const Color(0xFF3F1D24) : const Color(0xFFFEE2E2),
+          isDark ? const Color(0xFFFCA5A5) : AppColors.danger,
+        ),
+      _HomeworkTab.today => (
+          isDark ? const Color(0xFF3F1D24) : const Color(0xFFFEE2E2),
+          isDark ? const Color(0xFFFCA5A5) : AppColors.danger,
+        ),
+      _HomeworkTab.done => (
+          isDark ? const Color(0xFF133834) : const Color(0xFFCCFBF1),
+          isDark ? const Color(0xFF5EEAD4) : AppColors.accent,
+        ),
+      _HomeworkTab.expired => (p.surfaceMuted, p.textSecondary),
+      _ => (p.primarySoft, p.primary),
+    };
+
+    final subtitle = () {
+      final countPart = '${group.items.length} 项作业';
+      if ((tab == _HomeworkTab.todo || tab == _HomeworkTab.today) &&
+          group.nearestLeftText.isNotEmpty) {
+        return '$countPart · 最近 ${group.nearestLeftText}';
+      }
+      return countPart;
+    }();
+
+    return TactileCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        children: [
+          InkWell(
+            onTap: onToggle,
+            borderRadius: expanded
+                ? const BorderRadius.vertical(top: Radius.circular(18))
+                : BorderRadius.circular(18),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+              child: Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: accentBg,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      expanded
+                          ? Icons.folder_open_rounded
+                          : Icons.folder_rounded,
+                      size: 19,
+                      color: accentFg,
+                    ),
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          group.courseName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: group.hasUrgentDue &&
+                                    (tab == _HomeworkTab.todo ||
+                                        tab == _HomeworkTab.today)
+                                ? accentFg
+                                : p.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: accentBg,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '${group.items.length}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: accentFg,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  AnimatedRotation(
+                    turns: expanded ? 0.5 : 0.0,
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    child: Icon(
+                      Icons.expand_more_rounded,
+                      size: 20,
+                      color: p.textTertiary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: expanded
+                ? Column(
+                    children: [
+                      Divider(
+                        height: 1,
+                        thickness: 0.7,
+                        color: p.border.withValues(alpha: 0.75),
+                      ),
+                      for (var i = 0; i < group.items.length; i++) ...[
+                        if (i > 0)
+                          Divider(
+                            height: 1,
+                            thickness: 0.5,
+                            indent: 14,
+                            endIndent: 14,
+                            color: p.border.withValues(alpha: 0.45),
+                          ),
+                        _CourseHomeworkRow(
+                          item: group.items[i],
+                          isManualOverride: hasManualOverride(group.items[i]),
+                          onTap: () => onTapItem(group.items[i]),
+                          onLongPress: () => onLongPressItem(group.items[i]),
+                        ),
+                      ],
+                    ],
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CourseHomeworkRow extends StatelessWidget {
+  const _CourseHomeworkRow({
+    required this.item,
+    required this.isManualOverride,
+    required this.onTap,
+    required this.onLongPress,
+  });
+
+  final ChaoxingHomeworkItem item;
+  final bool isManualOverride;
+  final VoidCallback onTap;
+  final VoidCallback onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isDark = context.isDark;
+
+    final (Color badgeBg, Color badgeFg, String badgeText) = () {
+      if (item.isDone) {
+        return (
+          isDark ? const Color(0xFF133834) : const Color(0xFFCCFBF1),
+          isDark ? const Color(0xFF5EEAD4) : AppColors.accent,
+          item.statusText.isNotEmpty ? item.statusText : '已提交',
+        );
+      }
+      if (item.isExpired) {
+        return (
+          p.surfaceMuted,
+          p.textTertiary,
+          item.leftText.isNotEmpty ? item.leftText : '已截止',
+        );
+      }
+      if (item.isDueToday) {
+        return (
+          isDark ? const Color(0xFF3F1D24) : const Color(0xFFFEE2E2),
+          isDark ? const Color(0xFFFCA5A5) : AppColors.danger,
+          item.leftText.isNotEmpty ? item.leftText : '24h内截止',
+        );
+      }
+      return (
+        p.primarySoft,
+        p.primary,
+        item.leftText.isNotEmpty
+            ? item.leftText
+            : (item.statusText.isNotEmpty ? item.statusText : '未提交'),
+      );
+    }();
+
+    return InkWell(
+      onTap: onTap,
+      onLongPress: onLongPress,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        child: Row(
+          children: [
+            Icon(
+              item.kind == ChaoxingHomeworkKind.exam
+                  ? Icons.quiz_outlined
+                  : Icons.description_outlined,
+              size: 16,
+              color: item.kind == ChaoxingHomeworkKind.exam
+                  ? (isDark ? const Color(0xFFFCD34D) : AppColors.warning)
+                  : p.textSecondary,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      height: 1.3,
+                      color: item.isExpired ? p.textSecondary : p.textPrimary,
+                    ),
+                  ),
+                  if (isManualOverride ||
+                      (item.statusText.isNotEmpty &&
+                          item.statusText != badgeText)) ...[
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (isManualOverride)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? const Color(0xFF3C2B16)
+                                  : const Color(0xFFFEF3C7),
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(
+                                color: (isDark
+                                        ? const Color(0xFFFCD34D)
+                                        : const Color(0xFFD97706))
+                                    .withValues(alpha: 0.35),
+                                width: 0.7,
+                              ),
+                            ),
+                            child: Text(
+                              '手动标记',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: isDark
+                                    ? const Color(0xFFFCD34D)
+                                    : const Color(0xFFB45309),
+                              ),
+                            ),
+                          ),
+                        if (item.statusText.isNotEmpty &&
+                            item.statusText != badgeText)
+                          Text(
+                            item.statusText,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: p.textTertiary,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+              decoration: BoxDecoration(
+                color: badgeBg,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                badgeText,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: badgeFg,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 16,
+              color: p.textTertiary,
+            ),
+          ],
+        ),
       ),
     );
   }
