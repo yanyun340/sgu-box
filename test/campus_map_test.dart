@@ -19,6 +19,7 @@ import 'package:sgu_box/features/campus_map/data/cached_tile_provider.dart';
 import 'package:sgu_box/features/campus_map/data/campus_location_service.dart';
 import 'package:sgu_box/features/campus_map/data/sgu_campus_pois.dart';
 import 'package:sgu_box/features/campus_map/presentation/campus_map_page.dart';
+import 'package:sgu_box/features/laundry/domain/laundry_machine.dart';
 import 'package:sgu_box/features/shuttle/data/shuttle_live_service.dart';
 import 'package:sgu_box/features/shuttle/presentation/live_shuttle_marker.dart';
 import 'package:sgu_box/features/shuttle/presentation/shuttle_page.dart';
@@ -32,8 +33,84 @@ void main() {
         expect(poi.name, isNotEmpty);
         expect(ids.add(poi.id), isTrue, reason: '重复 POI ID: ${poi.id}');
         expect(poi.location.latitude, inInclusiveRange(24.75, 24.85));
-        expect(poi.location.longitude, inInclusiveRange(113.58, 113.72));
+        expect(poi.location.longitude, inInclusiveRange(113.55, 113.72));
       }
+    });
+
+    test('多校区（黄田坝 / 韩家山 / 十里亭）坐标纠偏、楼栋检索与洗衣房联动', () {
+      // 黄田坝中心与洗衣房坐标均纠偏至惠民北路 64 号真实位置（非韩家山）
+      expect(SguCampusPois.huangtianbaCenter.latitude, inInclusiveRange(24.811, 24.814));
+      expect(SguCampusPois.huangtianbaCenter.longitude, inInclusiveRange(113.589, 113.592));
+      expect(LaundryCampus.huangtianba.lat, inInclusiveRange(24.811, 24.814));
+      expect(LaundryCampus.huangtianba.lng, inInclusiveRange(113.589, 113.592));
+
+      // 黄田坝 4 栋学生公寓均精准定位并关联黄田坝洗衣房
+      for (final dormId in [
+        'htb_dorm_6',
+        'htb_dorm_9',
+        'htb_dorm_10',
+        'htb_dorm_12',
+      ]) {
+        final poi = SguCampusPois.all.firstWhere((p) => p.id == dormId);
+        expect(poi.campus, MapCampus.huangtianba);
+        expect(poi.campus.laundryCampus, LaundryCampus.huangtianba);
+        expect(poi.laundryBuilding, '黄田坝');
+        expect(poi.location.latitude, inInclusiveRange(24.811, 24.814));
+        expect(poi.location.longitude, inInclusiveRange(113.589, 113.592));
+      }
+
+      // 黄田坝校门、球场、继续教育学院、快递点、实景楼栋与按需便民设施均可检索
+      for (final keyword in [
+        '黄田坝校区西门',
+        '黄田坝校区篮球场',
+        '黄田坝校区东北门',
+        '继续教育学院',
+        '黄田坝快递',
+        '圆通快递',
+        '黄田坝1栋',
+        '黄田坝5栋',
+        '黄田坝8栋',
+        '黄田坝14栋',
+        '黄田坝15栋',
+        '黄田坝卫生间',
+        '黄田坝停车场',
+      ]) {
+        expect(
+          SguCampusPois.filter(query: keyword)
+              .any((p) => p.campus == MapCampus.huangtianba),
+          isTrue,
+          reason: '应能搜索到黄田坝地标: $keyword',
+        );
+      }
+      expect(
+        SguCampusPois.all
+            .firstWhere((p) => p.id == 'htb_express_yto')
+            .isExpressPoint,
+        isTrue,
+      );
+
+      // 韩家山校区（大学路 26 号）与十里亭校区（支持「十里坪」容错搜索）
+      expect(
+        SguCampusPois.filter(query: '韩家山')
+            .any((p) => p.id == 'hanjiashan_campus'),
+        isTrue,
+      );
+      expect(
+        SguCampusPois.filter(query: '大学路26号')
+            .any((p) => p.campus == MapCampus.hanjiashan),
+        isTrue,
+      );
+      expect(MapCampus.hanjiashan.laundryCampus, isNull);
+
+      for (final keyword in ['十里亭', '十里坪', '前进路48号', '韶关医学院']) {
+        expect(
+          SguCampusPois.filter(query: keyword)
+              .any((p) => p.campus == MapCampus.shiliting),
+          isTrue,
+          reason: '应能搜索到十里亭校区地标: $keyword',
+        );
+      }
+      expect(MapCampus.shiliting.laundryCampus, isNull);
     });
 
     test('官方地图补全建筑（小球馆、蔡志明楼、才德楼、敏思楼等）可检索', () {
@@ -991,6 +1068,89 @@ void main() {
       );
       expect(mapSurfaces, isNotEmpty);
       expect(mapSurfaces.every((s) => !s.enablePrismTrack), isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    testWidgets('多校区悬浮选择器可切换黄田坝与十里亭且不增加 BackdropFilter', (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: const MediaQuery(
+              data: MediaQueryData(
+                size: Size(390, 844),
+                disableAnimations: true,
+              ),
+              child: CampusMapPage(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final toggle = find.byKey(const ValueKey<String>('campus_picker_toggle'));
+      expect(toggle, findsOneWidget);
+      expect(
+        find.descendant(of: toggle, matching: find.text('本校区')),
+        findsOneWidget,
+      );
+
+      // 展开多校区选择面板：4 个校区全部可见，且全页仍严格只有 1 处 BackdropFilter
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('campus_picker_popover')),
+        findsOneWidget,
+      );
+      for (final campus in MapCampus.values) {
+        expect(
+          find.byKey(ValueKey<String>('campus_option_${campus.id}')),
+          findsOneWidget,
+        );
+      }
+      expect(find.byType(BackdropFilter), findsOneWidget);
+
+      // 切换至黄田坝校区：面板自动收起，按钮更新为「黄田坝」，detail 档位展开宿舍楼标
+      await tester.tap(
+        find.byKey(const ValueKey<String>('campus_option_huangtianba')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('campus_picker_popover')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: toggle, matching: find.text('黄田坝')),
+        findsOneWidget,
+      );
+      final htbMarkers =
+          tester.widget<MarkerLayer>(find.byType(MarkerLayer)).markers;
+      expect(
+        htbMarkers.any((m) => m.key == const ValueKey<String>('poi_htb_dorm_10')),
+        isTrue,
+      );
+
+      // 再切换至十里亭校区
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('campus_option_shiliting')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: toggle, matching: find.text('十里亭')),
+        findsOneWidget,
+      );
+      final sltMarkers =
+          tester.widget<MarkerLayer>(find.byType(MarkerLayer)).markers;
+      expect(
+        sltMarkers.any(
+          (m) => m.key == const ValueKey<String>('poi_shiliting_campus'),
+        ),
+        isTrue,
+      );
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();

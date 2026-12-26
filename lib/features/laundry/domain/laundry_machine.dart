@@ -3,7 +3,7 @@ import 'package:flutter/foundation.dart';
 /// 韶关学院校区坐标预设（用于 C+服务端 NearList 接口）
 enum LaundryCampus {
   main('main', '本校区', 113.674, 24.777),
-  huangtianba('huangtianba', '黄田坝', 113.61094665527344, 24.804460525512695);
+  huangtianba('huangtianba', '黄田坝', 113.59055, 24.81255);
 
   const LaundryCampus(this.id, this.label, this.lng, this.lat);
 

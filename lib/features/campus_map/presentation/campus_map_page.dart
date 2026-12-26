@@ -11,7 +11,6 @@ import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/liquid_glass.dart';
 import '../../../core/widgets/tactile_card.dart';
-import '../../laundry/domain/laundry_machine.dart';
 import '../../laundry/presentation/laundry_controller.dart';
 import '../../shuttle/data/shuttle_live_service.dart';
 import '../../shuttle/presentation/live_shuttle_marker.dart';
@@ -48,8 +47,9 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
   bool _isSatellite = false;
   bool _showLiveShuttle = false;
   bool _isLocating = false;
+  bool _showCampusPicker = false;
   CampusLocationFix? _userLocation;
-  LaundryCampus _activeCampus = LaundryCampus.main;
+  MapCampus _activeCampus = MapCampus.main;
   CampusPoiCategory? _selectedCategory;
   String _query = '';
   CampusPoi? _selectedPoi;
@@ -70,6 +70,20 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
     if (zoom < _basePoiRevealZoom) return 0;
     if (zoom < SguCampusPois.detailRevealZoom) return 1;
     return 2;
+  }
+
+  static MapCampus? _detectCampusNear(LatLng center) {
+    MapCampus? closest;
+    double minMeters = double.infinity;
+    for (final campus in MapCampus.values) {
+      final radius = campus == MapCampus.main ? 1800.0 : 900.0;
+      final meters = CampusLocationService.distanceMeters(center, campus.center);
+      if (meters <= radius && meters < minMeters) {
+        minMeters = meters;
+        closest = campus;
+      }
+    }
+    return closest;
   }
 
   @override
@@ -184,7 +198,7 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
 
   void _animatedMove(LatLng destLocation, double destZoom) {
     final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
-    final clampedZoom = destZoom.clamp(13.0, 18.5);
+    final clampedZoom = destZoom.clamp(11.5, 18.5);
     if (reduceMotion) {
       _mapController.move(destLocation, clampedZoom);
       return;
@@ -228,17 +242,14 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
     controller.forward();
   }
 
-  void _switchCampus(LaundryCampus campus) {
+  void _switchCampus(MapCampus campus) {
     HapticFeedback.selectionClick();
     setState(() {
       _activeCampus = campus;
       _selectedPoi = null;
+      _showCampusPicker = false;
     });
-    if (campus == LaundryCampus.main) {
-      _animatedMove(SguCampusPois.mainCampusCenter, 16.0);
-    } else {
-      _animatedMove(SguCampusPois.huangtianbaCenter, 16.5);
-    }
+    _animatedMove(campus.center, campus.defaultZoom);
   }
 
   void _selectPoi(CampusPoi poi) {
@@ -247,6 +258,7 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
     setState(() {
       _selectedPoi = poi;
       _activeCampus = poi.campus;
+      _showCampusPicker = false;
     });
     _animatedMove(poi.location, 17.2);
   }
@@ -295,9 +307,10 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
 
   Future<void> _openDormLaundry(CampusPoi poi) async {
     final building = poi.laundryBuilding;
-    if (building == null) return;
+    final laundryCampus = poi.campus.laundryCampus;
+    if (building == null || laundryCampus == null) return;
     final ctrl = ref.read(laundryProvider.notifier);
-    await ctrl.selectCampus(poi.campus);
+    await ctrl.selectCampus(laundryCampus);
     await ctrl.selectBuilding(building);
     if (mounted) {
       context.push('/laundry');
@@ -416,7 +429,7 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                 options: MapOptions(
                   initialCenter: SguCampusPois.mainCampusCenter,
                   initialZoom: 15.5,
-                  minZoom: 13.0,
+                  minZoom: 11.5,
                   maxZoom: 18.5,
                   interactionOptions: const InteractionOptions(
                     flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
@@ -425,16 +438,29 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                     final z = camera.zoom;
                     final prevTier = _zoomTierFor(_currentZoom);
                     final nextTier = _zoomTierFor(z);
-                    if (prevTier != nextTier) {
-                      setState(() => _currentZoom = z);
+                    final isFlying = _flyController?.isAnimating ?? false;
+                    final detectedCampus =
+                        isFlying ? null : _detectCampusNear(camera.center);
+                    final campusChanged = detectedCampus != null &&
+                        detectedCampus != _activeCampus;
+                    if (prevTier != nextTier || campusChanged) {
+                      setState(() {
+                        _currentZoom = z;
+                        if (campusChanged) {
+                          _activeCampus = detectedCampus;
+                        }
+                      });
                     } else {
                       _currentZoom = z;
                     }
                   },
                   onTap: (_, __) {
                     _searchFocus.unfocus();
-                    if (_selectedPoi != null) {
-                      setState(() => _selectedPoi = null);
+                    if (_selectedPoi != null || _showCampusPicker) {
+                      setState(() {
+                        _selectedPoi = null;
+                        _showCampusPicker = false;
+                      });
                     }
                   },
                 ),
@@ -580,13 +606,21 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                           child: TextField(
                             controller: _searchCtrl,
                             focusNode: _searchFocus,
-                            onChanged: (v) => setState(() => _query = v),
+                            onTap: () {
+                              if (_showCampusPicker) {
+                                setState(() => _showCampusPicker = false);
+                              }
+                            },
+                            onChanged: (v) => setState(() {
+                              _query = v;
+                              _showCampusPicker = false;
+                            }),
                             style: TextStyle(
                               fontSize: 14.5,
                               color: p.textPrimary,
                             ),
                             decoration: InputDecoration(
-                              hintText: '搜索教学楼、学院、食堂、卫生间或停车场…',
+                              hintText: '搜索教学楼、学院、黄田坝、十里亭或食堂…',
                               hintStyle: TextStyle(
                                 fontSize: 14,
                                 color: p.textTertiary,
@@ -629,7 +663,10 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                           label: '全部 ($_regularPoiCount)',
                           selected: _selectedCategory == null,
                           color: p.primary,
-                          onTap: () => setState(() => _selectedCategory = null),
+                          onTap: () => setState(() {
+                            _selectedCategory = null;
+                            _showCampusPicker = false;
+                          }),
                         ),
                         const SizedBox(width: 6),
                         ...CampusPoiCategory.values.map(
@@ -643,6 +680,7 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                               onTap: () => setState(() {
                                 _selectedCategory =
                                     _selectedCategory == cat ? null : cat;
+                                _showCampusPicker = false;
                               }),
                             ),
                           ),
@@ -800,14 +838,16 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                 ),
                 const SizedBox(height: 8),
                 _FloatingMapButton(
+                  key: const ValueKey<String>('campus_picker_toggle'),
                   isDark: isDark,
-                  icon: Icons.swap_horiz_rounded,
-                  label: _activeCampus == LaundryCampus.main ? '黄田坝' : '本校区',
-                  onTap: () => _switchCampus(
-                    _activeCampus == LaundryCampus.main
-                        ? LaundryCampus.huangtianba
-                        : LaundryCampus.main,
-                  ),
+                  icon: Icons.location_city_rounded,
+                  label: _activeCampus.shortLabel,
+                  active: _showCampusPicker,
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    _searchFocus.unfocus();
+                    setState(() => _showCampusPicker = !_showCampusPicker);
+                  },
                 ),
                 const SizedBox(height: 8),
                 _GlassBar(
@@ -860,6 +900,30 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
           ),
         ),
 
+          // 3.5 多校区飞镜选择悬浮面板（零新增 BackdropFilter，锁定 120fps）
+          if (!showSearchDropdown)
+            Positioned(
+              right: 76,
+              top: MediaQuery.paddingOf(context).top + 112,
+              bottom: _selectedPoi != null ? 210 : 88,
+              child: Align(
+                alignment: Alignment.bottomRight,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeOut,
+                  child: !_showCampusPicker
+                      ? const SizedBox.shrink()
+                      : _CampusPickerPopover(
+                          key: const ValueKey<String>('campus_picker_popover'),
+                          isDark: isDark,
+                          activeCampus: _activeCampus,
+                          onSelect: _switchCampus,
+                        ),
+                ),
+              ),
+            ),
+
           // 4. 底部选中地标详情与导航卡片
           Positioned(
             left: 14,
@@ -882,9 +946,11 @@ class _CampusMapPageState extends ConsumerState<CampusMapPage>
                           onClose: () => setState(() => _selectedPoi = null),
                           onOpenAmap: () => _openAmapNavigation(_selectedPoi!),
                           onOpenBaidu: () => _openBaiduNavigation(_selectedPoi!),
-                          onOpenLaundry: _selectedPoi!.laundryBuilding != null
-                              ? () => _openDormLaundry(_selectedPoi!)
-                              : null,
+                          onOpenLaundry:
+                              _selectedPoi!.laundryBuilding != null &&
+                                      _selectedPoi!.campus.laundryCampus != null
+                                  ? () => _openDormLaundry(_selectedPoi!)
+                                  : null,
                           onOpenPrint: _selectedPoi!.category ==
                                   CampusPoiCategory.printing
                               ? _openPrintMiniProgram
@@ -1064,6 +1130,7 @@ class _CategoryPill extends StatelessWidget {
 
 class _FloatingMapButton extends StatelessWidget {
   const _FloatingMapButton({
+    super.key,
     required this.isDark,
     required this.icon,
     required this.label,
@@ -1104,6 +1171,139 @@ class _FloatingMapButton extends StatelessWidget {
                   color: tint ?? p.textSecondary,
                 ),
               ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CampusPickerPopover extends StatelessWidget {
+  const _CampusPickerPopover({
+    super.key,
+    required this.isDark,
+    required this.activeCampus,
+    required this.onSelect,
+  });
+
+  final bool isDark;
+  final MapCampus activeCampus;
+  final ValueChanged<MapCampus> onSelect;
+
+  static Color _accentFor(MapCampus campus, Color primary) {
+    return switch (campus) {
+      MapCampus.main => primary,
+      MapCampus.huangtianba => CampusZone.huangtianba.color,
+      MapCampus.hanjiashan => CampusZone.hanjiashan.color,
+      MapCampus.shiliting => CampusZone.shiliting.color,
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 236),
+      child: _GlassBar(
+        isDark: isDark,
+        borderRadius: 16,
+        child: SingleChildScrollView(
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+                child: Text(
+                  '切换校区',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: p.textTertiary,
+                  ),
+                ),
+              ),
+              for (int i = 0; i < MapCampus.values.length; i++) ...[
+                if (i > 0)
+                  Divider(
+                    height: 1,
+                    indent: 28,
+                    endIndent: 12,
+                    color: p.border,
+                  ),
+                Builder(
+                  builder: (context) {
+                    final campus = MapCampus.values[i];
+                    final selected = campus == activeCampus;
+                    final accent = _accentFor(campus, p.primary);
+                    return InkWell(
+                      key: ValueKey<String>('campus_option_${campus.id}'),
+                      onTap: () => onSelect(campus),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                color: accent,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 9),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    campus.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: selected
+                                          ? FontWeight.w800
+                                          : FontWeight.w600,
+                                      color:
+                                          selected ? accent : p.textPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 1),
+                                  Text(
+                                    campus.address,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      color: p.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (selected) ...[
+                              const SizedBox(width: 6),
+                              Icon(
+                                Icons.check_rounded,
+                                size: 16,
+                                color: accent,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
             ],
           ),
         ),
@@ -1338,7 +1538,9 @@ class _PoiDetailCard extends StatelessWidget {
                         const SizedBox(width: 6),
                         Flexible(
                           child: Text(
-                            '${poi.campus.label} · ${poi.category.label}',
+                            poi.zone.label == poi.campus.shortLabel
+                                ? poi.category.label
+                                : '${poi.campus.shortLabel} · ${poi.category.label}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
