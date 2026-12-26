@@ -27,6 +27,7 @@ class PrismPointerField {
 
   Offset _targetParallax = Offset.zero;
   int _clockHolders = 0;
+  int _transitionSuspendCount = 0;
   bool _inForeground = true;
   Timer? _ambientTimer;
   final Stopwatch _ambientClock = Stopwatch();
@@ -36,6 +37,25 @@ class PrismPointerField {
 
   @visibleForTesting
   int get activeClockHolders => _clockHolders;
+
+  @visibleForTesting
+  int get transitionSuspendCount => _transitionSuspendCount;
+
+  /// 路由转场或返回手势进行中时暂停指针追光广播，避免前后两页卡片在 120Hz 退场期间并发重绘。
+  bool get isSuspendedForTransition => _transitionSuspendCount > 0;
+
+  void beginRouteTransition() {
+    _transitionSuspendCount++;
+    if (_transitionSuspendCount == 1 && strength.value > 0.0) {
+      strength.value = 0.0;
+    }
+  }
+
+  void endRouteTransition() {
+    if (_transitionSuspendCount > 0) {
+      _transitionSuspendCount--;
+    }
+  }
 
   void setTargetParallax(Offset target) {
     _targetParallax = Offset(
@@ -182,12 +202,20 @@ class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
   void _onPointerDown(PointerDownEvent e) {
     _activePointers++;
     _decayCtrl.stop();
+    if (PrismPointerField.instance.isSuspendedForTransition) return;
     PrismPointerField.instance.globalPos.value = e.position;
     _decayCtrl.value = 1.0;
     PrismPointerField.instance.strength.value = 1.0;
   }
 
   void _onPointerMove(PointerMoveEvent e) {
+    if (PrismPointerField.instance.isSuspendedForTransition) {
+      if (_decayCtrl.isAnimating || _decayCtrl.value > 0.0) {
+        _decayCtrl.stop();
+        _decayCtrl.value = 0.0;
+      }
+      return;
+    }
     PrismPointerField.instance.globalPos.value = e.position;
     if (_decayCtrl.value < 0.99) {
       _decayCtrl.value = 1.0;
@@ -197,6 +225,11 @@ class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
 
   void _onPointerEnd() {
     _activePointers = math.max(0, _activePointers - 1);
+    if (PrismPointerField.instance.isSuspendedForTransition) {
+      _decayCtrl.stop();
+      _decayCtrl.value = 0.0;
+      return;
+    }
     if (_activePointers == 0) {
       _decayCtrl.animateBack(0.0, curve: Curves.easeOutCubic);
     }

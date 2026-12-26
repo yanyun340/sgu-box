@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sgu_box/core/motion/app_page_transitions.dart';
 import 'package:sgu_box/core/theme/app_theme.dart';
 import 'package:sgu_box/core/widgets/app_bottom_sheet.dart';
+import 'package:sgu_box/core/widgets/liquid_glass.dart';
 import 'package:sgu_box/core/widgets/telegram_floating_nav_bar.dart';
 
 Future<void> _sendBackGesture(
@@ -132,7 +133,8 @@ void main() {
       expect(find.byKey(const Key('second_page')), findsOneWidget);
     });
 
-    testWidgets('Android 预测性返回拖动时整页缩为圆角悬浮卡片，取消回弹、提交果断滑出', (tester) async {
+    testWidgets('Android 预测性返回 1:1 跟手水平右滑，取消回弹、提交无缝衔接零跳变',
+        (tester) async {
       await tester.binding.setSurfaceSize(const Size(400, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -184,26 +186,28 @@ void main() {
       });
       await tester.pump();
 
-      // 预测性返回预览：前景页宽度按 visualP = 0.5 / 0.95 缩小至约 94.7% 且始终留在屏内
-      final Rect cardRect =
+      // 纯 GPU 水平滑出预览：保持原尺寸不缩放，且按 progress = 0.5 精确右移 200dp
+      final Rect slideRect =
           tester.getRect(find.byKey(const Key('second_scaffold')));
-      expect(cardRect.width, inInclusiveRange(358.0, 386.0));
-      expect(cardRect.left, inInclusiveRange(0.0, 80.0));
+      expect(slideRect.width, closeTo(400.0, 0.5));
+      expect(slideRect.left, closeTo(200.0, 0.5));
+      expect(PrismPointerField.instance.isSuspendedForTransition, isTrue);
       expect(
         tester.getTopLeft(find.byKey(const Key('push_btn'))).dx,
         closeTo(initialBtnX, 0.5),
       );
 
-      // 取消返回 → 应回弹留在二级页且恢复全宽
+      // 取消返回 → 应沿水平路径无缝回弹留在二级页且恢复指针光场
       await _sendBackGesture(tester, 'cancelBackGesture');
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('second_page')), findsOneWidget);
-      expect(
-        tester.getRect(find.byKey(const Key('second_scaffold'))).width,
-        closeTo(400.0, 0.5),
-      );
+      final Rect restoredRect =
+          tester.getRect(find.byKey(const Key('second_scaffold')));
+      expect(restoredRect.width, closeTo(400.0, 0.5));
+      expect(restoredRect.left, closeTo(0.0, 0.5));
+      expect(PrismPointerField.instance.transitionSuspendCount, 0);
 
-      // 再次从左边缘向右滑并提交返回
+      // 再次从左边缘向右滑到 0.6 并提交返回：验证松手瞬间零瞬移跳变
       await _sendBackGesture(tester, 'startBackGesture', {
         'touchOffset': <double>[10.0, 400.0],
         'progress': 0.0,
@@ -215,13 +219,23 @@ void main() {
         'swipeEdge': 0,
       });
       await tester.pump();
-      await _sendBackGesture(tester, 'commitBackGesture');
-      await tester.pumpAndSettle();
+      final double beforeCommitLeft =
+          tester.getRect(find.byKey(const Key('second_scaffold'))).left;
+      expect(beforeCommitLeft, closeTo(240.0, 0.5));
 
+      await _sendBackGesture(tester, 'commitBackGesture');
+      await tester.pump(const Duration(milliseconds: 16));
+      final double afterCommitLeft =
+          tester.getRect(find.byKey(const Key('second_scaffold'))).left;
+      expect(afterCommitLeft, greaterThanOrEqualTo(beforeCommitLeft));
+      expect(afterCommitLeft - beforeCommitLeft, lessThan(40.0));
+
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('second_page')), findsNothing);
+      expect(PrismPointerField.instance.transitionSuspendCount, 0);
     });
 
-    testWidgets('全屏任意位置向右滑（非左边缘）可触发返回', (tester) async {
+    testWidgets('全屏任意位置向右滑（非左边缘）1:1 跟手且不松手绝不消失', (tester) async {
       await tester.binding.setSurfaceSize(const Size(400, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -237,6 +251,7 @@ void main() {
                     Navigator.of(context).push(
                       MaterialPageRoute<void>(
                         builder: (_) => const Scaffold(
+                          key: Key('second_scaffold'),
                           body: Center(
                             child: Text('全屏右滑页', key: Key('second_page')),
                           ),
@@ -264,18 +279,105 @@ void main() {
       await gesture.moveBy(const Offset(370, 0));
       await tester.pump();
 
-      // 未松手时：原页面绝不退出且仍呈 90% 圆角卡片稳稳留在屏幕内
+      // 未松手时：原页面绝不退出且左缘停在 95% 屏宽（380dp）仍留在屏幕内
       expect(find.byKey(const Key('second_page')), findsOneWidget);
       final Rect holdingRect =
-          tester.getRect(find.byKey(const Key('second_page')));
-      expect(holdingRect.left, greaterThan(0.0));
-      expect(holdingRect.right, lessThan(400.0));
+          tester.getRect(find.byKey(const Key('second_scaffold')));
+      expect(holdingRect.width, closeTo(400.0, 0.5));
+      expect(holdingRect.left, closeTo(380.0, 1.0));
+      expect(holdingRect.left, lessThan(400.0));
 
-      // 松手后才果断滑出退出
+      // 松手后无缝滑出退出
       await gesture.up();
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('second_page')), findsNothing);
+      expect(PrismPointerField.instance.transitionSuspendCount, 0);
+    });
+
+    testWidgets('进入保留原地微缩淡入，点击返回走不透明纯水平右滑并自动恢复指针光场',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(400, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  key: const Key('push_btn'),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => Builder(
+                          builder: (pageCtx) => Scaffold(
+                            key: const Key('second_scaffold'),
+                            body: Center(
+                              child: ElevatedButton(
+                                key: const Key('pop_btn'),
+                                onPressed: () => Navigator.of(pageCtx).pop(),
+                                child: const Text('返回'),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                  child: const Text('进入二级页'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // 1. 进入二级页中段：保持原地居中微缩放与淡入，而非从右侧滑入
+      await tester.tap(find.byKey(const Key('push_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      final Rect enterMidRect =
+          tester.getRect(find.byKey(const Key('second_scaffold')));
+      expect(enterMidRect.width, lessThan(400.0));
+      expect(enterMidRect.center.dx, closeTo(200.0, 1.0));
+      final Opacity enterOpacity = tester.widget<Opacity>(
+        find
+            .ancestor(
+              of: find.byKey(const Key('second_scaffold')),
+              matching: find.byType(Opacity),
+            )
+            .first,
+      );
+      expect(enterOpacity.opacity, lessThan(1.0));
+
+      await tester.pumpAndSettle();
+      expect(PrismPointerField.instance.transitionSuspendCount, 0);
+
+      // 2. 点击返回中段：纯水平不透明右滑（宽度 400 不缩放、左缘 > 0、不触发透明 saveLayer）
+      await tester.tap(find.byKey(const Key('pop_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      final Rect exitMidRect =
+          tester.getRect(find.byKey(const Key('second_scaffold')));
+      expect(exitMidRect.width, closeTo(400.0, 0.5));
+      expect(exitMidRect.left, greaterThan(40.0));
+      expect(PrismPointerField.instance.isSuspendedForTransition, isTrue);
+
+      final Opacity pageOpacity = tester.widget<Opacity>(
+        find
+            .ancestor(
+              of: find.byKey(const Key('second_scaffold')),
+              matching: find.byType(Opacity),
+            )
+            .first,
+      );
+      expect(pageOpacity.opacity, 1.0);
+
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pop_btn')), findsNothing);
+      expect(PrismPointerField.instance.transitionSuspendCount, 0);
     });
 
     testWidgets('AppFullScreenBackExclusion 区域内中间右滑不误触返回，左边缘仍可返回',

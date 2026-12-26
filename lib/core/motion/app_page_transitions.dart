@@ -49,14 +49,15 @@ class _FullScreenBackExclusionScope extends InheritedWidget {
   bool updateShouldNotify(_FullScreenBackExclusionScope oldWidget) => false;
 }
 
-/// 全局页面转场与全屏/预测性返回动效配置（Telegram Liquid Glass 风格）。
+/// 全局页面转场与全屏/预测性返回动效配置。
 ///
 /// 交互表现：
-/// - **进入二级页**：180ms 轻盈原地淡入 + 微缩放（`0.96 → 1.0`），曲线 `Cubic(0.23, 1, 0.32, 1)`，零等待感；
-/// - **Android 14+ 预测性返回**：边缘拖住时前景页实时缩放到 `90%` 并呈现 `28dp` 圆角悬浮卡片，
-///   背景页静止稳住只叠加柔和暗化遮罩（`0.14 → 0`），松手由临界阻尼弹簧果断向右滑出；
-/// - **全屏任意位置右滑返回**：保留 Telegram 风全屏右滑（自动避让竖滑与 `AppFullScreenBackExclusion` 地图区），
-///   拖动期间前景页 1:1 跟手右移并带圆角层次，松手继承手指初速度；
+/// - **进入二级页**：保留轻盈原地淡入 + 微缩放（`0.96 → 1.0`），曲线 `Cubic(0.23, 1, 0.32, 1)`，零等待感；
+/// - **点击返回 / 系统返回**：纯 GPU 不透明水平右滑退出（`220ms`，iOS 页面曲线 `Cubic(0.32, 0.72, 0, 1)`），
+///   页面套独立 `RepaintBoundary`，无整页 `Opacity` `saveLayer` 与动态全屏 `ClipRRect`，120Hz 零掉帧；
+/// - **全屏右滑 & Android 14+ 预测性返回**：前景页 1:1 实时跟手水平右移（不松手绝不消失），
+///   松手后继承当前精确位移与手指初速度由临界阻尼弹簧无缝滑出或回弹，零跳变断层；
+/// - 返回期间自动暂停全局指针追光广播，避免前后双页玻璃边框并发重绘；
 /// - 开启系统「减弱动态效果」时自动退化为轻柔淡入淡出。
 class AppParallaxPageTransitionsBuilder extends PageTransitionsBuilder {
   const AppParallaxPageTransitionsBuilder({
@@ -78,10 +79,13 @@ class AppParallaxPageTransitionsBuilder extends PageTransitionsBuilder {
   /// 是否启用全屏任意位置右滑返回（Telegram / 微信风）。
   final bool enableFullScreenSwipe;
 
-  /// 强 ease-out 曲线（Emil Kowalski 标准 UI 曲线：起手迅猛、收尾干脆）。
+  /// 强 ease-out 曲线（Emil Kowalski 标准 UI 曲线：进入页起手迅猛、收尾干脆）。
   static const Curve kIosCurve = Cubic(0.23, 1.0, 0.32, 1.0);
 
-  /// 临界阻尼弹簧参数（松手滑出约 170ms，无多余回弹晃动）。
+  /// iOS 页面/抽屉滑出曲线（退场纯水平平移更顺滑跟眼，避免 400dp 大位移起手闪现）。
+  static const Curve kSlideOutCurve = Cubic(0.32, 0.72, 0.0, 1.0);
+
+  /// 临界阻尼弹簧参数（松手滑出约 190ms，无多余回弹晃动）。
   static final SpringDescription kReleaseSpring =
       SpringDescription.withDampingRatio(
     mass: 1.0,
@@ -89,11 +93,17 @@ class AppParallaxPageTransitionsBuilder extends PageTransitionsBuilder {
     ratio: 1.0,
   );
 
-  /// 标准页面进入/退出时长（180ms 轻盈响应）。
+  /// 标准页面进入时长（保持原 180ms 轻盈入场）。
   static const Duration kTransitionDuration = Duration(milliseconds: 180);
+
+  /// 标准页面返回滑出时长（220ms 整屏纯 GPU 平移，起落更跟眼且严格 < 300ms）。
+  static const Duration kReverseTransitionDuration = Duration(milliseconds: 220);
 
   @override
   Duration get transitionDuration => kTransitionDuration;
+
+  @override
+  Duration get reverseTransitionDuration => kReverseTransitionDuration;
 
   /// 全屏不透明地图/相机路由豁免全局活态 GLSL 背板与 120Hz 指针监听，确保 120fps 零额外开销。
   static const Set<String> _ambientBackdropExcludedRoutes = <String>{
@@ -173,26 +183,19 @@ class AppParallaxPageTransitionsBuilder extends PageTransitionsBuilder {
 mixin _ParallaxRouteBridge<T> on PageRoute<T> {
   static _ParallaxBackGestureController<T> startPopGesture<T>(
     PageRoute<T> route, {
-    required ValueNotifier<_BackMotionMode> modeNotifier,
+    required VoidCallback onGestureSettled,
   }) {
     return _ParallaxBackGestureController<T>(
       navigator: route.navigator!,
       getIsCurrent: () => route.isCurrent,
       getIsActive: () => route.isActive,
       controller: route.controller!,
-      modeNotifier: modeNotifier,
+      onGestureSettled: onGestureSettled,
     );
   }
 
   static AnimationController? controllerOf<T>(PageRoute<T> route) =>
       route.controller;
-}
-
-/// 路由级动效宿主：统一协调「未松手圆角卡片预览态」、「松手滑出提交态」与「180ms 轻盈淡入态」。
-enum _BackMotionMode {
-  none,
-  cardPreview,
-  cardCommitted,
 }
 
 class _TelegramRouteMotionHost<T> extends StatefulWidget {
@@ -223,38 +226,94 @@ class _TelegramRouteMotionHost<T> extends StatefulWidget {
 
 class _TelegramRouteMotionHostState<T>
     extends State<_TelegramRouteMotionHost<T>> {
-  final ValueNotifier<_BackMotionMode> _mode =
-      ValueNotifier<_BackMotionMode>(_BackMotionMode.none);
+  /// 一旦页面完成首次进入（或发起返回手势），后续所有退场及手势取消回弹统一走纯 GPU 水平侧滑，
+  /// 保证入场保留轻盈淡入微缩、退场与取消回弹全程零跳变。
+  late final ValueNotifier<bool> _useSlideBack;
+  late Animation<double> _statusSource;
+  bool _gestureInFlight = false;
+  bool _pointerFieldSuspended = false;
+
+  Animation<double> _resolveStatusSource() =>
+      _ParallaxRouteBridge.controllerOf(widget.route) ??
+      widget.primaryRouteAnimation;
 
   @override
   void initState() {
     super.initState();
-    widget.primaryRouteAnimation.addStatusListener(_handleStatusChanged);
+    // 必须监听路由真实 controller 而非 widget.route.animation（ModalRoute 在首帧离屏预构建期间
+    // 会临时把 _animationProxy 指向 kAlwaysCompleteAnimation，监听它会导致新页入场被误判为已完成）。
+    _statusSource = _resolveStatusSource();
+    _useSlideBack = ValueNotifier<bool>(
+      _statusSource.status == AnimationStatus.completed ||
+          _statusSource.status == AnimationStatus.reverse,
+    );
+    _statusSource.addStatusListener(_handleStatusChanged);
+    _syncPointerFieldSuspension();
   }
 
   @override
   void didUpdateWidget(covariant _TelegramRouteMotionHost<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.primaryRouteAnimation != widget.primaryRouteAnimation) {
-      oldWidget.primaryRouteAnimation
-          .removeStatusListener(_handleStatusChanged);
-      widget.primaryRouteAnimation.addStatusListener(_handleStatusChanged);
+    final Animation<double> nextSource = _resolveStatusSource();
+    if (_statusSource != nextSource) {
+      _statusSource.removeStatusListener(_handleStatusChanged);
+      _statusSource = nextSource;
+      _statusSource.addStatusListener(_handleStatusChanged);
+      if (_statusSource.status == AnimationStatus.completed ||
+          _statusSource.status == AnimationStatus.reverse) {
+        _useSlideBack.value = true;
+      }
+      _syncPointerFieldSuspension();
     }
   }
 
   void _handleStatusChanged(AnimationStatus status) {
-    if (status == AnimationStatus.completed ||
-        status == AnimationStatus.dismissed) {
-      if (_mode.value != _BackMotionMode.none) {
-        _mode.value = _BackMotionMode.none;
+    if (status == AnimationStatus.completed) {
+      if (!_useSlideBack.value) {
+        _useSlideBack.value = true;
       }
+      _gestureInFlight = false;
+    } else if (status == AnimationStatus.dismissed) {
+      _gestureInFlight = false;
+    }
+    _syncPointerFieldSuspension();
+  }
+
+  void _markGestureStarted() {
+    if (!mounted) return;
+    if (!_useSlideBack.value) {
+      _useSlideBack.value = true;
+    }
+    _gestureInFlight = true;
+    _syncPointerFieldSuspension();
+  }
+
+  void _markGestureSettled() {
+    if (!mounted) return;
+    _gestureInFlight = false;
+    _syncPointerFieldSuspension();
+  }
+
+  void _syncPointerFieldSuspension() {
+    final bool shouldSuspend =
+        _gestureInFlight || _statusSource.status == AnimationStatus.reverse;
+    if (shouldSuspend == _pointerFieldSuspended) return;
+    _pointerFieldSuspended = shouldSuspend;
+    if (shouldSuspend) {
+      PrismPointerField.instance.beginRouteTransition();
+    } else {
+      PrismPointerField.instance.endRouteTransition();
     }
   }
 
   @override
   void dispose() {
-    widget.primaryRouteAnimation.removeStatusListener(_handleStatusChanged);
-    _mode.dispose();
+    _statusSource.removeStatusListener(_handleStatusChanged);
+    if (_pointerFieldSuspended) {
+      _pointerFieldSuspended = false;
+      PrismPointerField.instance.endRouteTransition();
+    }
+    _useSlideBack.dispose();
     super.dispose();
   }
 
@@ -262,7 +321,8 @@ class _TelegramRouteMotionHostState<T>
   Widget build(BuildContext context) {
     final Widget pageWithGesture = _PredictiveBackScope<T>(
       route: widget.route,
-      modeNotifier: _mode,
+      onGestureStarted: _markGestureStarted,
+      onGestureSettled: _markGestureSettled,
       enabledCallback: () =>
           AppParallaxPageTransitionsBuilder._isPopGestureEnabled(widget.route),
       child: _ParallaxBackGestureDetector<T>(
@@ -273,10 +333,10 @@ class _TelegramRouteMotionHostState<T>
           widget.route,
         ),
         onStartPopGesture: () {
-          _mode.value = _BackMotionMode.cardPreview;
+          _markGestureStarted();
           return _ParallaxRouteBridge.startPopGesture<T>(
             widget.route,
-            modeNotifier: _mode,
+            onGestureSettled: _markGestureSettled,
           );
         },
         child: widget.child,
@@ -287,7 +347,7 @@ class _TelegramRouteMotionHostState<T>
       primaryRouteAnimation: widget.primaryRouteAnimation,
       secondaryRouteAnimation: widget.secondaryRouteAnimation,
       linearTransition: widget.route.popGestureInProgress,
-      modeListenable: _mode,
+      useSlideBackListenable: _useSlideBack,
       backgroundOffset: widget.backgroundOffset,
       maxBackdropScrimOpacity: widget.maxBackdropScrimOpacity,
       child: pageWithGesture,
@@ -297,18 +357,20 @@ class _TelegramRouteMotionHostState<T>
 
 /// 对接 Android 14+ 系统级左右边缘预测性返回手势（`PredictiveBackEvent`）。
 ///
-/// 拖动预览阶段将前景页实时缩放到 `90%` 并呈现 `28dp` 圆角悬浮卡片；
-/// 松手提交时由临界阻尼弹簧果断向右滑出屏幕，取消时弹簧顺势复原全屏。
+/// 拖动预览阶段前景页 1:1 实时跟手水平右移（不松手绝不消失）；
+/// 松手提交时继承当前精确位移由临界阻尼弹簧无缝滑出，取消时弹簧顺势复原全屏。
 class _PredictiveBackScope<T> extends StatefulWidget {
   const _PredictiveBackScope({
     required this.route,
-    required this.modeNotifier,
+    required this.onGestureStarted,
+    required this.onGestureSettled,
     required this.enabledCallback,
     required this.child,
   });
 
   final PageRoute<T> route;
-  final ValueNotifier<_BackMotionMode> modeNotifier;
+  final VoidCallback onGestureStarted;
+  final VoidCallback onGestureSettled;
   final ValueGetter<bool> enabledCallback;
   final Widget child;
 
@@ -332,7 +394,7 @@ class _PredictiveBackScopeState<T> extends State<_PredictiveBackScope<T>>
     WidgetsBinding.instance.removeObserver(this);
     if (_predictiveBackActive) {
       _predictiveBackActive = false;
-      widget.modeNotifier.value = _BackMotionMode.none;
+      widget.onGestureSettled();
       final NavigatorState? navigator = widget.route.navigator;
       if (navigator != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -356,7 +418,7 @@ class _PredictiveBackScopeState<T> extends State<_PredictiveBackScope<T>>
     if (controller == null || navigator == null) return false;
 
     _predictiveBackActive = true;
-    widget.modeNotifier.value = _BackMotionMode.cardPreview;
+    widget.onGestureStarted();
     navigator.didStartUserGesture();
     // 未松手期间严禁触达 0.0（防止触发 dismissed 提前消失）
     controller.value = (1.0 - backEvent.progress).clamp(0.05, 1.0);
@@ -376,12 +438,14 @@ class _PredictiveBackScopeState<T> extends State<_PredictiveBackScope<T>>
   void handleCommitBackGesture() {
     if (!_predictiveBackActive) return;
     _predictiveBackActive = false;
-    widget.modeNotifier.value = _BackMotionMode.cardCommitted;
 
     final AnimationController? controller =
         _ParallaxRouteBridge.controllerOf(widget.route);
     final NavigatorState? navigator = widget.route.navigator;
-    if (controller == null || navigator == null) return;
+    if (controller == null || navigator == null) {
+      widget.onGestureSettled();
+      return;
+    }
 
     if (widget.route.isCurrent) {
       navigator.pop();
@@ -396,8 +460,11 @@ class _PredictiveBackScopeState<T> extends State<_PredictiveBackScope<T>>
         ),
       );
       _stopUserGestureOnFinish(navigator, controller);
-    } else if (navigator.mounted) {
-      navigator.didStopUserGesture();
+    } else {
+      widget.onGestureSettled();
+      if (navigator.mounted) {
+        navigator.didStopUserGesture();
+      }
     }
   }
 
@@ -409,7 +476,10 @@ class _PredictiveBackScopeState<T> extends State<_PredictiveBackScope<T>>
     final AnimationController? controller =
         _ParallaxRouteBridge.controllerOf(widget.route);
     final NavigatorState? navigator = widget.route.navigator;
-    if (controller == null || navigator == null) return;
+    if (controller == null || navigator == null) {
+      widget.onGestureSettled();
+      return;
+    }
 
     controller.animateWith(
       SpringSimulation(
@@ -428,10 +498,14 @@ class _PredictiveBackScopeState<T> extends State<_PredictiveBackScope<T>>
   ) {
     late AnimationStatusListener statusCallback;
     statusCallback = (AnimationStatus status) {
-      if (navigator.mounted) {
-        navigator.didStopUserGesture();
+      if (status == AnimationStatus.completed ||
+          status == AnimationStatus.dismissed) {
+        if (navigator.mounted) {
+          navigator.didStopUserGesture();
+        }
+        widget.onGestureSettled();
+        controller.removeStatusListener(statusCallback);
       }
-      controller.removeStatusListener(statusCallback);
     };
     controller.addStatusListener(statusCallback);
   }
@@ -440,13 +514,17 @@ class _PredictiveBackScopeState<T> extends State<_PredictiveBackScope<T>>
   Widget build(BuildContext context) => widget.child;
 }
 
-/// 过渡渲染组件：仅驱动 GPU 合成属性（`Transform`、`Opacity` 与按需 `ClipRRect`），不重建 child。
+/// 过渡渲染组件：
+/// - 退场与手势返回全程仅驱动纯 GPU `Transform.translate` + `RepaintBoundary` 缓存纹理，
+///   无整页 `Opacity` `saveLayer` 与动态全屏 `ClipRRect`，120Hz 零掉帧；
+/// - 入场保留轻盈原地淡入 + 微缩放（`0.96 → 1.0`）；
+/// - 保持固定 Widget 树拓扑不变，避免状态切换时子树 unmount 导致手势或页面状态丢失。
 class _ParallaxPageTransition extends StatefulWidget {
   const _ParallaxPageTransition({
     required this.primaryRouteAnimation,
     required this.secondaryRouteAnimation,
     required this.linearTransition,
-    required this.modeListenable,
+    required this.useSlideBackListenable,
     required this.backgroundOffset,
     required this.maxBackdropScrimOpacity,
     required this.child,
@@ -455,7 +533,7 @@ class _ParallaxPageTransition extends StatefulWidget {
   final Animation<double> primaryRouteAnimation;
   final Animation<double> secondaryRouteAnimation;
   final bool linearTransition;
-  final ValueNotifier<_BackMotionMode> modeListenable;
+  final ValueNotifier<bool> useSlideBackListenable;
   final double backgroundOffset;
   final double maxBackdropScrimOpacity;
   final Widget child;
@@ -498,12 +576,12 @@ class _ParallaxPageTransitionState extends State<_ParallaxPageTransition> {
       _primaryCurved = CurvedAnimation(
         parent: widget.primaryRouteAnimation,
         curve: AppParallaxPageTransitionsBuilder.kIosCurve,
-        reverseCurve: AppParallaxPageTransitionsBuilder.kIosCurve.flipped,
+        reverseCurve: AppParallaxPageTransitionsBuilder.kSlideOutCurve.flipped,
       );
       _secondaryCurved = CurvedAnimation(
         parent: widget.secondaryRouteAnimation,
         curve: AppParallaxPageTransitionsBuilder.kIosCurve,
-        reverseCurve: AppParallaxPageTransitionsBuilder.kIosCurve.flipped,
+        reverseCurve: AppParallaxPageTransitionsBuilder.kSlideOutCurve.flipped,
       );
     }
   }
@@ -527,52 +605,43 @@ class _ParallaxPageTransitionState extends State<_ParallaxPageTransition> {
     final Animation<double> primary = _effectivePrimary;
     final Animation<double> secondary = _effectiveSecondary;
 
+    // 独立 RepaintBoundary 隔离整页纹理，退场平移期间零子组件重绘
+    final Widget isolatedPage = RepaintBoundary(child: widget.child);
+
     final Widget foreground = AnimatedBuilder(
-      animation: Listenable.merge([primary, widget.modeListenable]),
-      child: widget.child,
+      animation: Listenable.merge([primary, widget.useSlideBackListenable]),
+      child: isolatedPage,
       builder: (BuildContext context, Widget? child) {
         final double raw = primary.value.clamp(0.0, 1.0);
-        final _BackMotionMode mode = widget.modeListenable.value;
+        final bool useSlideBack = widget.useSlideBackListenable.value;
         final double progress = 1.0 - raw; // 0 = 完全打开，1 = 完全关闭
-        final double width = MediaQuery.sizeOf(context).width;
         final double dirSign = textDirection == TextDirection.rtl ? -1.0 : 1.0;
 
-        double dx = 0.0;
+        double slideFraction = 0.0;
         double scale = 1.0;
         double opacity = 1.0;
-        double radius = 0.0;
 
-        if (mode == _BackMotionMode.cardPreview) {
-          // 统一未松手预览态（无论边缘预测返回还是全屏右滑）：
-          // 整页平滑缩放到最小 90% 圆角悬浮卡片并微偏，画面始终留在屏幕内绝不消失
-          final double visualP = math.min(1.0, progress / 0.95);
-          scale = 1.0 - 0.10 * visualP;
-          radius = 28.0 * math.min(1.0, visualP * 1.6);
-          dx = width * 0.08 * visualP * dirSign;
-        } else if (mode == _BackMotionMode.cardCommitted) {
-          // 松手确认返回后：保持 90% 圆角悬浮卡片形态，果断向右滑出消失
-          scale = 0.90;
-          radius = 28.0;
-          dx = width * progress * dirSign;
+        if (useSlideBack) {
+          // 方案 A：纯 GPU 不透明水平侧滑退出/回弹（按路由自身宽度比例平移，兼容分屏/嵌套路由，
+          // 零 Opacity saveLayer、零全屏动态裁切、零松手跳变）
+          if (progress > 0.0005) {
+            slideFraction = progress * dirSign;
+          }
         } else if (raw < 0.999) {
-          // 默认点击进入/点击返回：Telegram 风 180ms 原地轻盈淡入 + 微缩放（0.96 → 1.0）
+          // 保留进入二级页：轻盈原地淡入 + 微缩放（0.96 → 1.0）
           scale = 0.96 + 0.04 * raw;
           opacity = raw;
         }
 
-        // 保持固定 Widget 树拓扑不变，避免手势切换时子树 unmount 导致拖拽中断
+        // 保持固定 Widget 树拓扑不变；退场时 opacity 恒为 1.0，RenderOpacity 直接透传零离屏开销
         return Opacity(
           opacity: opacity,
-          child: Transform.translate(
-            offset: Offset(dx, 0.0),
+          child: FractionalTranslation(
+            translation: Offset(slideFraction, 0.0),
             child: Transform.scale(
               scale: scale,
               alignment: Alignment.center,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(radius),
-                clipBehavior: radius > 0.5 ? Clip.antiAlias : Clip.none,
-                child: child,
-              ),
+              child: child,
             ),
           ),
         );
@@ -583,23 +652,20 @@ class _ParallaxPageTransitionState extends State<_ParallaxPageTransition> {
       fit: StackFit.passthrough,
       children: [
         foreground,
-        // 背景页被覆盖时的轻柔压暗遮罩（纯 GPU Opacity 合成，不重建 child）
-        Positioned.fill(
-          child: IgnorePointer(
-            child: AnimatedBuilder(
-              animation: secondary,
-              builder: (context, _) {
-                final double t = secondary.value.clamp(0.0, 1.0);
-                if (t <= 0.001) return const SizedBox.shrink();
-                return ColoredBox(
+        // 背景页被覆盖时的轻柔压暗遮罩（FadeTransition 直接驱动 OpacityLayer，零逐帧 Widget 重建）
+        if (widget.maxBackdropScrimOpacity > 0.0)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: FadeTransition(
+                opacity: secondary,
+                child: ColoredBox(
                   color: Colors.black.withValues(
-                    alpha: t * widget.maxBackdropScrimOpacity,
+                    alpha: widget.maxBackdropScrimOpacity,
                   ),
-                );
-              },
+                ),
+              ),
             ),
           ),
-        ),
       ],
     );
 
@@ -942,7 +1008,7 @@ class _ParallaxBackGestureController<T> {
     required this.controller,
     required this.getIsActive,
     required this.getIsCurrent,
-    required this.modeNotifier,
+    required this.onGestureSettled,
   }) {
     navigator.didStartUserGesture();
   }
@@ -951,7 +1017,7 @@ class _ParallaxBackGestureController<T> {
   final NavigatorState navigator;
   final ValueGetter<bool> getIsActive;
   final ValueGetter<bool> getIsCurrent;
-  final ValueNotifier<_BackMotionMode> modeNotifier;
+  final VoidCallback onGestureSettled;
 
   /// 触发惯性返回的最小水平甩动速度（屏幕宽/秒）。
   static const double _kMinFlingVelocity = 0.85;
@@ -1005,7 +1071,6 @@ class _ParallaxBackGestureController<T> {
         ),
       );
     } else {
-      modeNotifier.value = _BackMotionMode.cardCommitted;
       if (isCurrent) {
         navigator.pop();
       }
@@ -1028,14 +1093,21 @@ class _ParallaxBackGestureController<T> {
     if (controller.isAnimating) {
       late AnimationStatusListener statusCallback;
       statusCallback = (AnimationStatus status) {
-        if (navigator.mounted) {
-          navigator.didStopUserGesture();
+        if (status == AnimationStatus.completed ||
+            status == AnimationStatus.dismissed) {
+          if (navigator.mounted) {
+            navigator.didStopUserGesture();
+          }
+          onGestureSettled();
+          controller.removeStatusListener(statusCallback);
         }
-        controller.removeStatusListener(statusCallback);
       };
       controller.addStatusListener(statusCallback);
-    } else if (navigator.mounted) {
-      navigator.didStopUserGesture();
+    } else {
+      onGestureSettled();
+      if (navigator.mounted) {
+        navigator.didStopUserGesture();
+      }
     }
   }
 }
