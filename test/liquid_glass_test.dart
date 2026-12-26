@@ -599,5 +599,133 @@ void main() {
         semanticsHandle.dispose();
       }
     });
+
+    testWidgets('TelegramFloatingNavBar removes scrim in liquid glass mode and keeps single neutral backdrop fallback', (tester) async {
+      const navItems = [
+        TelegramNavItem(
+          icon: CupertinoIcons.sun_max,
+          selectedIcon: CupertinoIcons.sun_max_fill,
+          label: '今日',
+        ),
+        TelegramNavItem(
+          icon: CupertinoIcons.calendar,
+          selectedIcon: CupertinoIcons.calendar_today,
+          label: '课表',
+        ),
+      ];
+
+      // 1. 液态玻璃开启：移除底栏背后 scrim 遮罩、去掉主题色 LiquidGlassRimPainter、仅保留单层 BackdropFilter
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(liquidGlass: true, hasAmbientBackdrop: true),
+          home: Scaffold(
+            body: const SizedBox.expand(),
+            bottomNavigationBar: TelegramFloatingNavBar(
+              currentIndex: 0,
+              onSelected: (_) {},
+              items: navItems,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final navFinder = find.byType(TelegramFloatingNavBar);
+      expect(
+        find.descendant(of: navFinder, matching: find.byType(BackdropFilter)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: navFinder, matching: find.byType(Positioned)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: navFinder, matching: find.byType(CustomPaint)),
+        findsNothing,
+      );
+
+      // 2. 液态玻璃关闭：恢复经典底部 scrim 遮罩
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(liquidGlass: false),
+          home: Scaffold(
+            body: const SizedBox.expand(),
+            bottomNavigationBar: TelegramFloatingNavBar(
+              currentIndex: 0,
+              onSelected: (_) {},
+              items: navItems,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(of: navFinder, matching: find.byType(Positioned)),
+        findsOneWidget,
+      );
+
+      // 3. 液态玻璃开启且按住当前 Tab 时，外胶囊叠加克制微呼吸缩放；Reduce Motion 下恒为 1.0
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(liquidGlass: true, hasAmbientBackdrop: true),
+          home: Scaffold(
+            body: const SizedBox.expand(),
+            bottomNavigationBar: TelegramFloatingNavBar(
+              currentIndex: 0,
+              onSelected: (_) {},
+              items: navItems,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      double readOuterDockScale() {
+        final boundaryFinder = find.descendant(
+          of: navFinder,
+          matching: find.byType(RepaintBoundary),
+        );
+        final transforms = tester.widgetList<Transform>(
+          find.descendant(of: boundaryFinder, matching: find.byType(Transform)),
+        );
+        return transforms.first.transform.storage[0];
+      }
+
+      expect(readOuterDockScale(), closeTo(1.0, 1e-4));
+      final holdGesture = await tester.startGesture(tester.getCenter(find.text('今日')));
+      await tester.pump(const Duration(milliseconds: 130));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(readOuterDockScale(), greaterThan(1.002));
+      expect(readOuterDockScale(), lessThan(1.03));
+      await holdGesture.up();
+      await tester.pumpAndSettle();
+      expect(readOuterDockScale(), closeTo(1.0, 1e-3));
+
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: MaterialApp(
+            theme: AppTheme.light(liquidGlass: true, hasAmbientBackdrop: true),
+            home: Scaffold(
+              body: const SizedBox.expand(),
+              bottomNavigationBar: TelegramFloatingNavBar(
+                currentIndex: 0,
+                onSelected: (_) {},
+                items: navItems,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final reducedHold = await tester.startGesture(tester.getCenter(find.text('今日')));
+      await tester.pump(const Duration(milliseconds: 130));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(readOuterDockScale(), closeTo(1.0, 1e-4));
+      await reducedHold.up();
+      await tester.pumpAndSettle();
+    });
   });
 }

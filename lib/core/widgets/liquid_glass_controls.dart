@@ -17,14 +17,18 @@ class LiquidGlassShaderBank {
 
   ui.FragmentProgram? _controlProgram;
   ui.FragmentProgram? _lensProgram;
+  ui.FragmentProgram? _dockProgram;
   bool _loadingControl = false;
   bool _loadingLens = false;
+  bool _loadingDock = false;
 
   final ValueNotifier<bool> controlReady = ValueNotifier<bool>(false);
   final ValueNotifier<bool> lensReady = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> dockReady = ValueNotifier<bool>(false);
 
   ui.FragmentProgram? get controlProgram => _controlProgram;
   ui.FragmentProgram? get lensProgram => _lensProgram;
+  ui.FragmentProgram? get dockProgram => _dockProgram;
 
   Future<void> warmUpControlShader() async {
     if (_controlProgram != null || _loadingControl) return;
@@ -53,6 +57,21 @@ class LiquidGlassShaderBank {
       // 非 Impeller 或测试环境静默回退
     } finally {
       _loadingLens = false;
+    }
+  }
+
+  Future<void> warmUpDockShader() async {
+    if (_dockProgram != null || _loadingDock) return;
+    _loadingDock = true;
+    try {
+      _dockProgram = await ui.FragmentProgram.fromAsset(
+        'shaders/liquid_glass_dock.frag',
+      );
+      dockReady.value = true;
+    } catch (_) {
+      // 非 Impeller、Web 或测试环境静默回退至普通毛玻璃
+    } finally {
+      _loadingDock = false;
     }
   }
 }

@@ -5,7 +5,6 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import '../motion/liquid_glass_physics.dart';
 import '../theme/app_theme.dart';
-import 'liquid_glass.dart';
 import 'liquid_glass_controls.dart';
 
 class TelegramNavItem {
@@ -52,6 +51,8 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
     with SingleTickerProviderStateMixin {
   static const Curve _easeOutCurve = Cubic(0.23, 1.0, 0.32, 1.0);
   static const double _barHeight = TelegramFloatingNavBar.barHeight;
+  static const double _horizontalMargin = 18;
+  static const double _maxDockWidth = 400;
   static const double _innerPadding = 4.5;
   static const double _outerRadius = 31;
   static const double _innerRadius = _outerRadius - _innerPadding; // 同心圆角 26.5
@@ -61,6 +62,11 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
   late final LiquidGlassSpring _posSpring;
   final LiquidGlassSpring _pressSpring = LiquidGlassSpring(0.0);
   final ValueNotifier<int> _frameTick = ValueNotifier<int>(0);
+
+  FragmentShader? _dockShader;
+  Rect? _measuredDockRect;
+  Size? _lastDockLayoutSize;
+  bool _measureScheduled = false;
 
   double _targetPos = 0.0;
   double _stretch = 0.0;
@@ -76,11 +82,20 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
   @override
   void initState() {
     super.initState();
+    LiquidGlassShaderBank.instance.dockReady.addListener(_onDockShaderReady);
+    LiquidGlassShaderBank.instance.warmUpDockShader();
     LiquidGlassShaderBank.instance.warmUpLensShader();
     _targetPos = widget.currentIndex.toDouble();
     _lastHapticIndex = widget.currentIndex;
     _posSpring = LiquidGlassSpring(_targetPos);
     _ticker = createTicker(_onTick);
+    _scheduleDockRectMeasure();
+  }
+
+  void _onDockShaderReady() {
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   @override
@@ -97,6 +112,7 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
       _stretch = 0.0;
       _briefGlow = 0.0;
     }
+    _scheduleDockRectMeasure();
   }
 
   @override
@@ -111,14 +127,63 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
 
   @override
   void dispose() {
+    LiquidGlassShaderBank.instance.dockReady.removeListener(_onDockShaderReady);
+    _dockShader?.dispose();
     _ticker.dispose();
     _frameTick.dispose();
     super.dispose();
   }
 
-  RenderBox? _resolveDockBox() {
-    final ro = _dockKey.currentContext?.findRenderObject();
-    return ro is RenderBox ? ro : null;
+  FragmentShader? _acquireDockShader() {
+    if (_dockShader != null) return _dockShader;
+    final program = LiquidGlassShaderBank.instance.dockProgram;
+    if (program == null) return null;
+    _dockShader = program.fragmentShader();
+    return _dockShader;
+  }
+
+  void _scheduleDockRectMeasure() {
+    if (_measureScheduled) return;
+    _measureScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _measureScheduled = false;
+      if (!mounted) return;
+      final ro = _dockKey.currentContext?.findRenderObject();
+      if (ro is! RenderBox || !ro.hasSize || !ro.attached) return;
+      final origin = ro.localToGlobal(Offset.zero);
+      final next = origin & ro.size;
+      if (!_isSameRect(_measuredDockRect, next)) {
+        setState(() {
+          _measuredDockRect = next;
+        });
+      }
+    });
+  }
+
+  static bool _isSameRect(Rect? a, Rect b) {
+    if (a == null) return false;
+    return (a.left - b.left).abs() < 0.5 &&
+        (a.top - b.top).abs() < 0.5 &&
+        (a.width - b.width).abs() < 0.5 &&
+        (a.height - b.height).abs() < 0.5;
+  }
+
+  Rect _resolveEffectiveDockRect(BuildContext context) {
+    final measured = _measuredDockRect;
+    if (measured != null && measured.width > 0 && measured.height > 0) {
+      return measured;
+    }
+    final media = MediaQuery.of(context);
+    final dockWidth = math.min(
+      _maxDockWidth,
+      math.max(0.0, media.size.width - _horizontalMargin * 2),
+    );
+    final left = (media.size.width - dockWidth) * 0.5;
+    final top = media.size.height -
+        media.padding.bottom -
+        TelegramFloatingNavBar.bottomMargin -
+        _barHeight;
+    return Rect.fromLTWH(left, top, dockWidth, _barHeight);
   }
 
   void _wakeTicker({bool notifySync = true}) {
@@ -242,29 +307,252 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
     final count = widget.items.length;
     final p = context.palette;
     final isDark = context.isDark;
-    final highContrast = MediaQuery.maybeOf(context)?.highContrast ?? false;
+    final media = MediaQuery.of(context);
+    final highContrast = media.highContrast;
     final glassActive = p.liquidGlassEnabled && !highContrast;
+    final dpr = media.devicePixelRatio;
 
-    // 严格遵守 <= 20px 模糊预算，避免高刷设备双离屏模糊掉帧
-    final double blurSigma = highContrast ? 0 : (glassActive ? 20 : 16);
-    final Color baseFill = highContrast
-        ? p.surface
-        : (glassActive ? p.glassFill : p.surface.withValues(alpha: 0.92));
+    final shaderSupported = ImageFilter.isShaderFilterSupported;
+    final dockShader =
+        (glassActive && shaderSupported) ? _acquireDockShader() : null;
+    final dockShaderActive = glassActive && shaderSupported && dockShader != null;
 
-    final bottomPad = MediaQuery.paddingOf(context).bottom;
-    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
+    // 非 Impeller / Web / 预热首帧的纯中性毛玻璃回退（严格 <= 16px 模糊预算）
+    final double fallbackBlurSigma = highContrast ? 0 : 16;
+    final Color classicFill =
+        highContrast ? p.surface : p.surface.withValues(alpha: 0.92);
+
+    final bottomPad = media.padding.bottom;
+    final keyboardVisible = media.viewInsets.bottom > 0;
     final scrimHeight =
         _barHeight + TelegramFloatingNavBar.bottomMargin + bottomPad + 16;
     final outerBorderRadius = BorderRadius.circular(_outerRadius);
+    final effectiveDockRect = _resolveEffectiveDockRect(context);
 
-    Widget buildInnerDock() {
+    Widget buildInnerDock({
+      required double pos,
+      required double pressRaw,
+      required double open,
+    }) {
       return LayoutBuilder(
         builder: (context, constraints) {
+          final layoutSize = constraints.biggest;
+          if (_lastDockLayoutSize != layoutSize) {
+            _lastDockLayoutSize = layoutSize;
+            _scheduleDockRectMeasure();
+          }
           final totalWidth = constraints.maxWidth;
           final innerWidth = math.max(1.0, totalWidth - _innerPadding * 2);
           final slotWidth = count > 0 ? innerWidth / count : innerWidth;
           final thumbHeight = _barHeight - _innerPadding * 2;
           final thumbRadius = BorderRadius.circular(_innerRadius);
+          final lensActive = glassActive && !_reduceMotion;
+
+          final scaleX = lensActive
+              ? (1.0 + 0.08 * pressRaw) * (1.0 + _stretch.abs())
+              : 1.0;
+          final scaleY = lensActive
+              ? (1.0 + 0.12 * pressRaw) * (1.0 - _stretch.abs() * 0.45)
+              : 1.0;
+
+          // 严格按被过滤子树（innerWidth × thumbHeight）归一化 UV，零偏移
+          final centerUv = Offset(
+            (((pos + 0.5) * slotWidth) / innerWidth).clamp(0.05, 0.95),
+            0.5,
+          );
+          final halfUv = Size(
+            ((slotWidth * 0.5 * scaleX) / innerWidth).clamp(0.04, 0.48),
+            (0.5 * scaleY).clamp(0.10, 0.49),
+          );
+
+          final topAlpha = isDark
+              ? lerpDouble(0.16, 0.10, open)!
+              : lerpDouble(0.92, 0.34, open)!;
+          final botAlpha = isDark
+              ? lerpDouble(0.08, 0.04, open)!
+              : lerpDouble(0.74, 0.18, open)!;
+          final rimAlpha = isDark
+              ? lerpDouble(0.20, 0.52, open)!
+              : lerpDouble(0.95, 0.98, open)!;
+
+          // 纯中性外壳装饰：
+          // - 真折射激活时由 liquid_glass_dock.frag 一体输出洗色与中性菲涅耳棱边，容器保持透明；
+          // - 降级回退（Web/非 Impeller/预热首帧）使用纯中性无色半透明毛玻璃 + 细银白边框；
+          // - 关闭液态玻璃或高对比度时保持经典纯色容器。
+          final BoxDecoration? shellDecoration = dockShaderActive
+              ? null
+              : glassActive
+                  ? BoxDecoration(
+                      borderRadius: outerBorderRadius,
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        stops: const [0.0, 0.5, 1.0],
+                        colors: isDark
+                            ? const [
+                                Color(0x8824262B),
+                                Color(0x7A17181C),
+                                Color(0x851D1F24),
+                              ]
+                            : const [
+                                Color(0x9EFFFFFF),
+                                Color(0x78FFFFFF),
+                                Color(0x88FFFFFF),
+                              ],
+                      ),
+                      border: Border.all(
+                        color: isDark
+                            ? Colors.white.withValues(alpha: 0.22)
+                            : Colors.white.withValues(alpha: 0.82),
+                        width: 0.95,
+                      ),
+                    )
+                  : BoxDecoration(
+                      borderRadius: outerBorderRadius,
+                      color: classicFill,
+                      border: Border.all(
+                        color: p.glassBorder,
+                        width: isDark ? 0.8 : 0.9,
+                      ),
+                    );
+
+          final Widget stackContent = ClipRRect(
+            borderRadius: thumbRadius,
+            child: Stack(
+              children: [
+                // 选中水滴滑块（固定 blurRadius 仅调透明度，避免每帧重栅格化阴影）
+                Transform.translate(
+                  offset: Offset(pos * slotWidth, 0),
+                  child: Transform.scale(
+                    scaleX: scaleX,
+                    scaleY: scaleY,
+                    alignment: Alignment.center,
+                    child: Container(
+                      width: slotWidth,
+                      height: thumbHeight,
+                      decoration: BoxDecoration(
+                        borderRadius: thumbRadius,
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.white.withValues(alpha: topAlpha),
+                            Colors.white.withValues(alpha: botAlpha),
+                          ],
+                        ),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: rimAlpha),
+                          width: lerpDouble(0.8, 1.15, open)!,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(
+                              alpha: isDark
+                                  ? lerpDouble(0.24, 0.32, open)!
+                                  : lerpDouble(0.06, 0.11, open)!,
+                            ),
+                            blurRadius: 8,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                // Tab 图标与标签
+                Row(
+                  children: List.generate(count, (index) {
+                    final item = widget.items[index];
+                    final distance = (pos - index).abs().clamp(0.0, 1.0);
+                    final activeFactor = 1.0 - distance;
+                    final isSelected = activeFactor > 0.5;
+                    final isPressedOther =
+                        _pressedTabIndex == index && index != widget.currentIndex;
+                    final color = Color.lerp(
+                      p.textSecondary,
+                      p.primary,
+                      activeFactor,
+                    )!;
+
+                    return Expanded(
+                      child: Semantics(
+                        selected: index == widget.currentIndex,
+                        button: true,
+                        label: item.label,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTapDown: (_) {
+                            if (!_dragging) {
+                              if (index == widget.currentIndex) {
+                                _pressed = true;
+                                _wakeTicker();
+                              } else {
+                                _pressedTabIndex = index;
+                                _frameTick.value++;
+                              }
+                            }
+                          },
+                          onTapCancel: () {
+                            var changed = false;
+                            if (_pressed && !_dragging) {
+                              _pressed = false;
+                              _wakeTicker();
+                            }
+                            if (_pressedTabIndex != null) {
+                              _pressedTabIndex = null;
+                              changed = true;
+                            }
+                            if (changed) _frameTick.value++;
+                          },
+                          onTap: () => _handleTap(index),
+                          child: AnimatedScale(
+                            scale: (!_reduceMotion && isPressedOther)
+                                ? 0.96
+                                : 1.0,
+                            duration: _reduceMotion
+                                ? Duration.zero
+                                : const Duration(milliseconds: 110),
+                            curve: _easeOutCurve,
+                            child: Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Transform.scale(
+                                    scale: _reduceMotion
+                                        ? 1.0
+                                        : 0.93 +
+                                            (0.07 + 0.05 * open) * activeFactor,
+                                    child: Icon(
+                                      isSelected ? item.selectedIcon : item.icon,
+                                      size: 22,
+                                      color: color,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    item.label,
+                                    maxLines: 1,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      height: 1.1,
+                                      fontWeight: isSelected
+                                          ? FontWeight.w700
+                                          : FontWeight.w500,
+                                      color: color,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+              ],
+            ),
+          );
 
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
@@ -304,239 +592,19 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
               _lastHapticIndex = widget.currentIndex;
               _wakeTicker();
             },
-            child: CustomPaint(
-              key: _dockKey,
-              foregroundPainter: glassActive
-                  ? LiquidGlassRimPainter(
-                      borderRadius: outerBorderRadius,
-                      isDark: isDark,
-                      isWarm: p.isWarm,
-                      strokeWidth: 1.05,
-                      intensity: 1.15,
-                      accentTint: p.primary,
-                      resolveBox: _resolveDockBox,
-                    )
-                  : null,
-              child: Container(
-                padding: const EdgeInsets.all(_innerPadding),
-                decoration: BoxDecoration(
-                  borderRadius: outerBorderRadius,
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    stops: const [0.0, 0.45, 1.0],
-                    colors: [
-                      Color.alphaBlend(
-                        Colors.white.withValues(alpha: isDark ? 0.10 : 0.42),
-                        baseFill,
-                      ),
-                      baseFill,
-                      baseFill,
-                    ],
-                  ),
-                  border: glassActive
-                      ? null
-                      : Border.all(
-                          color: p.glassBorder,
-                          width: isDark ? 0.8 : 0.9,
-                        ),
-                ),
-                child: AnimatedBuilder(
-                  animation: _frameTick,
-                  builder: (context, _) {
-                    final pos = _posSpring.x;
-                    final pressRaw = _pressSpring.x.clamp(0.0, 1.10);
-                    final open = saturate(_pressSpring.x);
-                    final lensActive = glassActive && !_reduceMotion;
-
-                    final scaleX = lensActive
-                        ? (1.0 + 0.08 * pressRaw) * (1.0 + _stretch.abs())
-                        : 1.0;
-                    final scaleY = lensActive
-                        ? (1.0 + 0.12 * pressRaw) *
-                            (1.0 - _stretch.abs() * 0.45)
-                        : 1.0;
-
-                    // 严格按被过滤子树（innerWidth × thumbHeight）归一化 UV，零偏移
-                    final centerUv = Offset(
-                      (((pos + 0.5) * slotWidth) / innerWidth)
-                          .clamp(0.05, 0.95),
-                      0.5,
-                    );
-                    final halfUv = Size(
-                      ((slotWidth * 0.5 * scaleX) / innerWidth)
-                          .clamp(0.04, 0.48),
-                      (0.5 * scaleY).clamp(0.10, 0.49),
-                    );
-
-                    final topAlpha = isDark
-                        ? lerpDouble(0.16, 0.10, open)!
-                        : lerpDouble(0.92, 0.34, open)!;
-                    final botAlpha = isDark
-                        ? lerpDouble(0.08, 0.04, open)!
-                        : lerpDouble(0.74, 0.18, open)!;
-                    final rimAlpha = isDark
-                        ? lerpDouble(0.20, 0.52, open)!
-                        : lerpDouble(0.95, 0.98, open)!;
-
-                    final Widget stackContent = ClipRRect(
-                      borderRadius: thumbRadius,
-                      child: Stack(
-                        children: [
-                          // 选中水滴滑块（固定 blurRadius 仅调透明度，避免每帧重栅格化阴影）
-                          Transform.translate(
-                            offset: Offset(pos * slotWidth, 0),
-                            child: Transform.scale(
-                              scaleX: scaleX,
-                              scaleY: scaleY,
-                              alignment: Alignment.center,
-                              child: Container(
-                                width: slotWidth,
-                                height: thumbHeight,
-                                decoration: BoxDecoration(
-                                  borderRadius: thumbRadius,
-                                  gradient: LinearGradient(
-                                    begin: Alignment.topCenter,
-                                    end: Alignment.bottomCenter,
-                                    colors: [
-                                      Colors.white.withValues(alpha: topAlpha),
-                                      Colors.white.withValues(alpha: botAlpha),
-                                    ],
-                                  ),
-                                  border: Border.all(
-                                    color: Colors.white
-                                        .withValues(alpha: rimAlpha),
-                                    width: lerpDouble(0.8, 1.15, open)!,
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: isDark
-                                            ? lerpDouble(0.24, 0.32, open)!
-                                            : lerpDouble(0.06, 0.11, open)!,
-                                      ),
-                                      blurRadius: 8,
-                                      offset: const Offset(0, 2),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                          // Tab 图标与标签
-                          Row(
-                            children: List.generate(count, (index) {
-                              final item = widget.items[index];
-                              final distance =
-                                  (pos - index).abs().clamp(0.0, 1.0);
-                              final activeFactor = 1.0 - distance;
-                              final isSelected = activeFactor > 0.5;
-                              final isPressedOther =
-                                  _pressedTabIndex == index &&
-                                      index != widget.currentIndex;
-                              final color = Color.lerp(
-                                p.textSecondary,
-                                p.primary,
-                                activeFactor,
-                              )!;
-
-                              return Expanded(
-                                child: Semantics(
-                                  selected: index == widget.currentIndex,
-                                  button: true,
-                                  label: item.label,
-                                  child: GestureDetector(
-                                    behavior: HitTestBehavior.opaque,
-                                    onTapDown: (_) {
-                                      if (!_dragging) {
-                                        if (index == widget.currentIndex) {
-                                          _pressed = true;
-                                          _wakeTicker();
-                                        } else {
-                                          _pressedTabIndex = index;
-                                          _frameTick.value++;
-                                        }
-                                      }
-                                    },
-                                    onTapCancel: () {
-                                      var changed = false;
-                                      if (_pressed && !_dragging) {
-                                        _pressed = false;
-                                        _wakeTicker();
-                                      }
-                                      if (_pressedTabIndex != null) {
-                                        _pressedTabIndex = null;
-                                        changed = true;
-                                      }
-                                      if (changed) _frameTick.value++;
-                                    },
-                                    onTap: () => _handleTap(index),
-                                    child: AnimatedScale(
-                                      scale: (!_reduceMotion && isPressedOther)
-                                          ? 0.96
-                                          : 1.0,
-                                      duration: _reduceMotion
-                                          ? Duration.zero
-                                          : const Duration(milliseconds: 110),
-                                      curve: _easeOutCurve,
-                                      child: Center(
-                                        child: Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Transform.scale(
-                                              scale: _reduceMotion
-                                                  ? 1.0
-                                                  : 0.93 +
-                                                      (0.07 + 0.05 * open) *
-                                                          activeFactor,
-                                              child: Icon(
-                                                isSelected
-                                                    ? item.selectedIcon
-                                                    : item.icon,
-                                                size: 22,
-                                                color: color,
-                                              ),
-                                            ),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              item.label,
-                                              maxLines: 1,
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                height: 1.1,
-                                                fontWeight: isSelected
-                                                    ? FontWeight.w700
-                                                    : FontWeight.w500,
-                                                color: color,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              );
-                            }),
-                          ),
-                        ],
-                      ),
-                    );
-
-                    return LiquidGlassLensEffect(
-                      centerUv: centerUv,
-                      halfUv: halfUv,
-                      radiusNorm:
-                          (_innerRadius / thumbHeight).clamp(0.1, 0.49),
-                      strength: lensActive ? open : 0.0,
-                      briefGlow: lensActive ? _briefGlow : 0.0,
-                      stretchX: 1.0 + _stretch.abs(),
-                      stretchY: 1.0 - _stretch.abs() * 0.45,
-                      isDark: isDark,
-                      child: stackContent,
-                    );
-                  },
-                ),
+            child: Container(
+              padding: const EdgeInsets.all(_innerPadding),
+              decoration: shellDecoration,
+              child: LiquidGlassLensEffect(
+                centerUv: centerUv,
+                halfUv: halfUv,
+                radiusNorm: (_innerRadius / thumbHeight).clamp(0.1, 0.49),
+                strength: lensActive ? open : 0.0,
+                briefGlow: lensActive ? _briefGlow : 0.0,
+                stretchX: 1.0 + _stretch.abs(),
+                stretchY: 1.0 - _stretch.abs() * 0.45,
+                isDark: isDark,
+                child: stackContent,
               ),
             ),
           );
@@ -544,21 +612,99 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
       );
     }
 
-    final Widget dockBody = blurSigma > 0
-        ? ClipRRect(
-            borderRadius: outerBorderRadius,
-            child: BackdropFilter(
-              filter: ImageFilter.blur(
-                sigmaX: blurSigma,
-                sigmaY: blurSigma,
-              ),
-              child: buildInnerDock(),
-            ),
-          )
-        : ClipRRect(
-            borderRadius: outerBorderRadius,
-            child: buildInnerDock(),
+    Widget buildDockCapsule() {
+      return AnimatedBuilder(
+        animation: _frameTick,
+        builder: (context, _) {
+          final pos = _posSpring.x;
+          final pressRaw = _pressSpring.x.clamp(0.0, 1.10);
+          final open = saturate(_pressSpring.x);
+          // 外胶囊按住/拖拽时叠加极克制阻尼呼吸（约 1.015x），静置 0fps 休眠，遵循 Reduce Motion
+          final dockScale =
+              (glassActive && !_reduceMotion) ? (1.0 + 0.015 * pressRaw) : 1.0;
+
+          final ImageFilter? backdropFilter;
+          if (dockShaderActive) {
+            final center = effectiveDockRect.center;
+            final halfW = effectiveDockRect.width * 0.5 * dockScale;
+            final halfH = effectiveDockRect.height * 0.5 * dockScale;
+            // slot 0..1 (uSize) 由 Impeller ImageFilter 自动写入，手动从 slot 2 开始配置
+            dockShader.setFloat(2, center.dx * dpr);
+            dockShader.setFloat(3, center.dy * dpr);
+            dockShader.setFloat(4, halfW * dpr);
+            dockShader.setFloat(5, halfH * dpr);
+            dockShader.setFloat(6, _outerRadius * dockScale * dpr);
+            dockShader.setFloat(7, dpr);
+            dockShader.setFloat(8, isDark ? 1.0 : 0.0);
+            dockShader.setFloat(9, pressRaw);
+            backdropFilter = ImageFilter.shader(
+              dockShader,
+              filterQuality: FilterQuality.medium,
+            );
+          } else if (fallbackBlurSigma > 0) {
+            backdropFilter = ImageFilter.blur(
+              sigmaX: fallbackBlurSigma,
+              sigmaY: fallbackBlurSigma,
+            );
+          } else {
+            backdropFilter = null;
+          }
+
+          final innerDock = buildInnerDock(
+            pos: pos,
+            pressRaw: pressRaw,
+            open: open,
           );
+          final Widget clippedDock = ClipRRect(
+            borderRadius: outerBorderRadius,
+            child: backdropFilter != null
+                ? BackdropFilter(
+                    filter: backdropFilter,
+                    child: innerDock,
+                  )
+                : innerDock,
+          );
+
+          return Transform.scale(
+            scale: dockScale,
+            alignment: Alignment.center,
+            child: Container(
+              height: _barHeight,
+              decoration: BoxDecoration(
+                borderRadius: outerBorderRadius,
+                boxShadow: glassActive
+                    ? [
+                        BoxShadow(
+                          color: Colors.black.withValues(
+                            alpha: isDark ? 0.42 : 0.12,
+                          ),
+                          blurRadius: isDark ? 24 : 20,
+                          offset: const Offset(0, 8),
+                          spreadRadius: -4,
+                        ),
+                      ]
+                    : [
+                        BoxShadow(
+                          color: p.glassShadow,
+                          blurRadius: isDark ? 28 : 22,
+                          offset: const Offset(0, 8),
+                          spreadRadius: -4,
+                        ),
+                        BoxShadow(
+                          color: isDark
+                              ? Colors.white.withValues(alpha: 0.04)
+                              : Colors.black.withValues(alpha: 0.04),
+                          blurRadius: 4,
+                          offset: const Offset(0, 1),
+                        ),
+                      ],
+              ),
+              child: clippedDock,
+            ),
+          );
+        },
+      );
+    }
 
     return IgnorePointer(
       ignoring: keyboardVisible,
@@ -579,74 +725,47 @@ class _TelegramFloatingNavBarState extends State<TelegramFloatingNavBar>
           child: Stack(
             alignment: Alignment.bottomCenter,
             children: [
-              // 柔和透明底部承托，保持清晰通透感与零多余 BackdropFilter 开销
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: scrimHeight,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        stops: const [0.0, 0.48, 1.0],
-                        colors: glassActive
-                            ? [
-                                p.ambientBottom.withValues(alpha: 0.0),
-                                p.ambientBottom
-                                    .withValues(alpha: isDark ? 0.36 : 0.28),
-                                p.ambientBottom
-                                    .withValues(alpha: isDark ? 0.72 : 0.62),
-                              ]
-                            : [
-                                p.canvas.withValues(alpha: 0.0),
-                                p.canvas
-                                    .withValues(alpha: isDark ? 0.74 : 0.80),
-                                p.canvas.withValues(alpha: 0.96),
-                              ],
+              // 液态玻璃开启时移除底栏背后遮罩，让背后课表色块与列表清晰穿过胶囊边缘呈现折射；
+              // 关闭液态玻璃或高对比度模式下保留经典渐变底部承托
+              if (!glassActive)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: scrimHeight,
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          stops: const [0.0, 0.48, 1.0],
+                          colors: [
+                            p.canvas.withValues(alpha: 0.0),
+                            p.canvas.withValues(alpha: isDark ? 0.74 : 0.80),
+                            p.canvas.withValues(alpha: 0.96),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
               SafeArea(
                 top: false,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(
-                    18,
+                    _horizontalMargin,
                     0,
-                    18,
+                    _horizontalMargin,
                     TelegramFloatingNavBar.bottomMargin,
                   ),
                   child: Center(
                     heightFactor: 1.0,
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 400),
+                      key: _dockKey,
+                      constraints: const BoxConstraints(maxWidth: _maxDockWidth),
                       child: RepaintBoundary(
-                        child: Container(
-                          height: _barHeight,
-                          decoration: BoxDecoration(
-                            borderRadius: outerBorderRadius,
-                            boxShadow: [
-                              BoxShadow(
-                                color: p.glassShadow,
-                                blurRadius: isDark ? 28 : 22,
-                                offset: const Offset(0, 8),
-                                spreadRadius: -4,
-                              ),
-                              BoxShadow(
-                                color: isDark
-                                    ? Colors.white.withValues(alpha: 0.04)
-                                    : Colors.black.withValues(alpha: 0.04),
-                                blurRadius: 4,
-                                offset: const Offset(0, 1),
-                              ),
-                            ],
-                          ),
-                          child: dockBody,
-                        ),
+                        child: buildDockCapsule(),
                       ),
                     ),
                   ),
