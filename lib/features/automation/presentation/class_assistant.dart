@@ -342,12 +342,35 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
                 options: ClassAutomationController.leadOptions,
                 onChanged: ctrl.setLead,
               ),
+              const Divider(height: 0.5, indent: 16),
+              SwitchListTile.adaptive(
+                  title: const Text('上课中保持上岛'),
+                  subtitle: const Text(
+                      '开启后上课期间在状态栏继续展示下课倒计时胶囊；关闭则上课后自动降回普通静默通知。'),
+                  value: state.keepLiveInClass,
+                  onChanged: ctrl.setKeepLiveInClass),
+              const Divider(height: 0.5, indent: 16),
               SwitchListTile.adaptive(
                   title: const Text('短课间保持勿扰'),
                   subtitle: const Text('相邻课程间隔不超过 30 分钟时保持勿扰，默认下课就恢复。'),
                   value: state.keepBreak,
                   onChanged: ctrl.setKeepBreak),
             ])),
+            const SizedBox(height: 20),
+            Padding(
+              padding: const EdgeInsets.only(left: 4),
+              child: Text(
+                '状态栏胶囊外观',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: p.textSecondary,
+                  letterSpacing: 0.2,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            _Panel(child: _buildIslandStylePanel(context, state, ctrl)),
             const SizedBox(height: 20),
             Padding(
               padding: const EdgeInsets.only(left: 4),
@@ -385,6 +408,33 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
               const Divider(height: 0.5, indent: 16),
               permission('notifications', '课程通知', '检查应用通知及课堂通知类别',
                   () => ctrl.openSettings()),
+              const Divider(height: 0.5, indent: 16),
+              _buildLiveUpdateRow(context, state, ctrl),
+              const Divider(height: 0.5, indent: 16),
+              ListTile(
+                title: const Text('预览实况胶囊（30 秒）'),
+                subtitle: const Text('发送一条测试通知，确认状态栏与锁屏显示效果'),
+                trailing: FilledButton.tonal(
+                  onPressed: () async {
+                    final ok = await ctrl.sendTestLiveUpdate();
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context)
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(SnackBar(
+                        content: Text(ok
+                            ? '已发送 30 秒测试胶囊，请查看状态栏与锁屏（可点通知内「立即关闭」）'
+                            : '请先允许应用通知权限后再试'),
+                        duration: const Duration(seconds: 3),
+                      ));
+                  },
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  ),
+                  child: const Text('发送测试'),
+                ),
+              ),
               const Divider(height: 0.5, indent: 16),
               ExpansionTile(
                   shape: const Border(),
@@ -445,6 +495,271 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
                     ]),
             ])),
           ]),
+    );
+  }
+
+  Widget _buildIslandStylePanel(
+    BuildContext context,
+    ClassAutomationState state,
+    ClassAutomationController ctrl,
+  ) {
+    final p = context.palette;
+    final isDark = context.isDark;
+    final isLiquid = state.isLiquidIslandMode;
+    final overlayAllowed = state.overlayAllowed;
+
+    ChoiceChip modeChip({
+      required String label,
+      required bool selected,
+      required VoidCallback onTap,
+    }) {
+      return ChoiceChip(
+        label: Text(label),
+        selected: selected,
+        showCheckmark: false,
+        onSelected: (_) => onTap(),
+        labelStyle: TextStyle(
+          color: selected ? p.primary : p.textSecondary,
+          fontSize: 12.5,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        ),
+        selectedColor: p.primarySoft,
+        backgroundColor: p.liquidGlassEnabled
+            ? (isDark
+                ? Colors.white.withValues(alpha: 0.08)
+                : Colors.white.withValues(alpha: 0.62))
+            : p.surfaceMuted.withValues(alpha: 0.55),
+        side: BorderSide(
+          color: selected
+              ? p.primary
+              : (p.liquidGlassEnabled
+                  ? (isDark
+                      ? Colors.white.withValues(alpha: 0.18)
+                      : Colors.black.withValues(alpha: 0.08))
+                  : p.border),
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(11),
+        ),
+      );
+    }
+
+    Widget sliderRow({
+      required String label,
+      required String valueText,
+      required double value,
+      required double min,
+      required double max,
+      required ValueChanged<double> onChanged,
+      required ValueChanged<double> onChangeEnd,
+    }) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 68,
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: p.textSecondary,
+                ),
+              ),
+            ),
+            Expanded(
+              child: Slider(
+                value: value.clamp(min, max),
+                min: min,
+                max: max,
+                onChanged: onChanged,
+                onChangeEnd: onChangeEnd,
+              ),
+            ),
+            SizedBox(
+              width: 48,
+              child: Text(
+                valueText,
+                textAlign: TextAlign.end,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: p.textPrimary,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '胶囊渲染模式',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                isLiquid
+                    ? '液态磨砂迷你胶囊：自动避开前置摄像头放在右侧，跟随浅/深色自适应，并自动关闭系统全黑超级岛防重叠。'
+                    : '系统实况岛：零额外权限、锁屏可用，已全面压缩胶囊文案防截断（背景色由手机系统托管）。',
+                style: TextStyle(color: p.textSecondary, fontSize: 12),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  modeChip(
+                    label: '系统实况岛（默认）',
+                    selected: !isLiquid,
+                    onTap: () => ctrl.setIslandMode('system'),
+                  ),
+                  modeChip(
+                    label: '液态玻璃迷你胶囊',
+                    selected: isLiquid,
+                    onTap: () => ctrl.setIslandMode('liquid_overlay'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        if (isLiquid) ...[
+          const Divider(height: 0.5, indent: 16),
+          ListTile(
+            title: const Text('悬浮窗显示权限'),
+            subtitle: Text(
+              overlayAllowed
+                  ? '已允许，活跃课表与洗衣倒计时将自动显示在摄像头右侧'
+                  : '未授权时自动回落系统实况岛；点击前往开启悬浮窗权限',
+            ),
+            trailing: overlayAllowed
+                ? Icon(Icons.check_circle_outline, color: p.primary)
+                : FilledButton.tonal(
+                    onPressed: ctrl.openOverlaySettings,
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                    ),
+                    child: const Text('去开启'),
+                  ),
+            onTap: overlayAllowed ? null : ctrl.openOverlaySettings,
+          ),
+          const Divider(height: 0.5, indent: 16),
+          SwitchListTile.adaptive(
+            title: const Text('实时布局预览'),
+            subtitle: const Text('在状态栏摄像头右侧立刻展示示例胶囊，拖动下方滑块实时校准'),
+            value: state.islandPreview,
+            onChanged: (v) async {
+              if (v && !overlayAllowed) {
+                await ctrl.openOverlaySettings();
+                return;
+              }
+              await ctrl.updateIslandLayout(preview: v);
+            },
+          ),
+          sliderRow(
+            label: '横向偏移',
+            valueText: '${state.islandOffsetX >= 0 ? '+' : ''}${state.islandOffsetX}dp',
+            value: state.islandOffsetX.toDouble(),
+            min: -40,
+            max: 60,
+            onChanged: (v) =>
+                ctrl.updateIslandLayout(offsetX: v.round(), persist: false),
+            onChangeEnd: (v) =>
+                ctrl.updateIslandLayout(offsetX: v.round(), persist: true),
+          ),
+          sliderRow(
+            label: '纵向偏移',
+            valueText: '${state.islandOffsetY >= 0 ? '+' : ''}${state.islandOffsetY}dp',
+            value: state.islandOffsetY.toDouble(),
+            min: -12,
+            max: 24,
+            onChanged: (v) =>
+                ctrl.updateIslandLayout(offsetY: v.round(), persist: false),
+            onChangeEnd: (v) =>
+                ctrl.updateIslandLayout(offsetY: v.round(), persist: true),
+          ),
+          sliderRow(
+            label: '胶囊缩放',
+            valueText: '${state.islandScale}%',
+            value: state.islandScale.toDouble(),
+            min: 80,
+            max: 120,
+            onChanged: (v) =>
+                ctrl.updateIslandLayout(scale: v.round(), persist: false),
+            onChangeEnd: (v) =>
+                ctrl.updateIslandLayout(scale: v.round(), persist: true),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '单击展开浮卡 · 右滑临时隐藏 · 横屏/锁屏自动隐身',
+                    style: TextStyle(fontSize: 11.5, color: p.textTertiary),
+                  ),
+                ),
+                TextButton(
+                  onPressed: ctrl.resetIslandLayout,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  child: const Text('重置'),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildLiveUpdateRow(
+    BuildContext context,
+    ClassAutomationState state,
+    ClassAutomationController ctrl,
+  ) {
+    final p = context.palette;
+    final status = state.status;
+    final hasSdkInfo = status['sdkInt'] is int;
+    final supported = status['liveUpdateSupported'] == true;
+    final allowed = status['liveUpdateAllowed'] == true;
+
+    if (hasSdkInfo && !supported) {
+      return ListTile(
+        title: const Text('Android 16 实时更新胶囊'),
+        subtitle: const Text('当前系统低于 Android 16，已自动兼容降级为常驻倒计时通知'),
+        trailing: Icon(Icons.verified_outlined, color: p.textSecondary),
+      );
+    }
+
+    return ListTile(
+      title: const Text('Android 16 实时更新胶囊'),
+      subtitle: Text(
+        allowed
+            ? '已允许，课前与上课/洗衣倒计时将展示状态栏实况胶囊'
+            : (supported
+                ? '未允许实时更新，点此跳转系统设置开启（未开启时自动降级为常驻通知）'
+                : '需 Android 16+ 系统支持，低版本自动降级为常驻倒计时通知'),
+      ),
+      trailing: Icon(
+        allowed ? Icons.check_circle_outline : Icons.chevron_right,
+        color: allowed ? p.primary : p.textSecondary,
+      ),
+      onTap: supported ? ctrl.openLiveUpdateSettings : null,
     );
   }
 }

@@ -1,13 +1,19 @@
 import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sgu_box/core/theme/app_theme.dart';
 import 'package:sgu_box/features/laundry/data/laundry_repository.dart';
+import 'package:sgu_box/features/laundry/data/laundry_tracker_service.dart';
 import 'package:sgu_box/features/laundry/domain/laundry_machine.dart';
 import 'package:sgu_box/features/laundry/presentation/laundry_controller.dart';
+import 'package:sgu_box/features/laundry/presentation/laundry_page.dart';
 
 class _FakeLaundryRepository extends LaundryRepository {
   _FakeLaundryRepository(this._handlers);
 
   final Map<LaundryCampus, Completer<List<LaundryMachine>>> _handlers;
+  int saveBuildingCalls = 0;
 
   @override
   Future<List<LaundryMachine>> fetchCampusMachines(LaundryCampus campus) {
@@ -24,7 +30,9 @@ class _FakeLaundryRepository extends LaundryRepository {
   Future<String> loadPreferredBuilding() async => '全部';
 
   @override
-  Future<void> savePreferredBuilding(String building) async {}
+  Future<void> savePreferredBuilding(String building) async {
+    saveBuildingCalls++;
+  }
 
   @override
   Future<String> loadPreferredRoom() async => '全部';
@@ -265,6 +273,93 @@ void main() {
       expect(ctrl.state.error, isNull);
       expect(ctrl.state.machines, hasLength(1));
       expect(ctrl.state.machines.first.buildingName, '黄田坝');
+    });
+
+    test('TrackedLaundryItem 正确解析与计算进度/余时/待取衣状态', () {
+      final base = DateTime(2026, 12, 26, 14, 0);
+      final item = TrackedLaundryItem.fromMap({
+        'id': 'sn_113257',
+        'machineSn': 113257,
+        'kind': 'dryer',
+        'location': '香樟苑41栋1楼',
+        'startMs': base.millisecondsSinceEpoch,
+        'endMs': base.add(const Duration(minutes: 60)).millisecondsSinceEpoch,
+        'readyUntilMs': 0,
+        'isReady': false,
+      });
+
+      expect(item.kind, LaundryMachineKind.dryer);
+      expect(item.headline, '烘干机 #113257');
+      final mid = base.add(const Duration(minutes: 30));
+      expect(item.isReadyAt(mid), isFalse);
+      expect(item.remainingMinutes(mid), 30);
+      expect(item.progressAt(mid), closeTo(0.5, 0.01));
+
+      final done = base.add(const Duration(minutes: 60));
+      expect(item.isReadyAt(done), isTrue);
+      expect(item.remainingMinutes(done), 0);
+      expect(item.progressAt(done), 1.0);
+    });
+
+    test('focusMachineTemporarily 仅临时切换筛选展示目标机器，不覆写用户持久化常用苑区', () async {
+      final repo = _FakeLaundryRepository({});
+      final ctrl = LaundryController(repo, autoInit: false);
+      addTearDown(ctrl.dispose);
+
+      await ctrl.selectBuilding('香樟苑');
+      final savedBefore = repo.saveBuildingCalls;
+
+      const target = LaundryMachine(
+        machineSn: 202,
+        placeId: 'p2',
+        buildingName: '紫竹苑',
+        floorName: '2栋',
+        roomName: '1楼',
+        address: '紫竹苑2栋1楼',
+        kind: LaundryMachineKind.dryer,
+        status: LaundryStatus.running,
+        statusDesc: '运行中',
+        remainderMins: 15,
+        distance: 100,
+      );
+      ctrl.toggleIdleOnly();
+      ctrl.selectKind(LaundryMachineKind.washer);
+      ctrl.focusMachineTemporarily(target);
+
+      expect(ctrl.state.selectedBuilding, '紫竹苑');
+      expect(ctrl.state.idleOnly, isFalse);
+      expect(ctrl.state.selectedKind, isNull);
+      expect(repo.saveBuildingCalls, savedBefore);
+    });
+
+    testWidgets('手动定时弹窗输入文字并带退场动画关闭不触发 TextEditingController 释放崩溃',
+        (tester) async {
+      final completer = Completer<List<LaundryMachine>>()..complete(const []);
+      final repo = _FakeLaundryRepository({LaundryCampus.main: completer});
+
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          laundryRepositoryProvider.overrideWithValue(repo),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const LaundryPage(),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('手动定时'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), '香樟苑41栋1楼');
+      await tester.tap(find.textContaining('开始 洗衣机'));
+      await tester.pump(const Duration(milliseconds: 80));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+      await tester.pump(const Duration(milliseconds: 80));
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
     });
   });
 }

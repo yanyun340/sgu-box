@@ -41,6 +41,12 @@ class ClassAutomationState {
     this.lead = 10,
     this.keepBreak = false,
     this.alarmClock = false,
+    this.keepLiveInClass = true,
+    this.islandMode = 'system',
+    this.islandOffsetX = 0,
+    this.islandOffsetY = 0,
+    this.islandScale = 92,
+    this.islandPreview = false,
     this.status = const {},
   });
 
@@ -49,8 +55,18 @@ class ClassAutomationState {
   final int lead;
   final bool keepBreak;
   final bool alarmClock;
+  final bool keepLiveInClass;
+  final String islandMode;
+  final int islandOffsetX;
+  final int islandOffsetY;
+  final int islandScale;
+  final bool islandPreview;
   final Map<String, dynamic> status;
   bool get enabled => autoMuteEnabled || nextClassNotifyEnabled;
+  bool get liveUpdateSupported => status['liveUpdateSupported'] == true;
+  bool get liveUpdateAllowed => status['liveUpdateAllowed'] == true;
+  bool get overlayAllowed => status['overlayAllowed'] == true;
+  bool get isLiquidIslandMode => islandMode == 'liquid_overlay';
   bool get limited =>
       status['failed'] == true ||
       status['delayed'] == true ||
@@ -64,6 +80,12 @@ class ClassAutomationState {
     int? lead,
     bool? keepBreak,
     bool? alarmClock,
+    bool? keepLiveInClass,
+    String? islandMode,
+    int? islandOffsetX,
+    int? islandOffsetY,
+    int? islandScale,
+    bool? islandPreview,
     Map<String, dynamic>? status,
   }) =>
       ClassAutomationState(
@@ -73,6 +95,12 @@ class ClassAutomationState {
         lead: lead ?? this.lead,
         keepBreak: keepBreak ?? this.keepBreak,
         alarmClock: alarmClock ?? this.alarmClock,
+        keepLiveInClass: keepLiveInClass ?? this.keepLiveInClass,
+        islandMode: islandMode ?? this.islandMode,
+        islandOffsetX: islandOffsetX ?? this.islandOffsetX,
+        islandOffsetY: islandOffsetY ?? this.islandOffsetY,
+        islandScale: islandScale ?? this.islandScale,
+        islandPreview: islandPreview ?? this.islandPreview,
         status: status ?? this.status,
       );
 }
@@ -81,8 +109,20 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
   ClassAutomationController(this._ref) : super(const ClassAutomationState()) {
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'status' && mounted) {
+        final next = Map<String, dynamic>.from(call.arguments as Map);
         state = state.copyWith(
-            status: Map<String, dynamic>.from(call.arguments as Map));
+          status: next,
+          islandMode: next['islandMode'] as String? ?? state.islandMode,
+          islandOffsetX:
+              (next['islandOffsetX'] as num?)?.toInt() ?? state.islandOffsetX,
+          islandOffsetY:
+              (next['islandOffsetY'] as num?)?.toInt() ?? state.islandOffsetY,
+          islandScale:
+              (next['islandScale'] as num?)?.toInt() ?? state.islandScale,
+          islandPreview: next['islandPreview'] is bool
+              ? next['islandPreview'] as bool
+              : state.islandPreview,
+        );
       }
     });
     _lifecycle = AppLifecycleListener(onResume: refreshPermissions);
@@ -95,6 +135,11 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
   static const _kLead = 'sgu_box_class_lead';
   static const _kBreak = 'sgu_box_class_keep_break';
   static const _kClock = 'sgu_box_class_alarm_clock';
+  static const _kKeepLiveInClass = 'sgu_box_class_keep_live_in_class_v1';
+  static const _kIslandMode = 'sgu_box_island_mode_v1';
+  static const _kIslandOffsetX = 'sgu_box_island_offset_x_v1';
+  static const _kIslandOffsetY = 'sgu_box_island_offset_y_v1';
+  static const _kIslandScale = 'sgu_box_island_scale_v1';
   static const leadOptions = [0, 5, 10, 15, 20, 30];
   final Ref _ref;
   late final AppLifecycleListener _lifecycle;
@@ -190,6 +235,11 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
       lead: leadOptions.contains(lead) ? lead! : 10,
       keepBreak: prefs.getBool(_kBreak) ?? false,
       alarmClock: prefs.getBool(_kClock) ?? false,
+      keepLiveInClass: prefs.getBool(_kKeepLiveInClass) ?? true,
+      islandMode: prefs.getString(_kIslandMode) ?? 'system',
+      islandOffsetX: (prefs.getInt(_kIslandOffsetX) ?? 0).clamp(-40, 60),
+      islandOffsetY: (prefs.getInt(_kIslandOffsetY) ?? 0).clamp(-12, 24),
+      islandScale: (prefs.getInt(_kIslandScale) ?? 92).clamp(80, 120),
     );
     _initialized = true;
     await syncWithTimetable();
@@ -217,6 +267,14 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
     await prefs.setBool(_kBreak, value);
     if (!mounted) return;
     state = state.copyWith(keepBreak: value);
+    await syncWithTimetable();
+  }
+
+  Future<void> setKeepLiveInClass(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kKeepLiveInClass, value);
+    if (!mounted) return;
+    state = state.copyWith(keepLiveInClass: value);
     await syncWithTimetable();
   }
 
@@ -273,6 +331,7 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
       'lead': state.lead,
       'keepBreak': state.keepBreak,
       'alarmClock': state.alarmClock,
+      'keepLiveInClass': state.keepLiveInClass,
       'events': events.map((e) => e.toMap()).toList(growable: false),
     });
   }
@@ -305,6 +364,125 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
   Future<void> openSettings({bool exact = false}) async {
     await _channel
         .invokeMethod<bool>(exact ? 'openExactSettings' : 'openAppSettings');
+  }
+
+  Future<bool> openLiveUpdateSettings() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('openLiveUpdateSettings') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> ensureNotificationPermission() async {
+    if (!Platform.isAndroid) return false;
+    var granted = await _hasNotificationPermission();
+    if (!granted) {
+      granted = await _requestNotificationPermission();
+    }
+    return granted;
+  }
+
+  Future<bool> sendTestLiveUpdate() async {
+    if (!Platform.isAndroid) return false;
+    final hasPerm = await ensureNotificationPermission();
+    if (!hasPerm || !mounted) return false;
+    try {
+      return await _channel.invokeMethod<bool>('sendTestLiveUpdate') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openOverlaySettings() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('openOverlaySettings') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> setIslandMode(String mode) async {
+    final normalized = mode == 'liquid_overlay' ? 'liquid_overlay' : 'system';
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kIslandMode, normalized);
+    if (!mounted) return;
+    state = state.copyWith(
+      islandMode: normalized,
+      islandPreview: normalized == 'system' ? false : state.islandPreview,
+    );
+    await _pushIslandConfig(
+      mode: normalized,
+      preview: normalized == 'system' ? false : null,
+    );
+  }
+
+  Future<void> updateIslandLayout({
+    int? offsetX,
+    int? offsetY,
+    int? scale,
+    bool? preview,
+    bool persist = true,
+  }) async {
+    final nextX = (offsetX ?? state.islandOffsetX).clamp(-40, 60);
+    final nextY = (offsetY ?? state.islandOffsetY).clamp(-12, 24);
+    final nextScale = (scale ?? state.islandScale).clamp(80, 120);
+    final nextPreview = preview ?? state.islandPreview;
+    if (mounted) {
+      state = state.copyWith(
+        islandOffsetX: nextX,
+        islandOffsetY: nextY,
+        islandScale: nextScale,
+        islandPreview: nextPreview,
+      );
+    }
+    if (persist) {
+      final prefs = await SharedPreferences.getInstance();
+      if (offsetX != null) await prefs.setInt(_kIslandOffsetX, nextX);
+      if (offsetY != null) await prefs.setInt(_kIslandOffsetY, nextY);
+      if (scale != null) await prefs.setInt(_kIslandScale, nextScale);
+    }
+    await _pushIslandConfig(
+      offsetX: offsetX != null ? nextX : null,
+      offsetY: offsetY != null ? nextY : null,
+      scale: scale != null ? nextScale : null,
+      preview: preview,
+    );
+  }
+
+  Future<void> resetIslandLayout() => updateIslandLayout(
+        offsetX: 0,
+        offsetY: 0,
+        scale: 92,
+      );
+
+  Future<void> _pushIslandConfig({
+    String? mode,
+    int? offsetX,
+    int? offsetY,
+    int? scale,
+    bool? preview,
+  }) async {
+    if (!Platform.isAndroid) return;
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('updateIslandConfig', {
+        if (mode != null) 'mode': mode,
+        if (offsetX != null) 'offsetX': offsetX,
+        if (offsetY != null) 'offsetY': offsetY,
+        if (scale != null) 'scale': scale,
+        if (preview != null) 'preview': preview,
+      });
+      if (raw is Map && mounted) {
+        final merged = Map<String, dynamic>.from(state.status)
+          ..addAll(Map<String, dynamic>.from(raw));
+        state = state.copyWith(status: merged);
+      }
+    } catch (e) {
+      debugPrint('updateIslandConfig failed: $e');
+    }
   }
 
   Future<bool> _hasDndAccess() async {

@@ -21,6 +21,13 @@ internal class ClassAlarms(private val context: Context) {
         return PendingIntent.getBroadcast(context, 4103, intent, PendingIntent.FLAG_IMMUTABLE)
     }
 
+    private fun visualIntent(flags: Int = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE): PendingIntent? {
+        val intent = Intent(context, ClassScheduleReceiver::class.java).apply {
+            action = ClassAutomationManager.ACTION_VISUAL_TICK
+        }
+        return PendingIntent.getBroadcast(context, 4108, intent, flags)
+    }
+
     private fun register(time: Long, precise: Boolean, clock: Boolean = false, backup: Boolean = false): Boolean {
         val pi = intent(time, backup)
         if (precise) {
@@ -74,6 +81,19 @@ internal class ClassAlarms(private val context: Context) {
                 degraded = true
             }
         }
+        // 纯视觉胶囊/进度刷新走非 AllowWhileIdle 的普通 RTC 闹钟：亮屏时准时刷新，
+        // 灭屏 Doze 时绝不消耗 9 分钟精确配额，不拖延上下课关键闹钟。
+        val nextVisual = plan.visualWakeups.firstOrNull()
+        val existingVisual = visualIntent(PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+        if (nextVisual == null) {
+            if (existingVisual != null) alarms.cancel(existingVisual)
+        } else {
+            val pi = visualIntent()
+            if (pi != null) {
+                runCatching { alarms.set(AlarmManager.RTC, nextVisual, pi) }
+            }
+        }
+
         prefs.edit().putStringSet("alarms", registered.map { it.toString() }.toSet())
             .putBoolean("exact", precise).putBoolean("degraded", degraded)
             .putLong("backup", backup).apply()

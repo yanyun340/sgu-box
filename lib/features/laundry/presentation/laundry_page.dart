@@ -1,23 +1,93 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tactile_card.dart';
+import '../../automation/data/class_automation_service.dart';
+import '../data/laundry_tracker_service.dart';
 import '../domain/laundry_machine.dart';
 import 'laundry_controller.dart';
 
 /// 洗衣机 / 烘干机实时状态看板（数据源：C+服务端公开设备列表）
-class LaundryPage extends ConsumerWidget {
-  const LaundryPage({super.key});
+class LaundryPage extends ConsumerStatefulWidget {
+  const LaundryPage({super.key, this.highlightMachineSn});
+
+  final int? highlightMachineSn;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<LaundryPage> createState() => _LaundryPageState();
+}
+
+class _LaundryPageState extends ConsumerState<LaundryPage> {
+  Timer? _tickTimer;
+  int? _appliedHighlightSn;
+
+  @override
+  void initState() {
+    super.initState();
+    _tickTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted && ref.read(laundryTrackerProvider).isNotEmpty) {
+        setState(() {});
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(laundryTrackerProvider.notifier).refresh();
+      _focusHighlightedIfNeeded(ref.read(laundryProvider));
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant LaundryPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.highlightMachineSn != oldWidget.highlightMachineSn) {
+      _appliedHighlightSn = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focusHighlightedIfNeeded(ref.read(laundryProvider));
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _tickTimer?.cancel();
+    super.dispose();
+  }
+
+  void _focusHighlightedIfNeeded(LaundryState state) {
+    final sn = widget.highlightMachineSn;
+    if (sn == null || sn <= 0 || _appliedHighlightSn == sn) return;
+    if (state.machines.isEmpty) return;
+
+    LaundryMachine? target;
+    for (final m in state.machines) {
+      if (m.machineSn == sn) {
+        target = m;
+        break;
+      }
+    }
+    if (target == null) return;
+    _appliedHighlightSn = sn;
+    ref.read(laundryProvider.notifier).focusMachineTemporarily(target);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final p = context.palette;
     final isDark = context.isDark;
     final state = ref.watch(laundryProvider);
     final ctrl = ref.read(laundryProvider.notifier);
+    final trackedItems = ref.watch(laundryTrackerProvider);
+    final trackerCtrl = ref.read(laundryTrackerProvider.notifier);
 
+    ref.listen<LaundryState>(laundryProvider, (_, next) {
+      _focusHighlightedIfNeeded(next);
+    });
+
+    final trackedSns =
+        trackedItems.where((t) => t.machineSn > 0).map((t) => t.machineSn).toSet();
     final roomEntries = _groupByRoom(state.filteredMachines).entries.toList();
 
     return Scaffold(
@@ -71,6 +141,10 @@ class LaundryPage extends ConsumerWidget {
                 state: state,
                 ctrl: ctrl,
                 isDark: isDark,
+                trackedItems: trackedItems,
+                onOpenCustomTimer: () => _showCustomTimerSheet(context, state),
+                onExtendTracker: (id) => trackerCtrl.extend(id),
+                onStopTracker: (id) => trackerCtrl.stop(id),
               );
             }
 
@@ -79,7 +153,7 @@ class LaundryPage extends ConsumerWidget {
               return Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
-                  '数据实时来自 C+服务端公开接口；选中常用苑区后会自动同步到首页摘要，点击空闲设备可直接唤起微信扫一扫。',
+                  '数据实时来自 C+服务端公开接口；点击空闲设备可唤起微信扫一扫，点击运行中设备可开启实时胶囊倒计时（最多同时追踪 3 台）。',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 11.5, color: p.textTertiary),
                 ),
@@ -136,12 +210,213 @@ class LaundryPage extends ConsumerWidget {
                 roomTitle: entry.key,
                 machines: entry.value,
                 isDark: isDark,
+                trackedSns: trackedSns,
+                highlightMachineSn: widget.highlightMachineSn,
+                onTapRunningMachine: (m) => _showMachineTrackSheet(context, m),
               ),
             );
           },
         ),
       ),
     );
+  }
+
+  void _showTrackResultSnack(LaundryTrackStartResult result, String label) {
+    if (!mounted) return;
+    final msg = switch (result) {
+      LaundryTrackStartResult.started => '已开启「$label」实时倒计时胶囊，洗好后将响铃提醒',
+      LaundryTrackStartResult.limitReached =>
+        '最多同时追踪 ${LaundryTrackerController.maxTrackers} 台设备，请先停止一台后再添加',
+      LaundryTrackStartResult.permissionDenied => '请先授予通知权限后再开启实时追踪',
+      LaundryTrackStartResult.unsupportedPlatform => '当前平台暂不支持系统通知追踪',
+      LaundryTrackStartResult.failed => '开启追踪失败，请稍后重试',
+    };
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(msg),
+        duration: const Duration(seconds: 3),
+      ));
+  }
+
+  Future<void> _showMachineTrackSheet(
+    BuildContext context,
+    LaundryMachine machine,
+  ) async {
+    final trackerCtrl = ref.read(laundryTrackerProvider.notifier);
+    final existing = trackerCtrl.findByMachineSn(machine.machineSn);
+    final autoState = ref.read(classAutomationProvider);
+    final needLiveHint =
+        autoState.liveUpdateSupported && !autoState.liveUpdateAllowed;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetCtx) {
+        final p = sheetCtx.palette;
+        final mins = machine.remainderMins > 0 ? machine.remainderMins : 1;
+        final eta = DateFormat('HH:mm')
+            .format(DateTime.now().add(Duration(minutes: mins)));
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${machine.kind.label} #${machine.machineSn}',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: p.primarySoft,
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text(
+                        machine.displayStatusText,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: p.primary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${machine.roomGroupTitle} · 预计 $eta 完成',
+                  style: TextStyle(fontSize: 13, color: p.textSecondary),
+                ),
+                if (needLiveHint) ...[
+                  const SizedBox(height: 10),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => ref
+                        .read(classAutomationProvider.notifier)
+                        .openLiveUpdateSettings(),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: p.surfaceMuted,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.info_outline,
+                              size: 16, color: p.textSecondary),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '未开启系统实时更新权限，将以降级常驻通知展示（点此授权）',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: p.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                if (existing != null)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () async {
+                            Navigator.of(sheetCtx).pop();
+                            await trackerCtrl.extend(existing.id);
+                          },
+                          icon: const Icon(Icons.more_time_rounded, size: 18),
+                          label: const Text('+5 分钟'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () async {
+                            Navigator.of(sheetCtx).pop();
+                            await trackerCtrl.stop(existing.id);
+                          },
+                          icon: const Icon(Icons.check_rounded, size: 18),
+                          label: Text(
+                            existing.isReadyAt(DateTime.now()) ? '已取衣' : '停止追踪',
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                else
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: () async {
+                        Navigator.of(sheetCtx).pop();
+                        final res = await trackerCtrl.startMachine(machine);
+                        _showTrackResultSnack(
+                          res,
+                          '${machine.kind.label} #${machine.machineSn}',
+                        );
+                      },
+                      icon: const Icon(Icons.notifications_active_outlined,
+                          size: 18),
+                      label: const Text('开启实时倒计时追踪'),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _showCustomTimerSheet(
+    BuildContext context,
+    LaundryState laundryState,
+  ) async {
+    final defaultLocation = laundryState.selectedRoom != '全部'
+        ? laundryState.selectedRoom
+        : (laundryState.selectedBuilding != '全部'
+            ? laundryState.selectedBuilding
+            : '手动倒计时');
+
+    final result = await showModalBottomSheet<
+        ({LaundryMachineKind kind, int mins, String location})>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => _CustomTimerSheet(defaultLocation: defaultLocation),
+    );
+    if (result == null || !mounted) return;
+
+    final startRes = await ref
+        .read(laundryTrackerProvider.notifier)
+        .startCustom(
+          kind: result.kind,
+          durationMins: result.mins,
+          location: result.location,
+        );
+    _showTrackResultSnack(startRes, '${result.kind.label} ${result.mins}分钟');
   }
 
   Map<String, List<LaundryMachine>> _groupByRoom(List<LaundryMachine> list) {
@@ -153,16 +428,228 @@ class LaundryPage extends ConsumerWidget {
   }
 }
 
+class _CustomTimerSheet extends StatefulWidget {
+  const _CustomTimerSheet({required this.defaultLocation});
+
+  final String defaultLocation;
+
+  @override
+  State<_CustomTimerSheet> createState() => _CustomTimerSheetState();
+}
+
+class _CustomTimerSheetState extends State<_CustomTimerSheet> {
+  static const _presets = [15, 25, 35, 40, 50, 60];
+
+  var _selectedKind = LaundryMachineKind.washer;
+  var _durationMins = 40;
+  late final TextEditingController _locationCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _locationCtrl = TextEditingController(text: widget.defaultLocation);
+  }
+
+  @override
+  void dispose() {
+    _locationCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isDark = context.isDark;
+
+    ChoiceChip buildStyledChip({
+      required String label,
+      required bool selected,
+      required VoidCallback onTap,
+      bool compact = false,
+    }) {
+      return ChoiceChip(
+        label: Text(label),
+        selected: selected,
+        showCheckmark: false,
+        visualDensity: compact ? VisualDensity.compact : null,
+        labelStyle: TextStyle(
+          fontSize: compact ? 12.5 : 13,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          color: selected ? p.primary : p.textSecondary,
+        ),
+        selectedColor: p.primarySoft,
+        backgroundColor: p.liquidGlassEnabled
+            ? (isDark
+                ? Colors.white.withValues(alpha: 0.08)
+                : Colors.white.withValues(alpha: 0.62))
+            : p.surfaceMuted.withValues(alpha: 0.55),
+        side: BorderSide(
+          color: selected
+              ? p.primary
+              : (p.liquidGlassEnabled
+                  ? (isDark
+                      ? Colors.white.withValues(alpha: 0.18)
+                      : Colors.black.withValues(alpha: 0.08))
+                  : p.border),
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(11),
+        ),
+        onSelected: (_) => onTap(),
+      );
+    }
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          4,
+          20,
+          MediaQuery.viewInsetsOf(context).bottom + 20,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '手动开启洗衣倒计时',
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+                color: p.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '刚扫码后接口状态若未及时更新，可先手动挂起实时胶囊（最多 3 台）',
+              style: TextStyle(fontSize: 12.5, color: p.textSecondary),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              children: LaundryMachineKind.values.map((kind) {
+                return buildStyledChip(
+                  label: kind.label,
+                  selected: kind == _selectedKind,
+                  onTap: () {
+                    setState(() {
+                      _selectedKind = kind;
+                      _durationMins =
+                          LaundryTrackerController.defaultTotalMinutes(kind);
+                    });
+                  },
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Text(
+                  '倒计时时长',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: p.textSecondary,
+                  ),
+                ),
+                const Spacer(),
+                IconButton.filledTonal(
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _durationMins <= 5
+                      ? null
+                      : () => setState(() {
+                            _durationMins = (_durationMins - 5).clamp(1, 240);
+                          }),
+                  icon: const Icon(Icons.remove, size: 16),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Text(
+                    '$_durationMins 分钟',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      color: p.textPrimary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+                IconButton.filledTonal(
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _durationMins >= 240
+                      ? null
+                      : () => setState(() {
+                            _durationMins = (_durationMins + 5).clamp(1, 240);
+                          }),
+                  icon: const Icon(Icons.add, size: 16),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: _presets.map((m) {
+                return buildStyledChip(
+                  label: '$m 分钟',
+                  selected: _durationMins == m,
+                  compact: true,
+                  onTap: () => setState(() => _durationMins = m),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _locationCtrl,
+              maxLength: 24,
+              decoration: const InputDecoration(
+                labelText: '位置备注（可选）',
+                hintText: '例如：香樟苑41栋1楼',
+                counterText: '',
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () {
+                  final loc = _locationCtrl.text.trim();
+                  Navigator.of(context).pop((
+                    kind: _selectedKind,
+                    mins: _durationMins,
+                    location: loc.isEmpty ? '手动倒计时' : loc,
+                  ));
+                },
+                icon: const Icon(Icons.timer_outlined, size: 18),
+                label: Text('开始 ${_selectedKind.label} $_durationMins 分钟倒计时'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _HeaderControls extends StatelessWidget {
   const _HeaderControls({
     required this.state,
     required this.ctrl,
     required this.isDark,
+    required this.trackedItems,
+    required this.onOpenCustomTimer,
+    required this.onExtendTracker,
+    required this.onStopTracker,
   });
 
   final LaundryState state;
   final LaundryController ctrl;
   final bool isDark;
+  final List<TrackedLaundryItem> trackedItems;
+  final VoidCallback onOpenCustomTimer;
+  final ValueChanged<String> onExtendTracker;
+  final ValueChanged<String> onStopTracker;
 
   @override
   Widget build(BuildContext context) {
@@ -180,6 +667,14 @@ class _HeaderControls extends StatelessWidget {
           isDark: isDark,
           onSelectCampus: ctrl.selectCampus,
           onToggleIdleOnly: ctrl.toggleIdleOnly,
+        ),
+        const SizedBox(height: 10),
+        _ActiveTrackersBanner(
+          items: trackedItems,
+          isDark: isDark,
+          onAddCustom: onOpenCustomTimer,
+          onExtend: onExtendTracker,
+          onStop: onStopTracker,
         ),
         const SizedBox(height: 12),
 
@@ -593,16 +1088,247 @@ class _KindSegmentButton extends StatelessWidget {
   }
 }
 
+class _ActiveTrackersBanner extends StatelessWidget {
+  const _ActiveTrackersBanner({
+    required this.items,
+    required this.isDark,
+    required this.onAddCustom,
+    required this.onExtend,
+    required this.onStop,
+  });
+
+  final List<TrackedLaundryItem> items;
+  final bool isDark;
+  final VoidCallback onAddCustom;
+  final ValueChanged<String> onExtend;
+  final ValueChanged<String> onStop;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final now = DateTime.now();
+
+    if (items.isEmpty) {
+      return TactileCard(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            Icon(Icons.notifications_active_outlined,
+                size: 18, color: p.primary),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                '点运行中机器可上岛追踪，或手动定时',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: p.textSecondary,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.tonal(
+              onPressed: onAddCustom,
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              ),
+              child: const Text(
+                '手动定时',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return TactileCard(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.timer_outlined, size: 16, color: p.primary),
+              const SizedBox(width: 6),
+              Text(
+                '实时追踪中 (${items.length}/${LaundryTrackerController.maxTrackers})',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: p.textPrimary,
+                ),
+              ),
+              const Spacer(),
+              if (items.length < LaundryTrackerController.maxTrackers)
+                TextButton.icon(
+                  onPressed: onAddCustom,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  ),
+                  icon: const Icon(Icons.add, size: 15),
+                  label: const Text('手动定时', style: TextStyle(fontSize: 12)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          for (var i = 0; i < items.length; i++) ...[
+            if (i > 0) const Divider(height: 14, thickness: 0.5),
+            _TrackedItemRow(
+              item: items[i],
+              now: now,
+              isDark: isDark,
+              onExtend: () => onExtend(items[i].id),
+              onStop: () => onStop(items[i].id),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _TrackedItemRow extends StatelessWidget {
+  const _TrackedItemRow({
+    required this.item,
+    required this.now,
+    required this.isDark,
+    required this.onExtend,
+    required this.onStop,
+  });
+
+  final TrackedLaundryItem item;
+  final DateTime now;
+  final bool isDark;
+  final VoidCallback onExtend;
+  final VoidCallback onStop;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final ready = item.isReadyAt(now);
+    final remMins = item.remainingMinutes(now);
+    final accent = ready
+        ? (isDark ? const Color(0xFF4ADE80) : const Color(0xFF16A34A))
+        : (switch (item.kind) {
+            LaundryMachineKind.dryer =>
+              isDark ? const Color(0xFFFBBF24) : const Color(0xFFD97706),
+            LaundryMachineKind.shoeWasher =>
+              isDark ? const Color(0xFFA78BFA) : const Color(0xFF7C3AED),
+            LaundryMachineKind.washer =>
+              isDark ? const Color(0xFF34D399) : const Color(0xFF0F766E),
+          });
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          item.headline,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        ready ? '已洗好 · 待取衣' : '剩 $remMins 分钟',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          color: accent,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (item.location.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      item.location,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: p.textTertiary),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            TextButton(
+              onPressed: onExtend,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 30),
+              ),
+              child: const Text('+5分', style: TextStyle(fontSize: 12)),
+            ),
+            TextButton(
+              onPressed: onStop,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 30),
+              ),
+              child: Text(
+                ready ? '已取衣' : '停止',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: ready ? accent : p.textSecondary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(99),
+          child: LinearProgressIndicator(
+            value: item.progressAt(now),
+            minHeight: 4,
+            backgroundColor: accent.withValues(alpha: 0.16),
+            valueColor: AlwaysStoppedAnimation<Color>(accent),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _RoomMachineCard extends StatelessWidget {
   const _RoomMachineCard({
     required this.roomTitle,
     required this.machines,
     required this.isDark,
+    required this.trackedSns,
+    required this.highlightMachineSn,
+    required this.onTapRunningMachine,
   });
 
   final String roomTitle;
   final List<LaundryMachine> machines;
   final bool isDark;
+  final Set<int> trackedSns;
+  final int? highlightMachineSn;
+  final ValueChanged<LaundryMachine> onTapRunningMachine;
 
   @override
   Widget build(BuildContext context) {
@@ -666,7 +1392,14 @@ class _RoomMachineCard extends StatelessWidget {
                     .map(
                       (m) => SizedBox(
                         width: tileWidth,
-                        child: _MachineTile(machine: m, isDark: isDark),
+                        child: _MachineTile(
+                          machine: m,
+                          isDark: isDark,
+                          isTracked: trackedSns.contains(m.machineSn),
+                          isHighlighted: highlightMachineSn != null &&
+                              highlightMachineSn == m.machineSn,
+                          onTapRunning: () => onTapRunningMachine(m),
+                        ),
                       ),
                     )
                     .toList(growable: false),
@@ -680,10 +1413,19 @@ class _RoomMachineCard extends StatelessWidget {
 }
 
 class _MachineTile extends StatelessWidget {
-  const _MachineTile({required this.machine, required this.isDark});
+  const _MachineTile({
+    required this.machine,
+    required this.isDark,
+    required this.isTracked,
+    required this.isHighlighted,
+    required this.onTapRunning,
+  });
 
   final LaundryMachine machine;
   final bool isDark;
+  final bool isTracked;
+  final bool isHighlighted;
+  final VoidCallback onTapRunning;
 
   @override
   Widget build(BuildContext context) {
@@ -716,6 +1458,8 @@ class _MachineTile extends StatelessWidget {
         onTap: () {
           if (machine.isIdle) {
             LaunchService.openWeChatScan(context, sceneHint: 'C+服务端');
+          } else if (machine.isRunning) {
+            onTapRunning();
           } else {
             ScaffoldMessenger.of(context)
               ..hideCurrentSnackBar()
@@ -734,7 +1478,10 @@ class _MachineTile extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: accentColor.withValues(alpha: isDark ? 0.28 : 0.22),
+              width: isHighlighted ? 1.8 : 1.0,
+              color: isHighlighted
+                  ? p.primary
+                  : accentColor.withValues(alpha: isDark ? 0.28 : 0.22),
             ),
           ),
           child: Column(
@@ -753,14 +1500,34 @@ class _MachineTile extends StatelessWidget {
                     ),
                   ),
                   const Spacer(),
-                  Text(
-                    '#${machine.machineSn}',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: p.textTertiary,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                  if (isTracked)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: p.primary.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        '追踪中',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: p.primary,
+                        ),
+                      ),
+                    )
+                  else
+                    Text(
+                      '#${machine.machineSn}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: p.textTertiary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
-                  ),
                 ],
               ),
               const SizedBox(height: 8),

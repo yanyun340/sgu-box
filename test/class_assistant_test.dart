@@ -117,6 +117,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('短课间保持勿扰'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('上课中保持上岛'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('上课中保持上岛'));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('系统闹钟模式'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('系统闹钟模式'));
@@ -125,5 +129,69 @@ void main() {
     expect(prefs.getBool('sgu_box_class_alarm_clock'), isTrue);
     expect(prefs.getInt('sgu_box_class_lead'), 15);
     expect(prefs.getBool('sgu_box_class_keep_break'), isTrue);
+    expect(prefs.getBool('sgu_box_class_keep_live_in_class_v1'), isFalse);
+  });
+
+  testWidgets('权限诊断面板正确展示 Android 16 实时更新状态与测试胶囊按钮', (tester) async {
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+          theme: AppTheme.light(), home: const ClassAssistantPage()),
+    ));
+    await tester.pumpAndSettle();
+
+    Future<void> pushStatus(Map<String, dynamic> status) async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'sgu_box/class_automation',
+        const StandardMethodCodec()
+            .encodeMethodCall(MethodCall('status', status)),
+        null,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await pushStatus({
+      'sdkInt': 36,
+      'liveUpdateSupported': true,
+      'liveUpdateAllowed': false,
+    });
+    expect(find.text('Android 16 实时更新胶囊'), findsOneWidget);
+    expect(find.textContaining('未允许实时更新'), findsOneWidget);
+    expect(find.text('发送测试'), findsOneWidget);
+
+    await pushStatus({
+      'sdkInt': 36,
+      'liveUpdateSupported': true,
+      'liveUpdateAllowed': true,
+    });
+    expect(find.textContaining('已允许，课前与上课/洗衣倒计时'), findsOneWidget);
+
+    await pushStatus({
+      'sdkInt': 35,
+      'liveUpdateSupported': false,
+      'liveUpdateAllowed': false,
+    });
+    expect(find.textContaining('当前系统低于 Android 16'), findsOneWidget);
+  });
+
+  testWidgets('胶囊外观支持切换至液态玻璃迷你胶囊模式并展示偏移/缩放滑块', (tester) async {
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+          theme: AppTheme.dark(), home: const ClassAssistantPage()),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('液态玻璃迷你胶囊'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('液态玻璃迷你胶囊'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('悬浮窗显示权限'), findsOneWidget);
+    expect(find.text('实时布局预览'), findsOneWidget);
+    expect(find.text('横向偏移'), findsOneWidget);
+    expect(find.text('纵向偏移'), findsOneWidget);
+    expect(find.text('胶囊缩放'), findsOneWidget);
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('sgu_box_island_mode_v1'), 'liquid_overlay');
   });
 }

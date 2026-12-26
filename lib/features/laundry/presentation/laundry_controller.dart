@@ -290,6 +290,20 @@ class LaundryController extends StateNotifier<LaundryState> {
   void toggleIdleOnly() {
     state = state.copyWith(idleOnly: !state.idleOnly);
   }
+
+  /// 临时调整内存筛选以展示通知高亮机器，不覆写用户持久化的常用苑区/洗衣房。
+  void focusMachineTemporarily(LaundryMachine target) {
+    final needBuilding = state.selectedBuilding != '全部' &&
+        state.selectedBuilding != target.buildingName;
+    final needRoomReset = state.selectedRoom != '全部' &&
+        state.selectedRoom != target.roomGroupTitle;
+    state = state.copyWith(
+      selectedBuilding: needBuilding ? target.buildingName : null,
+      selectedRoom: (needBuilding || needRoomReset) ? '全部' : null,
+      clearKind: state.selectedKind != null && state.selectedKind != target.kind,
+      idleOnly: false,
+    );
+  }
 }
 
 final laundryRepositoryProvider = Provider<LaundryRepository>(

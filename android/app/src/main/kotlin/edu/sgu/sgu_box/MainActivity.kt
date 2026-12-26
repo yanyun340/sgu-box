@@ -38,9 +38,12 @@ class MainActivity : FlutterActivity() {
         private const val LAUNCHER_CHANNEL = "sgu_box/app_launcher"
         private const val PICKUP_CHANNEL = "sgu_box/pickup_collector"
         private const val CLASS_AUTOMATION_CHANNEL = "sgu_box/class_automation"
+        private const val LAUNDRY_TRACKER_CHANNEL = "sgu_box/laundry_tracker"
+        private const val NAVIGATION_CHANNEL = "sgu_box/navigation"
         private const val FILE_PICKER_CHANNEL = "sgu_box/file_picker"
         private const val WATER_QR_CHANNEL = "sgu_box/water_qr"
         private const val LOCATION_CHANNEL = "sgu_box/campus_location"
+        const val EXTRA_ROUTE = "sgu_box_route"
         private const val WECHAT_PKG = "com.tencent.mm"
         private const val REQ_SMS_PERMISSION = 4021
         private const val REQ_NOTIFICATION_PERMISSION = 4022
@@ -65,10 +68,41 @@ class MainActivity : FlutterActivity() {
     private var pendingLocationPermissionResult: MethodChannel.Result? = null
     private var pendingFilePickResult: MethodChannel.Result? = null
     private var activeLocationCancel: (() -> Unit)? = null
+    private var navigationChannel: MethodChannel? = null
+    private var navigationReady: Boolean = false
+    private var pendingRoute: String? = null
+    private var classChangedCallback: ((Map<String, Any?>) -> Unit)? = null
+    private var laundryChangedCallback: ((List<Map<String, Any>>) -> Unit)? = null
+
+    private fun extractAllowedRoute(source: Intent?): String? {
+        if (source == null) return null
+        if ((source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            source.removeExtra(EXTRA_ROUTE)
+            return null
+        }
+        val route = sanitizeNotificationRoute(source.getStringExtra(EXTRA_ROUTE))
+        if (source.hasExtra(EXTRA_ROUTE)) {
+            source.removeExtra(EXTRA_ROUTE)
+        }
+        return route
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        extractAllowedRoute(intent)?.let { pendingRoute = it }
         syncPreferredRefreshRate()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val route = extractAllowedRoute(intent) ?: return
+        val channel = navigationChannel
+        if (navigationReady && channel != null) {
+            channel.invokeMethod("navigate", route)
+        } else {
+            pendingRoute = route
+        }
     }
 
     override fun onResume() {
@@ -178,7 +212,9 @@ class MainActivity : FlutterActivity() {
             }
 
         val classroom = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CLASS_AUTOMATION_CHANNEL)
-        ClassAutomationManager.onChanged = { classroom.invokeMethod("status", it) }
+        val onClassChanged: (Map<String, Any?>) -> Unit = { classroom.invokeMethod("status", it) }
+        classChangedCallback = onClassChanged
+        ClassAutomationManager.onChanged = onClassChanged
         classroom.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "hasDndAccess" -> result.success(hasDndAccess())
@@ -193,22 +229,92 @@ class MainActivity : FlutterActivity() {
                         result.success(opened || openAppSettings())
                     }
                     "openAppSettings" -> result.success(openAppSettings())
-                    "syncSchedule", "refresh", "skip", "pause", "resumeToday" -> {
+                    "openLiveUpdateSettings" -> result.success(openLiveUpdateSettings())
+                    "hasOverlayPermission" -> result.success(LiquidIslandStore.canDrawOverlays(applicationContext))
+                    "openOverlaySettings" -> result.success(openOverlaySettings())
+                    "updateIslandConfig" -> {
+                        val args = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
+                        val mode = (args["mode"] as? String)?.let { IslandStyleMode.fromKey(it) }
+                        val offsetX = (args["offsetX"] as? Number)?.toInt()
+                        val offsetY = (args["offsetY"] as? Number)?.toInt()
+                        val scale = (args["scale"] as? Number)?.toInt()
+                        val preview = args["preview"] as? Boolean
+                        val cfg = LiquidIslandStore.updateConfig(
+                            applicationContext,
+                            mode = mode,
+                            offsetXdp = offsetX,
+                            offsetYdp = offsetY,
+                            scalePercent = scale,
+                            preview = preview,
+                        )
+                        // 模式切换时立即重刷课表与洗衣通知，保证系统超级岛与液态悬浮胶囊互斥无重叠
+                        if (mode != null) {
+                            ClassAutomationManager.submit(applicationContext, "refresh")
+                            LaundryTrackerManager.submit(applicationContext, "getActive")
+                        }
+                        result.success(cfg.toMap(LiquidIslandStore.canDrawOverlays(applicationContext)))
+                    }
+                    "syncSchedule", "refresh", "skip", "pause", "resumeToday",
+                    "sendTestLiveUpdate", "dismissTestLiveUpdate" -> {
                         val action = when (call.method) {
                             "skip" -> ClassAutomationManager.SKIP
                             "pause" -> ClassAutomationManager.PAUSE
+                            "dismissTestLiveUpdate" -> ClassAutomationManager.ACTION_DISMISS_TEST_LIVE
                             else -> call.method
                         }
                         ClassAutomationManager.submit(
                             applicationContext, action, call.arguments as? Map<*, *> ?: emptyMap<Any, Any>(),
                         ) { status ->
-                            if (status == null) result.error("SCHEDULE", "调度失败", null)
-                            else result.success(true)
+                            if (status == null) {
+                                result.error("SCHEDULE", "调度失败", null)
+                            } else if (call.method == "sendTestLiveUpdate") {
+                                result.success(status["testSent"] == true)
+                            } else {
+                                result.success(true)
+                            }
                         }
                     }
                     else -> result.notImplemented()
                 }
             }
+
+        val laundryChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LAUNDRY_TRACKER_CHANNEL)
+        val onLaundryChanged: (List<Map<String, Any>>) -> Unit = { laundryChannel.invokeMethod("tasksChanged", it) }
+        laundryChangedCallback = onLaundryChanged
+        LaundryTrackerManager.onChanged = onLaundryChanged
+        laundryChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start", "calibrate", "extend", "stop", "getActive" -> {
+                    LaundryTrackerManager.submit(
+                        applicationContext,
+                        call.method,
+                        call.arguments as? Map<*, *> ?: emptyMap<Any, Any>(),
+                    ) { op ->
+                        if (op.ok) {
+                            result.success(op.tasks)
+                        } else {
+                            result.error(op.errorCode ?: "LAUNDRY_ERROR", "洗衣追踪操作失败", null)
+                        }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        val navChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NAVIGATION_CHANNEL)
+        navigationChannel = navChannel
+        navigationReady = false
+        navChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "consumeInitialRoute" -> {
+                    navigationReady = true
+                    val route = pendingRoute
+                    pendingRoute = null
+                    result.success(route)
+                }
+                else -> result.notImplemented()
+            }
+        }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, FILE_PICKER_CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -282,6 +388,33 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun openLiveUpdateSettings(): Boolean {
+        if (Build.VERSION.SDK_INT >= 36) {
+            val opened = runCatching {
+                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                }
+                startActivity(intent)
+            }.isSuccess
+            if (opened) return true
+        }
+        return openAppSettings()
+    }
+
+    private fun openOverlaySettings(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val opened = runCatching {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName"),
+                )
+                startActivity(intent)
+            }.isSuccess
+            if (opened) return true
+        }
+        return openAppSettings()
     }
 
     private fun isNotificationListenerEnabled(): Boolean {
@@ -547,7 +680,16 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        ClassAutomationManager.onChanged = null
+        if (ClassAutomationManager.onChanged === classChangedCallback) {
+            ClassAutomationManager.onChanged = null
+        }
+        classChangedCallback = null
+        if (LaundryTrackerManager.onChanged === laundryChangedCallback) {
+            LaundryTrackerManager.onChanged = null
+        }
+        laundryChangedCallback = null
+        navigationReady = false
+        navigationChannel = null
         runCatching { activeLocationCancel?.invoke() }
         activeLocationCancel = null
         runCatching { pendingSmsPermissionResult?.success(false) }
@@ -670,6 +812,8 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun hasNotificationPermission(): Boolean {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!nm.areNotificationsEnabled()) return false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
         return ContextCompat.checkSelfPermission(
             this,

@@ -115,7 +115,10 @@ final appRouter = GoRouter(
     ),
     GoRoute(
       path: '/laundry',
-      builder: (context, state) => const LaundryPage(),
+      builder: (context, state) => LaundryPage(
+        highlightMachineSn:
+            int.tryParse(state.uri.queryParameters['highlightSn'] ?? ''),
+      ),
     ),
     GoRoute(
       path: '/campus-guide',

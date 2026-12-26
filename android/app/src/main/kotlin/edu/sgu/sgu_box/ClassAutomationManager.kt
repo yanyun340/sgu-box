@@ -16,11 +16,14 @@ import java.util.concurrent.Executors
 /** Flutter 同步、广播和通知操作共用一个串行队列，避免并发改写勿扰归属。 */
 object ClassAutomationManager {
     const val ACTION_TICK = "edu.sgu.sgu_box.ACTION_CLASS_AUTOMATION_TICK"
+    const val ACTION_VISUAL_TICK = "edu.sgu.sgu_box.ACTION_CLASS_VISUAL_TICK"
     const val SKIP = "edu.sgu.sgu_box.SKIP_CLASS"
     const val PAUSE = "edu.sgu.sgu_box.PAUSE_DAY"
+    const val ACTION_DISMISS_TEST_LIVE = "edu.sgu.sgu_box.DISMISS_TEST_LIVE"
     private const val OWNED = "muted_by_app"
     private const val AUTO = "auto_mute_enabled"
     private const val NOTIFY = "next_class_notify_enabled"
+    private const val KEEP_LIVE_IN_CLASS = "keep_live_in_class"
     private const val EVENTS = "events_json"
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -83,6 +86,7 @@ object ClassAutomationManager {
                 .putInt("lead", (input["lead"] as Number).toInt())
                 .putBoolean("break", input["keepBreak"] == true)
                 .putBoolean("alarmClock", input["alarmClock"] == true)
+                .putBoolean(KEEP_LIVE_IN_CLASS, input["keepLiveInClass"] != false)
             if (json != prefs.getString(EVENTS, null)) {
                 edit.putString(EVENTS, json)
                 record("课表已同步，共 ${events.length()} 个上课时段")
@@ -138,9 +142,16 @@ object ClassAutomationManager {
         }
 
         fun run(action: String, input: Map<*, *>): Map<String, Any?> {
+            var testSent: Boolean? = null
+            if (action == ACTION_DISMISS_TEST_LIVE) {
+                reminder.dismissTestLiveUpdate()
+            } else if (action == "sendTestLiveUpdate") {
+                testSent = reminder.showTestLiveUpdate()
+            }
             if (action == "syncSchedule") save(input)
             val auto = prefs.getBoolean(AUTO, false)
             val notify = prefs.getBoolean(NOTIFY, false)
+            val keepLiveInClass = prefs.getBoolean(KEEP_LIVE_IN_CLASS, true)
             val dnd = manager.isNotificationPolicyAccessGranted
             val allowed = reminder.allowed
             val events = if (auto || notify) load() else emptyList()
@@ -148,7 +159,13 @@ object ClassAutomationManager {
             var skip = prefs.getLong("skip", 0)
             val lead = prefs.getInt("lead", 10)
             val keep = prefs.getBoolean("break", false)
-            fun makePlan() = classroomPlan(events, now, auto && dnd, notify && allowed, lead, keep, paused, skip)
+            val liveRefresh = notify && allowed &&
+                (reminder.liveUpdateSupported || LiquidIslandStore.isLiquidOverlayActive(app))
+            fun makePlan() = classroomPlan(
+                events, now, auto && dnd, notify && allowed, lead, keep, paused, skip,
+                liveRefresh = liveRefresh,
+                keepLiveInClass = keepLiveInClass,
+            )
             var plan = makePlan()
             val target = plan.current ?: plan.next
             val requested = (input["start"] as? Number)?.toLong()
@@ -174,11 +191,14 @@ object ClassAutomationManager {
 
             val lastWake = prefs.getStringSet("alarms", emptySet()).orEmpty().mapNotNull { it.toLongOrNull() }.minOrNull()
             val delay = now - (lastWake ?: now)
-            val delayed = delay > MINUTE && (auto || notify)
+            // 仅关键定时闹钟 ACTION_TICK 才判定调度延迟，排除重启/改时区/测试胶囊与纯视觉刷新误报。
+            val delayed = action == ACTION_TICK && delay > MINUTE && (auto || notify)
             if (delayed) {
                 record("系统调度晚于计划 ${delay / MINUTE} 分钟，请检查后台活动和自启动权限")
             }
-            val force = action != ACTION_TICK && action != PAUSE && action != SKIP && action != "refresh"
+            val force = action != ACTION_TICK && action != ACTION_VISUAL_TICK &&
+                action != PAUSE && action != SKIP && action != "refresh" &&
+                action != "sendTestLiveUpdate" && action != ACTION_DISMISS_TEST_LIVE
             val result = alarms.reconcile(prefs, plan, force)
             val until = plan.muteUntil
             // 未能安排恢复闹钟时，宁可不启动勿扰。
@@ -193,7 +213,10 @@ object ClassAutomationManager {
             val event = plan.current ?: plan.next
             val canSkip = auto && dnd && event != null && event.startMs != skip
             try {
-                reminder.show(plan, canSkip)
+                reminder.show(plan, canSkip, now, lead, keepLiveInClass)
+                if (action == "refresh") {
+                    reminder.refreshTestLiveUpdateIfActive()
+                }
                 val shown = if (plan.showReminder) event?.startMs else null
                 val key = if (shown != null) "$shown/${plan.current != null}" else ""
                 if (key.isNotEmpty() && prefs.getString("shown", null) != key) {
@@ -218,8 +241,21 @@ object ClassAutomationManager {
                 rows.add(mapOf("at" to at, "message" to row.optString("message")))
             }
             prefs.edit().putString("history", logs.toString()).apply()
+            val islandCfg = LiquidIslandStore.loadConfig(app)
+            val overlayAllowed = LiquidIslandStore.canDrawOverlays(app)
             return mapOf(
                 "exact" to alarms.exact, "dnd" to dnd, "notifications" to allowed,
+                "liveUpdateSupported" to reminder.liveUpdateSupported,
+                "liveUpdateAllowed" to reminder.liveUpdateAllowed,
+                "sdkInt" to Build.VERSION.SDK_INT,
+                "keepLiveInClass" to keepLiveInClass,
+                "testSent" to testSent,
+                "islandMode" to islandCfg.mode.key,
+                "islandOffsetX" to islandCfg.offsetXdp,
+                "islandOffsetY" to islandCfg.offsetYdp,
+                "islandScale" to islandCfg.scalePercent,
+                "islandPreview" to islandCfg.previewEnabled,
+                "overlayAllowed" to overlayAllowed,
                 "failed" to failed, "delayed" to delayed, "paused" to (paused > now),
                 "muted" to (dnd && prefs.getBoolean(OWNED, false)),
                 "nextWake" to result.times.firstOrNull(), "logs" to rows.reversed(),
