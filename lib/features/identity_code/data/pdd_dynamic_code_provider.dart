@@ -105,7 +105,13 @@ class PddCodeFetchResult {
 /// 拼多多动态身份码凭证本地安全存储
 class PddCredentialStore {
   PddCredentialStore({FlutterSecureStorage? storage})
-      : _storage = storage ?? const FlutterSecureStorage();
+      : _storage = storage ??
+            const FlutterSecureStorage(
+              aOptions: AndroidOptions(
+                encryptedSharedPreferences: true,
+                resetOnError: true,
+              ),
+            );
 
   static const _kAccessToken = 'sgu_pdd_access_token_v1';
   static const _kAntiContent = 'sgu_pdd_anti_content_v1';
@@ -308,7 +314,8 @@ class PddDynamicCodeProvider implements DynamicIdentityCodeProvider {
       throw const PddCodeException('服务端返回的身份码为空');
     }
 
-    final expireMs = (result['expire_mills'] as num?)?.toInt() ?? 600000;
+    final rawExpireMs = (result['expire_mills'] as num?)?.toInt() ?? 600000;
+    final expireMs = rawExpireMs.clamp(15000, 3600000);
     final remainingSec = (expireMs / 1000).ceil().clamp(15, 3600);
     // 拼多多在 10 分钟有效期内重复拉取可能返回剩余有效期，进度条分母保持完整周期（>=600s）
     // 避免手动刷新时进度条虚假跳回 100%

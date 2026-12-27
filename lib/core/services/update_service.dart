@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
@@ -112,7 +113,7 @@ class UpdateService {
     required String fallbackHtmlUrl,
   }) {
     final tagName = (data['tag_name'] as String? ?? '').trim();
-    if (tagName.isEmpty) return null;
+    if (tagName.isEmpty || !_validTagReg.hasMatch(tagName)) return null;
 
     final body = (data['body'] as String? ?? '修复已知问题并优化使用体验').trim();
     final htmlUrl =
@@ -148,10 +149,109 @@ class UpdateService {
   }
 
   static final RegExp _sha256HexReg = RegExp(r'^[0-9a-fA-F]{64}$');
+  static final RegExp _validTagReg = RegExp(
+    r'^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.]+)?$',
+    caseSensitive: false,
+  );
+  static final RegExp _validApkNameReg = RegExp(
+    r'^[0-9A-Za-z][0-9A-Za-z._+-]*\.apk$',
+    caseSensitive: false,
+  );
   static final RegExp _releaseTagReg = RegExp(
     r'/releases/tag/(v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.]+)?)',
     caseSensitive: false,
   );
+
+  /// 受信任的 GitHub Releases 加速代理域名白名单（禁止远端下发任意第三方域劫持 APK 下载）
+  static const Set<String> _trustedMirrorHosts = {
+    'gh-proxy.com',
+    'hk.gh-proxy.com',
+    'ghproxy.net',
+    'mirror.ghproxy.com',
+    'ghfast.top',
+  };
+
+  /// 校验下载加速代理前缀是否属于内置受信任域名白名单（仅允许 https://、无 userInfo、默认 443 端口与根路径）
+  @visibleForTesting
+  static bool isTrustedMirrorPrefix(String rawPrefix) {
+    final p = rawPrefix.trim();
+    if (p.isEmpty || RegExp(r'\s').hasMatch(p)) return false;
+    final uri = Uri.tryParse(p);
+    if (uri == null || uri.scheme != 'https') return false;
+    if (uri.userInfo.isNotEmpty) return false;
+    if (uri.hasPort && uri.port != 443) return false;
+    if (uri.hasQuery || uri.hasFragment) return false;
+    if (uri.path.isNotEmpty && uri.path != '/') return false;
+    final host = uri.host.toLowerCase();
+    if (host.isEmpty) return false;
+    if (_trustedMirrorHosts.contains(host)) return true;
+    for (final builtin in AppConfig.downloadMirrorPrefixes) {
+      final bUri = Uri.tryParse(builtin.trim());
+      if (bUri != null && bUri.host.toLowerCase() == host) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// 严格校验更新元数据中的下载与发布页链接仅指向当前官方 GitHub 仓库
+  @visibleForTesting
+  static bool isTrustedRepoUrl(
+    String rawUrl, {
+    String repo = AppConfig.githubRepo,
+    bool requireDownloadPath = false,
+  }) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty || RegExp(r'\s').hasMatch(trimmed)) return false;
+    final lowerRaw = trimmed.toLowerCase();
+    if (lowerRaw.contains('\\') ||
+        lowerRaw.contains('%2f') ||
+        lowerRaw.contains('%5c') ||
+        lowerRaw.contains('%2e') ||
+        lowerRaw.contains('/../') ||
+        lowerRaw.contains('/./') ||
+        lowerRaw.endsWith('/..') ||
+        lowerRaw.endsWith('/.')) {
+      return false;
+    }
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || uri.scheme != 'https') return false;
+    if (uri.userInfo.isNotEmpty) return false;
+    if (uri.hasPort && uri.port != 443) return false;
+    if (uri.host.toLowerCase() != 'github.com') return false;
+    if (uri.pathSegments.any((seg) => seg == '..' || seg == '.')) return false;
+
+    final normalizedPath = uri.normalizePath().path.toLowerCase();
+    final repoLower = repo.trim().toLowerCase();
+    final expectedPrefix = requireDownloadPath
+        ? '/$repoLower/releases/download/'
+        : '/$repoLower/';
+    if (!normalizedPath.startsWith(expectedPrefix)) return false;
+
+    if (requireDownloadPath) {
+      if (uri.hasQuery || uri.hasFragment) return false;
+      final remainder = normalizedPath.substring(expectedPrefix.length);
+      final parts = remainder.split('/');
+      if (parts.length != 2 ||
+          parts[0].isEmpty ||
+          parts[1].isEmpty ||
+          !parts[1].endsWith('.apk')) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// 对本地 APK 临时文件名做白名单字符清洗，杜绝版本串中的路径穿越字符
+  @visibleForTesting
+  static String safeApkFileName(String version) {
+    final sanitized = version
+        .trim()
+        .replaceAll(RegExp(r'[^0-9A-Za-z._+-]'), '_')
+        .replaceAll(RegExp(r'\.{2,}'), '_');
+    final clean = sanitized.isEmpty ? 'latest' : sanitized;
+    return 'sgu_box_$clean.apk';
+  }
 
   /// 解析静态 `latest.json`（兼容 JSON Map 或 text/plain JSON 字符串）
   @visibleForTesting
@@ -184,20 +284,39 @@ class UpdateService {
           ? version
           : 'v$version';
     }
-    if (tagName.isEmpty) return null;
+    if (tagName.isEmpty || !_validTagReg.hasMatch(tagName)) return null;
     if (version.isEmpty) {
       version = tagName.replaceFirst(RegExp(r'^[vV]'), '');
+    } else if (!_validTagReg.hasMatch(version)) {
+      return null;
     }
 
-    final apkName = (map['apkName'] as String? ?? '').trim().isNotEmpty
-        ? (map['apkName'] as String).trim()
-        : 'sgu-box-$tagName-arm64.apk';
-    final apkUrl = (map['apkUrl'] as String? ?? '').trim().isNotEmpty
-        ? (map['apkUrl'] as String).trim()
-        : 'https://github.com/$repo/releases/download/$tagName/$apkName';
-    final htmlUrl = (map['htmlUrl'] as String? ?? '').trim().isNotEmpty
-        ? (map['htmlUrl'] as String).trim()
+    final rawApkName = (map['apkName'] as String? ?? '').trim();
+    final String safeMetaApkName;
+    if (rawApkName.isEmpty) {
+      safeMetaApkName = 'sgu-box-$tagName-arm64.apk';
+    } else {
+      if (rawApkName.contains('..') || !_validApkNameReg.hasMatch(rawApkName)) {
+        return null;
+      }
+      safeMetaApkName = rawApkName;
+    }
+
+    final rawApkUrl = (map['apkUrl'] as String? ?? '').trim();
+    final apkUrl = rawApkUrl.isNotEmpty
+        ? rawApkUrl
+        : 'https://github.com/$repo/releases/download/$tagName/$safeMetaApkName';
+    if (!isTrustedRepoUrl(apkUrl, repo: repo, requireDownloadPath: true)) {
+      return null;
+    }
+
+    final rawHtmlUrl = (map['htmlUrl'] as String? ?? '').trim();
+    final htmlUrl = rawHtmlUrl.isNotEmpty
+        ? rawHtmlUrl
         : 'https://github.com/$repo/releases/tag/$tagName';
+    if (!isTrustedRepoUrl(htmlUrl, repo: repo)) {
+      return null;
+    }
     final changelog = (map['changelog'] as String? ?? '').trim();
     final apkSizeBytes = (map['apkSizeBytes'] as num?)?.toInt() ?? 0;
 
@@ -206,7 +325,11 @@ class UpdateService {
 
     final rawMirrors = map['downloadMirrorPrefixes'];
     final mirrorPrefixes = rawMirrors is List
-        ? rawMirrors.whereType<String>().toList(growable: false)
+        ? rawMirrors
+            .whereType<String>()
+            .map((p) => p.trim())
+            .where(isTrustedMirrorPrefix)
+            .toList(growable: false)
         : const <String>[];
 
     return ReleaseInfo(
@@ -241,7 +364,7 @@ class UpdateService {
     return null;
   }
 
-  /// 合并远程下发与本地内置下载镜像前缀（仅允许 https:// 前缀，末尾保底直连 GitHub）
+  /// 合并远程下发与本地内置下载镜像前缀（仅放行受信任代理白名单，末尾保底直连 GitHub）
   @visibleForTesting
   static List<String> buildDownloadCandidateUrls({
     required String apkUrl,
@@ -249,8 +372,8 @@ class UpdateService {
     List<String> fallbackMirrorPrefixes = AppConfig.downloadMirrorPrefixes,
   }) {
     final trimmedUrl = apkUrl.trim();
-    if (!trimmedUrl.startsWith('https://github.com/')) {
-      return [trimmedUrl];
+    if (!isTrustedRepoUrl(trimmedUrl, requireDownloadPath: true)) {
+      return const [];
     }
 
     final seen = <String>{};
@@ -258,10 +381,7 @@ class UpdateService {
 
     void addPrefix(String raw) {
       final p = raw.trim();
-      if (p.isEmpty) return;
-      if (p.contains(RegExp(r'\s'))) return;
-      final uri = Uri.tryParse(p);
-      if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return;
+      if (!isTrustedMirrorPrefix(p)) return;
       final normalized = p.endsWith('/') ? p : '$p/';
       if (seen.add(normalized)) {
         orderedPrefixes.add(normalized);
@@ -313,102 +433,184 @@ class UpdateService {
     return true;
   }
 
-  /// 第一级：从静态 `latest.json` 读取最新版本（多 CDN/代理轮询，零 GitHub API 限流）
-  static Future<ReleaseInfo?> _fetchLatestFromMetaJson() async {
-    DioException? lastErr;
-    for (final url in AppConfig.latestMetaUrls) {
-      try {
-        final response = await _dio.get<dynamic>(
-          url,
-          options: Options(
-            sendTimeout: const Duration(seconds: 5),
-            receiveTimeout: const Duration(seconds: 5),
-            responseType: ResponseType.plain,
-            headers: const {'Accept': 'application/json, text/plain, */*'},
-          ),
-        );
-        final parsed = parseLatestMetaJson(response.data);
-        if (parsed != null) return parsed;
-      } on DioException catch (e) {
-        lastErr = e;
-      } catch (_) {}
-    }
-    if (lastErr != null) throw lastErr;
-    return null;
-  }
+  /// 并发竞速执行多源请求，首个返回非空结果即取消其余在途请求，避免离线时串行等待数十秒
+  static Future<ReleaseInfo?> _raceSources(
+    List<Future<ReleaseInfo?> Function(CancelToken cancelToken)> tasks, {
+    required Duration stageTimeout,
+  }) async {
+    if (tasks.isEmpty) return null;
+    final completer = Completer<ReleaseInfo?>();
+    final tokens = <CancelToken>[];
+    var remaining = tasks.length;
+    DioException? lastDioErr;
 
-  /// 第二级：免 API 探测 `/releases/latest` 的 302 Location 提取最新 tag（不消耗 GitHub API 配额）
-  static Future<ReleaseInfo?> _fetchLatestFromRedirectProbe() async {
-    DioException? lastErr;
-    for (final url in AppConfig.latestReleaseProbeUrls) {
-      try {
-        final response = await _dio.get<String>(
-          url,
-          options: Options(
-            sendTimeout: const Duration(seconds: 5),
-            receiveTimeout: const Duration(seconds: 6),
-            followRedirects: false,
-            validateStatus: (code) => code != null && code < 400,
-            responseType: ResponseType.plain,
-            headers: const {'Accept': 'text/html, */*'},
-          ),
-        );
-        final tag = extractReleaseTagFromRedirect(
-          locationHeader: response.headers.value('location'),
-          finalUrl: response.realUri.toString(),
-          body: response.data,
-        );
-        if (tag != null) {
-          final repo = AppConfig.githubRepo;
-          return ReleaseInfo(
-            version: tag.replaceFirst(RegExp(r'^[vV]'), ''),
-            tagName: tag,
-            changelog: '发现新版本 $tag，可点击「立即更新」下载安装或前往发布页查看详细日志',
-            apkUrl:
-                'https://github.com/$repo/releases/download/$tag/sgu-box-$tag-arm64.apk',
-            htmlUrl: 'https://github.com/$repo/releases/tag/$tag',
+    void cancelAll([CancelToken? except]) {
+      for (final t in tokens) {
+        if (!identical(t, except) && !t.isCancelled) {
+          t.cancel('update race finished');
+        }
+      }
+    }
+
+    final timeoutTimer = Timer(stageTimeout, () {
+      cancelAll();
+      if (!completer.isCompleted) {
+        if (lastDioErr != null) {
+          completer.completeError(lastDioErr!);
+        } else {
+          completer.completeError(
+            DioException(
+              requestOptions: RequestOptions(path: 'update_check'),
+              type: DioExceptionType.receiveTimeout,
+              message: '更新检查超时',
+            ),
           );
         }
-      } on DioException catch (e) {
-        lastErr = e;
-      } catch (_) {}
+      }
+    });
+
+    for (final task in tasks) {
+      final token = CancelToken();
+      tokens.add(token);
+      unawaited(() async {
+        try {
+          final res = await task(token);
+          if (res != null && !completer.isCompleted) {
+            timeoutTimer.cancel();
+            cancelAll(token);
+            completer.complete(res);
+            return;
+          }
+        } on DioException catch (e) {
+          if (e.type != DioExceptionType.cancel) {
+            lastDioErr = e;
+          }
+        } catch (_) {}
+        remaining--;
+        if (remaining == 0 && !completer.isCompleted) {
+          timeoutTimer.cancel();
+          if (lastDioErr != null) {
+            completer.completeError(lastDioErr!);
+          } else {
+            completer.complete(null);
+          }
+        }
+      }());
     }
-    if (lastErr != null) throw lastErr;
-    return null;
+
+    return completer.future;
   }
 
-  /// 第三级：从 GitHub Releases API 获取最新正式 Release（含代理兜底）
-  static Future<ReleaseInfo?> _fetchLatestFromGitHub() async {
+  /// 第一级：从静态 `latest.json` 读取最新版本（多 CDN/代理并发竞速，零 GitHub API 限流）
+  static Future<ReleaseInfo?> _fetchLatestFromMetaJson() {
+    return _raceSources(
+      [
+        for (final url in AppConfig.latestMetaUrls)
+          (cancelToken) async {
+            final response = await _dio.get<dynamic>(
+              url,
+              cancelToken: cancelToken,
+              options: Options(
+                sendTimeout: const Duration(seconds: 4),
+                receiveTimeout: const Duration(seconds: 5),
+                responseType: ResponseType.plain,
+                headers: const {'Accept': 'application/json, text/plain, */*'},
+              ),
+            );
+            return parseLatestMetaJson(response.data);
+          },
+      ],
+      stageTimeout: const Duration(seconds: 5),
+    );
+  }
+
+  /// 第二级：免 API 探测 `/releases/latest` 的 302 Location 提取最新 tag（并发竞速，不消耗 API 配额）
+  static Future<ReleaseInfo?> _fetchLatestFromRedirectProbe() {
+    return _raceSources(
+      [
+        for (final url in AppConfig.latestReleaseProbeUrls)
+          (cancelToken) async {
+            final response = await _dio.get<String>(
+              url,
+              cancelToken: cancelToken,
+              options: Options(
+                sendTimeout: const Duration(seconds: 4),
+                receiveTimeout: const Duration(seconds: 4),
+                followRedirects: false,
+                validateStatus: (code) => code != null && code < 400,
+                responseType: ResponseType.plain,
+                headers: const {'Accept': 'text/html, */*'},
+              ),
+            );
+            final tag = extractReleaseTagFromRedirect(
+              locationHeader: response.headers.value('location'),
+              finalUrl: response.realUri.toString(),
+              body: response.data,
+            );
+            if (tag == null || !_validTagReg.hasMatch(tag)) return null;
+            final repo = AppConfig.githubRepo;
+            final apkUrl =
+                'https://github.com/$repo/releases/download/$tag/sgu-box-$tag-arm64.apk';
+            final htmlUrl = 'https://github.com/$repo/releases/tag/$tag';
+            if (!isTrustedRepoUrl(apkUrl, repo: repo, requireDownloadPath: true) ||
+                !isTrustedRepoUrl(htmlUrl, repo: repo)) {
+              return null;
+            }
+            return ReleaseInfo(
+              version: tag.replaceFirst(RegExp(r'^[vV]'), ''),
+              tagName: tag,
+              changelog: '发现新版本 $tag，可点击「立即更新」下载安装或前往发布页查看详细日志',
+              apkUrl: apkUrl,
+              htmlUrl: htmlUrl,
+            );
+          },
+      ],
+      stageTimeout: const Duration(seconds: 4),
+    );
+  }
+
+  /// 第三级：从 GitHub Releases API 获取最新正式 Release（含代理并发兜底）
+  static Future<ReleaseInfo?> _fetchLatestFromGitHub() {
     final endpoints = [
       'https://api.github.com/repos/${AppConfig.githubRepo}/releases/latest',
       'https://gh-proxy.com/https://api.github.com/repos/${AppConfig.githubRepo}/releases/latest',
     ];
-    DioException? lastErr;
-    for (final url in endpoints) {
-      try {
-        final response = await _dio.get<Map<String, dynamic>>(
-          url,
-          options: Options(
-            headers: const {'Accept': 'application/vnd.github+json'},
-          ),
-        );
-        final data = response.data;
-        if (data == null) continue;
-        final parsed = _parseReleaseMap(
-          data,
-          fallbackHtmlUrl:
-              'https://github.com/${AppConfig.githubRepo}/releases',
-        );
-        if (parsed != null) return parsed;
-      } on DioException catch (e) {
-        lastErr = e;
-      }
-    }
-    if (lastErr != null) throw lastErr;
-    return null;
+    return _raceSources(
+      [
+        for (final url in endpoints)
+          (cancelToken) async {
+            final response = await _dio.get<Map<String, dynamic>>(
+              url,
+              cancelToken: cancelToken,
+              options: Options(
+                sendTimeout: const Duration(seconds: 4),
+                receiveTimeout: const Duration(seconds: 4),
+                headers: const {'Accept': 'application/vnd.github+json'},
+              ),
+            );
+            final data = response.data;
+            if (data == null) return null;
+            final parsed = _parseReleaseMap(
+              data,
+              fallbackHtmlUrl:
+                  'https://github.com/${AppConfig.githubRepo}/releases',
+            );
+            if (parsed == null) return null;
+            if (parsed.apkUrl.isNotEmpty &&
+                !isTrustedRepoUrl(parsed.apkUrl, requireDownloadPath: true)) {
+              return null;
+            }
+            if (parsed.htmlUrl.isNotEmpty && !isTrustedRepoUrl(parsed.htmlUrl)) {
+              return null;
+            }
+            return parsed;
+          },
+      ],
+      stageTimeout: const Duration(seconds: 4),
+    );
   }
 
-  /// 检查最新版本（三级瀑布兜底：静态 latest.json -> 免 API 302 探测 -> GitHub API）
+  /// 检查最新版本（三级瀑布兜底 + 12 秒总时长预算：静态 latest.json -> 免 API 302 探测 -> GitHub API）
   static Future<UpdateCheckResult> checkForUpdate({bool ignoreSkipped = false}) async {
     final currentVersion = await getCurrentVersion();
 
@@ -419,10 +621,11 @@ class UpdateService {
       );
     }
 
+    final deadline = DateTime.now().add(const Duration(seconds: 12));
     ReleaseInfo? latest;
     Object? lastError;
 
-    // 1. 优先读取静态 latest.json（多 CDN/代理源，零 API 限流，并可热更新下载镜像）
+    // 1. 优先读取静态 latest.json（多 CDN/代理源并发竞速，零 API 限流）
     try {
       latest = await _fetchLatestFromMetaJson();
     } catch (e) {
@@ -430,7 +633,7 @@ class UpdateService {
     }
 
     // 2. 降级免 API 的 /releases/latest 302 跳转探测（绕开 60次/小时 匿名限流）
-    if (latest == null) {
+    if (latest == null && DateTime.now().isBefore(deadline)) {
       try {
         latest = await _fetchLatestFromRedirectProbe();
         if (latest != null) lastError = null;
@@ -440,7 +643,7 @@ class UpdateService {
     }
 
     // 3. 最终兜底 GitHub Releases API
-    if (latest == null) {
+    if (latest == null && DateTime.now().isBefore(deadline)) {
       try {
         latest = await _fetchLatestFromGitHub();
         if (latest != null) lastError = null;
@@ -499,15 +702,21 @@ class UpdateService {
     if (release.apkUrl.isEmpty) {
       return '该版本未附带 Android APK 文件，请前往发布页查看';
     }
+    if (!isTrustedRepoUrl(release.apkUrl, requireDownloadPath: true)) {
+      return '更新包链接未通过安全校验，请前往官方发布页手动下载';
+    }
 
     final dir = await getTemporaryDirectory();
     final filePath =
-        '${dir.path}${Platform.pathSeparator}sgu_box_${release.version}.apk';
+        '${dir.path}${Platform.pathSeparator}${safeApkFileName(release.version)}';
 
     final candidateUrls = buildDownloadCandidateUrls(
       apkUrl: release.apkUrl,
       remoteMirrorPrefixes: release.mirrorPrefixes,
     );
+    if (candidateUrls.isEmpty) {
+      return '更新包链接未通过安全校验，请前往官方发布页手动下载';
+    }
 
     final apkFile = File(filePath);
     Object? lastError;

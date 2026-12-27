@@ -95,16 +95,24 @@ class Course {
   }
 
   factory Course.fromMap(Map<String, dynamic> map) {
+    final startSection =
+        (map['startSection'] as num?)?.toInt().clamp(1, 12) ?? 1;
+    final endSection =
+        ((map['endSection'] as num?)?.toInt() ?? (startSection + 1))
+            .clamp(startSection, 12);
+    final startWeek = (map['startWeek'] as num?)?.toInt().clamp(1, 25) ?? 1;
+    final endWeek =
+        ((map['endWeek'] as num?)?.toInt() ?? 16).clamp(startWeek, 25);
     return Course(
       id: map['id'] as String? ?? DateTime.now().microsecondsSinceEpoch.toString(),
       name: map['name'] as String? ?? '未命名课程',
       teacher: map['teacher'] as String? ?? '',
       location: map['location'] as String? ?? '',
       weekday: (map['weekday'] as num?)?.toInt().clamp(1, 7) ?? 1,
-      startSection: (map['startSection'] as num?)?.toInt().clamp(1, 12) ?? 1,
-      endSection: (map['endSection'] as num?)?.toInt().clamp(1, 12) ?? 2,
-      startWeek: (map['startWeek'] as num?)?.toInt().clamp(1, 25) ?? 1,
-      endWeek: (map['endWeek'] as num?)?.toInt().clamp(1, 25) ?? 16,
+      startSection: startSection,
+      endSection: endSection,
+      startWeek: startWeek,
+      endWeek: endWeek,
       parity: WeekParity.values.firstWhere(
         (e) => e.name == map['parity'],
         orElse: () => WeekParity.all,
@@ -182,12 +190,16 @@ class SemesterCalendar {
   /// 根据开学第一天日期直接按 7 天一周期计算所属教学周（最小为 1，最大 25）
   /// 不再强行对齐到周一，避免周日开学时将前一个自然周计为第 1 周导致全局偏大 1 周。
   static int computeWeekNumber(DateTime semesterStart, DateTime targetDate) {
-    final startDay = DateTime(
+    final startDay = DateTime.utc(
       semesterStart.year,
       semesterStart.month,
       semesterStart.day,
     );
-    final targetDay = DateTime(targetDate.year, targetDate.month, targetDate.day);
+    final targetDay = DateTime.utc(
+      targetDate.year,
+      targetDate.month,
+      targetDate.day,
+    );
     final diffDays = targetDay.difference(startDay).inDays;
     if (diffDays < 0) return 1;
     return (diffDays ~/ 7 + 1).clamp(1, 25);

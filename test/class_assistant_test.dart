@@ -63,7 +63,7 @@ void main() {
         isTrue);
   });
 
-  testWidgets('工具箱进入课堂助手后，最后一条运行记录和更早记录均可滚到悬浮栏上方', (tester) async {
+  testWidgets('工具箱进入课堂助手后走顶层路由无悬浮栏遮挡，底部记录可正常滚动露出', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 840);
     tester.view.padding = const FakeViewPadding(bottom: 32);
@@ -75,8 +75,12 @@ void main() {
           MaterialApp.router(theme: AppTheme.dark(), routerConfig: appRouter),
     ));
     await tester.pumpAndSettle();
+    expect(find.byType(TelegramFloatingNavBar), findsOneWidget);
+
     await tester.tap(find.byType(AssistantSummary));
     await tester.pumpAndSettle();
+    expect(find.byType(ClassAssistantPage), findsOneWidget);
+    expect(find.byType(TelegramFloatingNavBar), findsNothing);
 
     Future<void> showLogs(int count) async {
       await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
@@ -90,11 +94,15 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    final safeBottom =
+        tester.view.physicalSize.height / tester.view.devicePixelRatio -
+            tester.view.padding.bottom / tester.view.devicePixelRatio;
+
     Future<void> checkBottom(String label) async {
       await tester.drag(find.byType(ListView), const Offset(0, -2000));
       await tester.pumpAndSettle();
-      final top = tester.getTopLeft(find.byType(TelegramFloatingNavBar)).dy;
-      expect(tester.getBottomLeft(find.text(label)).dy, lessThan(top - 18));
+      expect(tester.getBottomLeft(find.text(label)).dy,
+          lessThan(safeBottom - 18));
     }
 
     await checkBottom('暂无运行记录');
@@ -105,6 +113,11 @@ void main() {
     await tester.tap(find.text('更早记录'));
     await tester.pumpAndSettle();
     await checkBottom('运行记录 11');
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(ClassAssistantPage), findsNothing);
+    expect(find.byType(TelegramFloatingNavBar), findsOneWidget);
   });
 
   testWidgets('设置页可修改提醒时间和课间策略并保存', (tester) async {

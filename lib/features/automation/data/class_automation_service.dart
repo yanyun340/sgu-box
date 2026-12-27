@@ -144,6 +144,8 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
   final Ref _ref;
   late final AppLifecycleListener _lifecycle;
   bool _initialized = false;
+  Future<void>? _prefsLoadFuture;
+  int _mutationEpoch = 0;
 
   @override
   void dispose() {
@@ -226,8 +228,20 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
   }
 
   Future<void> _init() async {
+    _prefsLoadFuture = _loadPrefs();
+    await _prefsLoadFuture;
+    if (!mounted) return;
+    await syncWithTimetable();
+  }
+
+  Future<void> _loadPrefs() async {
+    final startEpoch = _mutationEpoch;
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
+    if (startEpoch != _mutationEpoch) {
+      _initialized = true;
+      return;
+    }
     final lead = prefs.getInt(_kLead);
     state = ClassAutomationState(
       autoMuteEnabled: prefs.getBool(_kAutoMute) ?? false,
@@ -242,11 +256,18 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
       islandScale: (prefs.getInt(_kIslandScale) ?? 92).clamp(80, 120),
     );
     _initialized = true;
-    await syncWithTimetable();
+  }
+
+  Future<void> _ensurePrefsLoaded() async {
+    if (!_initialized && _prefsLoadFuture != null) {
+      await _prefsLoadFuture;
+    }
   }
 
   Future<void> setLead(int minutes) async {
     if (!leadOptions.contains(minutes)) return;
+    await _ensurePrefsLoaded();
+    _mutationEpoch++;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_kLead, minutes);
     if (!mounted) return;
@@ -255,6 +276,8 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
   }
 
   Future<void> setAlarmClock(bool value) async {
+    await _ensurePrefsLoaded();
+    _mutationEpoch++;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kClock, value);
     if (!mounted) return;
@@ -263,6 +286,8 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
   }
 
   Future<void> setKeepBreak(bool value) async {
+    await _ensurePrefsLoaded();
+    _mutationEpoch++;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kBreak, value);
     if (!mounted) return;
@@ -271,6 +296,8 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
   }
 
   Future<void> setKeepLiveInClass(bool value) async {
+    await _ensurePrefsLoaded();
+    _mutationEpoch++;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kKeepLiveInClass, value);
     if (!mounted) return;
@@ -279,6 +306,7 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
   }
 
   Future<bool> setAutoMute(bool enabled) async {
+    await _ensurePrefsLoaded();
     if (enabled && Platform.isAndroid) {
       final hasAccess = await _hasDndAccess();
       if (!hasAccess) {
@@ -286,6 +314,7 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
         return false;
       }
     }
+    _mutationEpoch++;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kAutoMute, enabled);
     if (!mounted) return false;
@@ -295,6 +324,7 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
   }
 
   Future<bool> setNextClassNotify(bool enabled) async {
+    await _ensurePrefsLoaded();
     if (enabled && Platform.isAndroid) {
       var hasPerm = await _hasNotificationPermission();
       if (!hasPerm) {
@@ -303,6 +333,7 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
       if (!mounted) return false;
       if (!hasPerm) return false;
     }
+    _mutationEpoch++;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kNextNotify, enabled);
     if (!mounted) return false;
@@ -362,8 +393,11 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
   Future<void> pause() => _send('pause', {'start': state.status['start']});
   Future<void> resumeToday() => _send('resumeToday');
   Future<void> openSettings({bool exact = false}) async {
-    await _channel
-        .invokeMethod<bool>(exact ? 'openExactSettings' : 'openAppSettings');
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel
+          .invokeMethod<bool>(exact ? 'openExactSettings' : 'openAppSettings');
+    } catch (_) {}
   }
 
   Future<bool> openLiveUpdateSettings() async {
@@ -373,6 +407,25 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
           false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// 一键请求系统桌面固定「韶院今日课表」4×2 桌面小组件。
+  /// 返回 `'requested'`（已唤起系统弹窗）或 `'unsupported'`（桌面不支持，需手动添加）。
+  Future<String> pinTodayTimetableWidget({
+    @visibleForTesting bool? isAndroidOverride,
+  }) async {
+    final isAndroid = isAndroidOverride ?? Platform.isAndroid;
+    if (!isAndroid) return 'unsupported';
+    try {
+      final status = await _channel.invokeMethod<String>(
+        'pinTodayTimetableWidget',
+      );
+      return status == 'requested' ? 'requested' : 'unsupported';
+    } on PlatformException {
+      return 'unsupported';
+    } on MissingPluginException {
+      return 'unsupported';
     }
   }
 
@@ -406,6 +459,8 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
   }
 
   Future<void> setIslandMode(String mode) async {
+    await _ensurePrefsLoaded();
+    _mutationEpoch++;
     final normalized = mode == 'liquid_overlay' ? 'liquid_overlay' : 'system';
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kIslandMode, normalized);
@@ -427,6 +482,8 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
     bool? preview,
     bool persist = true,
   }) async {
+    await _ensurePrefsLoaded();
+    _mutationEpoch++;
     final nextX = (offsetX ?? state.islandOffsetX).clamp(-40, 60);
     final nextY = (offsetY ?? state.islandOffsetY).clamp(-12, 24);
     final nextScale = (scale ?? state.islandScale).clamp(80, 120);

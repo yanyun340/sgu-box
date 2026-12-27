@@ -211,23 +211,38 @@ internal object LiquidIslandStore {
         }
     }
 
+    @Synchronized
+    internal fun markOverlayFallbackLocked(): Boolean {
+        val changed = !overlayFailedFallback
+        overlayFailedFallback = true
+        return changed
+    }
+
+    @Synchronized
+    internal fun markOverlayMountedSuccessLocked(): Boolean {
+        val recovered = overlayFailedFallback
+        overlayFailedFallback = false
+        return recovered
+    }
+
     /** 悬浮窗实际挂载失败或权限在后台被撤回时，立刻回落至系统原生实况岛，绝不双失。 */
     fun notifyOverlayFallback(context: Context, reason: String) {
         val app = context.applicationContext
-        val changed: Boolean
-        synchronized(this) {
-            changed = !overlayFailedFallback
-            overlayFailedFallback = true
-        }
-        if (changed) {
+        if (markOverlayFallbackLocked()) {
             android.util.Log.w("LiquidIsland", "悬浮胶囊不可用（$reason），已自动回落系统实况岛")
             ClassAutomationManager.submit(app, "refresh")
             LaundryTrackerManager.submit(app, "getActive")
         }
     }
 
-    fun notifyOverlayMountedSuccess() {
-        overlayFailedFallback = false
+    /** 悬浮窗权限恢复并重新挂载成功后，主动回刷课表与洗衣通知以消除系统实况岛与液态胶囊双岛重叠。 */
+    fun notifyOverlayMountedSuccess(context: Context) {
+        val app = context.applicationContext
+        if (markOverlayMountedSuccessLocked()) {
+            android.util.Log.i("LiquidIsland", "悬浮胶囊已恢复挂载，同步刷新通知以消除双岛重叠")
+            ClassAutomationManager.submit(app, "refresh")
+            LaundryTrackerManager.submit(app, "getActive")
+        }
     }
 
     internal fun computeDynamicChip(
@@ -298,7 +313,7 @@ internal object LiquidIslandStore {
         if (sig.isNotEmpty() && sig != dismissedSignature) {
             classItem?.takeIf { now < it.endMs }?.let { realItems.add(it) }
             for (item in laundryItems) {
-                if (item.isReady || now < item.endMs) realItems.add(item)
+                if (now < item.endMs) realItems.add(item)
             }
             testItem?.takeIf { now < it.endMs }?.let { realItems.add(it) }
         }
@@ -328,6 +343,19 @@ internal object LiquidIslandStore {
             )
         }
         return emptyList()
+    }
+
+    /** 仅用于单元测试写入内存条目。 */
+    @Synchronized
+    internal fun setItemsForTest(
+        classItem: IslandItem? = null,
+        laundryItems: List<IslandItem> = emptyList(),
+        testItem: IslandItem? = null,
+    ) {
+        this.classItem = classItem
+        this.laundryItems = laundryItems
+        this.testItem = testItem
+        refreshDismissStateLocked()
     }
 
     /** 仅用于单元测试重置内存态。 */

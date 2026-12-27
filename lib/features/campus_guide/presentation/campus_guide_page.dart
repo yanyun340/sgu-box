@@ -1,4 +1,3 @@
-import 'dart:ui' show FontFeature;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +6,9 @@ import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/app_bottom_sheet.dart';
+import '../../../core/widgets/ios_segmented_control.dart';
+import '../../../core/widgets/liquid_glass.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../../timetable/domain/course_model.dart';
 import '../../timetable/presentation/timetable_controller.dart';
@@ -75,78 +77,15 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
   }
 
   Future<void> _showAddCustomContactDialog() async {
-    final nameCtrl = TextEditingController();
-    final phoneCtrl = TextEditingController();
-    final noteCtrl = TextEditingController();
-
-    try {
-      final saved = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('添加我的常用电话'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(
-                  labelText: '名称（如：丁香苑宿管 / 辅导员）',
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: phoneCtrl,
-                keyboardType: TextInputType.phone,
-                decoration: const InputDecoration(
-                  labelText: '电话号码',
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: noteCtrl,
-                decoration: const InputDecoration(
-                  labelText: '备注（可选）',
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('保存'),
-            ),
-          ],
-        ),
-      );
-
-      if (saved == true) {
-        final name = nameCtrl.text.trim();
-        final phone = phoneCtrl.text.trim();
-        if (name.isNotEmpty && phone.isNotEmpty) {
-          final next = [
-            ..._customContacts,
-            CampusContact(
-              name: name,
-              phone: phone,
-              category: '我的收藏',
-              note: noteCtrl.text.trim(),
-              isCustom: true,
-            ),
-          ];
-          await SguCampusGuideData.saveCustomContacts(next);
-          if (mounted) {
-            setState(() => _customContacts = next);
-          }
-        }
-      }
-    } finally {
-      nameCtrl.dispose();
-      phoneCtrl.dispose();
-      noteCtrl.dispose();
+    final created = await showAppModalBottomSheet<CampusContact>(
+      context: context,
+      builder: (_) => const _AddCustomContactSheet(),
+    );
+    if (created == null) return;
+    final next = [..._customContacts, created];
+    await SguCampusGuideData.saveCustomContacts(next);
+    if (mounted) {
+      setState(() => _customContacts = next);
     }
   }
 
@@ -160,7 +99,6 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     final timetable = ref.watch(timetableProvider);
 
     return Scaffold(
@@ -185,31 +123,11 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
-            child: Container(
-              padding: const EdgeInsets.all(3),
-              decoration: BoxDecoration(
-                color: p.surfaceMuted,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  _TabPill(
-                    label: '报修与电话',
-                    selected: _tabIndex == 0,
-                    onTap: () => setState(() => _tabIndex = 0),
-                  ),
-                  _TabPill(
-                    label: '作息与校历',
-                    selected: _tabIndex == 1,
-                    onTap: () => setState(() => _tabIndex = 1),
-                  ),
-                  _TabPill(
-                    label: '楼宇与苑区',
-                    selected: _tabIndex == 2,
-                    onTap: () => setState(() => _tabIndex = 2),
-                  ),
-                ],
-              ),
+            child: IosSlidingSegmentedControl(
+              labels: const ['报修与电话', '作息与校历', '楼宇与苑区'],
+              selectedIndex: _tabIndex,
+              height: 42,
+              onSelected: (index) => setState(() => _tabIndex = index),
             ),
           ),
           Expanded(
@@ -317,7 +235,7 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
         const SizedBox(height: 14),
 
         if (_customContacts.isNotEmpty) ...[
-          _SectionLabel(title: '我的常用电话（宿管 / 辅导员）'),
+          const _SectionLabel(title: '我的常用电话（宿管 / 辅导员）'),
           const SizedBox(height: 6),
           TactileCard(
             padding: const EdgeInsets.symmetric(vertical: 4),
@@ -337,7 +255,7 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
           const SizedBox(height: 14),
         ],
 
-        _SectionLabel(title: '宿舍报修与后勤值班'),
+        const _SectionLabel(title: '宿舍报修与后勤值班'),
         const SizedBox(height: 6),
         TactileCard(
           padding: const EdgeInsets.symmetric(vertical: 4),
@@ -358,7 +276,7 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
         ),
         const SizedBox(height: 14),
 
-        _SectionLabel(title: '教务处与综合咨询'),
+        const _SectionLabel(title: '教务处与综合咨询'),
         const SizedBox(height: 6),
         TactileCard(
           padding: const EdgeInsets.symmetric(vertical: 4),
@@ -379,7 +297,7 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
         ),
         const SizedBox(height: 14),
 
-        _SectionLabel(title: '紧急求助'),
+        const _SectionLabel(title: '紧急求助'),
         const SizedBox(height: 6),
         TactileCard(
           padding: const EdgeInsets.symmetric(vertical: 4),
@@ -438,13 +356,16 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
           ),
         ),
         const SizedBox(height: 14),
-        _SectionLabel(title: '韶关学院官方 1–10 节作息时间表'),
+        const _SectionLabel(title: '韶关学院官方 1–12 节作息时间表'),
         const SizedBox(height: 6),
         TactileCard(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Column(
             children: [
-              for (var i = 0; i < 10; i++) ...[
+              for (var i = 0;
+                  i < SguCampusGuideData.timetableSectionCount &&
+                      i < SectionTime.defaults.length;
+                  i++) ...[
                 if (i > 0) Divider(height: 1, indent: 16, color: p.border),
                 Padding(
                   padding:
@@ -452,25 +373,33 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
                   child: Row(
                     children: [
                       Container(
-                        width: 58,
-                        padding: const EdgeInsets.symmetric(vertical: 3),
+                        width: 68,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 3,
+                        ),
                         decoration: BoxDecoration(
-                          color: p.primarySoft,
+                          color: i < 10 ? p.primarySoft : p.surfaceMuted,
                           borderRadius: BorderRadius.circular(8),
                         ),
                         alignment: Alignment.center,
                         child: Text(
                           '第 ${SectionTime.defaults[i].section} 节',
+                          maxLines: 1,
+                          softWrap: false,
                           style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,
-                            color: p.primary,
+                            color: i < 10 ? p.primary : p.textSecondary,
+                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
                       ),
                       const SizedBox(width: 12),
                       Text(
-                        i < 4 ? '上午' : (i < 8 ? '下午' : '晚上'),
+                        SguCampusGuideData.sectionPeriodLabel(
+                          SectionTime.defaults[i].section,
+                        ),
                         style: TextStyle(
                           fontSize: 13,
                           color: p.textTertiary,
@@ -581,46 +510,6 @@ class _CampusGuidePageState extends ConsumerState<CampusGuidePage> {
   }
 }
 
-class _TabPill extends StatelessWidget {
-  const _TabPill({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    return Expanded(
-      child: GestureDetector(
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOut,
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          decoration: BoxDecoration(
-            color: selected ? p.surface : Colors.transparent,
-            borderRadius: BorderRadius.circular(9),
-          ),
-          alignment: Alignment.center,
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              color: selected ? p.textPrimary : p.textSecondary,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _SectionLabel extends StatelessWidget {
   const _SectionLabel({required this.title});
   final String title;
@@ -681,19 +570,129 @@ class _ContactRow extends StatelessWidget {
               icon: Icon(Icons.delete_outline, size: 19, color: p.textTertiary),
               onPressed: onDelete,
             ),
-          FilledButton.tonal(
-            onPressed: onDial,
-            style: FilledButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          TactilePress(
+            onTap: onDial,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: p.primarySoft,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.call_rounded, size: 14, color: p.primary),
+                  const SizedBox(width: 4),
+                  Text(
+                    '拨打',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: p.primary,
+                    ),
+                  ),
+                ],
+              ),
             ),
-            child: const Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.call_rounded, size: 14),
-                SizedBox(width: 4),
-                Text('拨打', style: TextStyle(fontSize: 12.5)),
-              ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AddCustomContactSheet extends StatefulWidget {
+  const _AddCustomContactSheet();
+
+  @override
+  State<_AddCustomContactSheet> createState() => _AddCustomContactSheetState();
+}
+
+class _AddCustomContactSheetState extends State<_AddCustomContactSheet> {
+  final TextEditingController _nameCtrl = TextEditingController();
+  final TextEditingController _phoneCtrl = TextEditingController();
+  final TextEditingController _noteCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _phoneCtrl.dispose();
+    _noteCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final name = _nameCtrl.text.trim();
+    final phone = _phoneCtrl.text.trim();
+    if (name.isEmpty || phone.isEmpty) {
+      Navigator.pop(context);
+      return;
+    }
+    Navigator.pop(
+      context,
+      CampusContact(
+        name: name,
+        phone: phone,
+        category: '我的收藏',
+        note: _noteCtrl.text.trim(),
+        isCustom: true,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return AppBottomSheetScaffold(
+      header: Text(
+        '添加我的常用电话',
+        style: TextStyle(
+          fontSize: 17.5,
+          fontWeight: FontWeight.w700,
+          color: p.textPrimary,
+        ),
+      ),
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _nameCtrl,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(
+              labelText: '名称（如：丁香苑宿管 / 辅导员）',
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _phoneCtrl,
+            keyboardType: TextInputType.phone,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(
+              labelText: '电话号码',
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _noteCtrl,
+            decoration: const InputDecoration(
+              labelText: '备注（可选）',
+            ),
+          ),
+        ],
+      ),
+      footer: Row(
+        children: [
+          Expanded(
+            child: OutlinedButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: FilledButton(
+              onPressed: _submit,
+              child: const Text('保存'),
             ),
           ),
         ],

@@ -123,6 +123,84 @@ class CachedDiskTileProvider extends TileProvider {
 
   static Future<String?>? _cacheDirPathFuture;
   static String? _resolvedCacheDirPath;
+  static int _tmpWriteSeq = 0;
+  static int _writesSincePrune = 0;
+  static bool _pruning = false;
+  static const int _maxDiskCacheBytes = 60 * 1024 * 1024;
+  static const int _maxDiskCacheFiles = 1500;
+  static const int _pruneEveryNWrites = 40;
+
+  /// 原子落盘瓦片文件（先写临时文件再 rename），并按写入次数节流触发磁盘缓存上限回收
+  static Future<void> _atomicWriteTile(File targetFile, Uint8List bytes) async {
+    final tmpPath = '${targetFile.path}.tmp.${pid}_${_tmpWriteSeq++}';
+    final tmpFile = File(tmpPath);
+    try {
+      await tmpFile.writeAsBytes(bytes, flush: false);
+      await tmpFile.rename(targetFile.path);
+      _writesSincePrune++;
+      if (_writesSincePrune >= _pruneEveryNWrites && !_pruning) {
+        _writesSincePrune = 0;
+        unawaited(_pruneDiskCache(targetFile.parent.path));
+      }
+    } catch (_) {
+      try {
+        if (await tmpFile.exists()) {
+          await tmpFile.delete();
+        }
+      } catch (_) {}
+    }
+  }
+
+  static Future<void> _pruneDiskCache(String dirPath) async {
+    if (_pruning) return;
+    _pruning = true;
+    try {
+      final dir = Directory(dirPath);
+      if (!await dir.exists()) return;
+      final now = DateTime.now();
+      final tiles = <({File file, int size, DateTime modified})>[];
+      var totalBytes = 0;
+
+      await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        final path = entity.path;
+        try {
+          final stat = await entity.stat();
+          if (path.contains('.tmp.')) {
+            if (now.difference(stat.modified) > const Duration(minutes: 10)) {
+              await entity.delete();
+            }
+            continue;
+          }
+          if (!path.endsWith('.tile')) continue;
+          totalBytes += stat.size;
+          tiles.add((file: entity, size: stat.size, modified: stat.modified));
+        } catch (_) {}
+      }
+
+      if (totalBytes <= _maxDiskCacheBytes &&
+          tiles.length <= _maxDiskCacheFiles) {
+        return;
+      }
+
+      tiles.sort((a, b) => a.modified.compareTo(b.modified));
+      final targetBytes = (_maxDiskCacheBytes * 0.8).toInt();
+      final targetFiles = (_maxDiskCacheFiles * 0.8).toInt();
+      var remainingFiles = tiles.length;
+
+      for (final entry in tiles) {
+        if (totalBytes <= targetBytes && remainingFiles <= targetFiles) break;
+        try {
+          await entry.file.delete();
+          totalBytes -= entry.size;
+          remainingFiles--;
+        } catch (_) {}
+      }
+    } catch (_) {
+    } finally {
+      _pruning = false;
+    }
+  }
 
   static Future<String?> _getDefaultCacheDirPath() {
     if (kIsWeb) {
@@ -314,11 +392,18 @@ class _CachedTileImageProvider extends ImageProvider<_CachedTileImageProvider> {
                 final codec = await decode(buffer);
                 tracked?.finished = true;
                 return codec;
+              } else if (!isCancelled()) {
+                // 清理截断/空缓存文件，避免后续反复命中坏缓存
+                cacheFile.delete().catchError((Object _) => cacheFile!).ignore();
               }
             }
           }
         } catch (_) {
-          // 缓存读取或损坏瓦片解码失败时直接走网络重新拉取
+          // 缓存读取或损坏瓦片解码失败时异步清理坏文件，再走网络重新拉取
+          final corrupted = cacheFile;
+          if (corrupted != null) {
+            corrupted.delete().catchError((Object _) => corrupted).ignore();
+          }
         }
       }
 
@@ -357,11 +442,7 @@ class _CachedTileImageProvider extends ImageProvider<_CachedTileImageProvider> {
       tracked?.finished = true;
 
       if (cacheFile != null && bytes.length > 64) {
-        final targetFile = cacheFile;
-        targetFile
-            .writeAsBytes(bytes, flush: false)
-            .catchError((Object _) => targetFile)
-            .ignore();
+        unawaited(CachedDiskTileProvider._atomicWriteTile(cacheFile, bytes));
       }
 
       return codec;

@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#1E40AF</color>
+
+    <!-- 桌面今日课表小组件（浅色模式） -->
+    <color name="widget_bg_fill">#F5FFFFFF</color>
+    <color name="widget_bg_stroke">#D9CBD5E1</color>
+    <color name="widget_row_bg">#EFF4FA</color>
+    <color name="widget_text_primary">#0F172A</color>
+    <color name="widget_text_secondary">#475569</color>
+    <color name="widget_text_tertiary">#64748B</color>
+    <color name="widget_accent">#2563EB</color>
+    <color name="widget_live_accent">#0F766E</color>
+    <color name="widget_refresh_icon">#475569</color>
 </resources>

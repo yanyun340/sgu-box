@@ -1,12 +1,14 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import '../../features/automation/presentation/class_assistant.dart';
 import '../../features/campus_guide/presentation/campus_guide_page.dart';
 import '../../features/campus_map/presentation/campus_map_page.dart';
 import '../../features/chaoxing/domain/chaoxing_homework_models.dart';
 import '../../features/chaoxing/presentation/chaoxing_homework_detail_page.dart';
 import '../../features/chaoxing/presentation/chaoxing_homework_page.dart';
 import '../../features/chaoxing/presentation/chaoxing_webview_page.dart';
+import '../../features/exam/presentation/exam_page.dart';
 import '../../features/home/presentation/home_page.dart';
 import '../../features/identity_code/presentation/cainiao_code_webview_page.dart';
 import '../../features/identity_code/presentation/identity_code_page.dart';
@@ -70,6 +72,14 @@ final appRouter = GoRouter(
       ],
     ),
     GoRoute(
+      path: '/class-assistant',
+      builder: (context, state) => const ClassAssistantPage(),
+    ),
+    GoRoute(
+      path: '/exams',
+      builder: (context, state) => const ExamPage(),
+    ),
+    GoRoute(
       path: '/import-hub',
       builder: (context, state) => const ImportHubPage(),
     ),
@@ -81,6 +91,7 @@ final appRouter = GoRouter(
       path: '/chaoxing',
       builder: (context, state) => ChaoxingWebViewPage(
         initialUrl: state.uri.queryParameters['url'],
+        initialMode: state.uri.queryParameters['mode'],
       ),
     ),
     GoRoute(
@@ -127,7 +138,9 @@ final appRouter = GoRouter(
     GoRoute(
       path: '/campus-map',
       name: '/campus-map',
-      builder: (context, state) => const CampusMapPage(),
+      builder: (context, state) => CampusMapPage(
+        initialPoiId: state.uri.queryParameters['poiId'],
+      ),
     ),
     GoRoute(
       path: '/shuttle',

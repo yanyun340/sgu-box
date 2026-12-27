@@ -43,7 +43,60 @@ internal data class LaundryMachineSnapshot(
     val isRunning: Boolean,
     val isIdle: Boolean,
     val remainderMins: Int,
+    val kind: String? = null,
 )
+
+internal fun defaultLaundryTaskId(kind: String, machineSn: Int, now: Long): String {
+    val safeKind = kind.ifBlank { "washer" }
+    return if (machineSn > 0) "${safeKind}_$machineSn" else "custom_$now"
+}
+
+/** 拦截非法机号（负数，或显式按设备 ID 启动但 machineSn <= 0）；允许手动定时（无设备 ID 或 custom_ 前缀）。 */
+internal fun isInvalidMachineStart(rawId: String?, machineSn: Int): Boolean {
+    if (machineSn < 0) return true
+    if (machineSn == 0 && !rawId.isNullOrBlank() && !rawId.startsWith("custom_")) {
+        return true
+    }
+    return false
+}
+
+/** 按任务 ID 或 (kind, machineSn) 匹配已有追踪任务，避免不同设备类型（洗衣机/烘干机/洗鞋机）同号撞键。 */
+internal fun findExistingLaundryTaskIndex(
+    tasks: List<LaundryTrackedTask>,
+    id: String,
+    kind: String,
+    machineSn: Int,
+): Int {
+    val normalizedKind = kind.ifBlank { "washer" }
+    return tasks.indexOfFirst {
+        it.id == id || (machineSn > 0 && it.machineSn == machineSn && it.kind == normalizedKind)
+    }
+}
+
+/** 批量校准洗衣任务：优先按 (kind, machineSn) 精确匹配，仅对未携带 kind 的旧版快照回退按 machineSn 匹配，且严格跳过 sn <= 0。 */
+internal fun calibrateLaundryTasks(
+    tasks: List<LaundryTrackedTask>,
+    snapshots: List<LaundryMachineSnapshot>,
+    now: Long,
+): List<LaundryTrackedTask> {
+    val typedSnapshots = mutableMapOf<Pair<String, Int>, LaundryMachineSnapshot>()
+    val legacySnapshots = mutableMapOf<Int, LaundryMachineSnapshot>()
+    for (snap in snapshots) {
+        if (snap.machineSn <= 0) continue
+        val snapKind = snap.kind?.takeIf { it.isNotBlank() }
+        if (snapKind != null) {
+            typedSnapshots[snapKind to snap.machineSn] = snap
+        } else {
+            legacySnapshots[snap.machineSn] = snap
+        }
+    }
+    return tasks.map { task ->
+        if (task.machineSn <= 0) return@map task
+        val snap = typedSnapshots[task.kind to task.machineSn]
+            ?: legacySnapshots[task.machineSn]
+        if (snap != null) calibrateLaundryTask(task, snap, now) else task
+    }
+}
 
 internal data class LaundryReconcileResult(
     val active: List<LaundryTrackedTask>,

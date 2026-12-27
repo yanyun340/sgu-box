@@ -545,6 +545,7 @@ class ChaoxingHomeworkParser {
       r'<div[^>]*class="[^"]*\breading_answer\b[^"]*\breadingItem(\d+)\b[^"]*"[^>]*>',
       caseSensitive: false,
     );
+    final divTagRe = RegExp(r'</?div\b[^>]*>', caseSensitive: false);
     final heads = re.allMatches(html).toList();
     if (heads.isEmpty) return const [];
     final out = <_GroupContainer>[];
@@ -552,8 +553,25 @@ class ChaoxingHomeworkParser {
       final m = heads[i];
       final id = 'readingItem${m.group(1)}';
       final from = m.start;
-      final to = i + 1 < heads.length ? heads[i + 1].start - 1 : html.length - 1;
-      final headEnd = (m.end + 1200).clamp(m.end, html.length);
+      final limit =
+          i + 1 < heads.length ? heads[i + 1].start : html.length;
+      // 通过平衡 <div> 嵌套深度精确定位当前材料题容器结束边界，避免吞并后续独立题目
+      var to = limit - 1;
+      var depth = 1;
+      for (final tagMatch in divTagRe.allMatches(html, m.end)) {
+        if (tagMatch.start >= limit) break;
+        final rawTag = tagMatch.group(0) ?? '';
+        if (rawTag.startsWith('</')) {
+          depth--;
+          if (depth == 0) {
+            to = tagMatch.start;
+            break;
+          }
+        } else if (!rawTag.endsWith('/>')) {
+          depth++;
+        }
+      }
+      final headEnd = (m.end + 1200).clamp(m.end, limit);
       final head = html.substring(m.end, headEnd);
       final stemMatch = RegExp(
         r'<div[^>]*class="[^"]*reader_answer_tit[^"]*"[^>]*>([\s\S]*?)</div>',
@@ -664,8 +682,7 @@ class ChaoxingHomeworkParser {
     }
 
     final myAnswerText = htmlToText(myAnswerHtml)
-        .replaceAll('我的答案', '')
-        .replaceAll('：', '')
+        .replaceFirst(RegExp(r'^我的答案\s*[：:]?\s*'), '')
         .trim();
     final myAnswerImages = _extractImages(_truncate(myAnswerHtml, 6000));
 

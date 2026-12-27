@@ -107,15 +107,34 @@ class IdentityCodeRefreshResult {
 
 class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
   static const _formatPrefsKey = 'sgu_box_identity_formats_v3';
+  static const Duration _autoRetryBackoff = Duration(seconds: 60);
+
+  final Map<CodePlatform, DateTime> _nextAutoRefreshAllowedAt = {};
+  final Set<CodePlatform> _authExpiredBlocked = {};
+  bool _disposed = false;
 
   @override
   IdentityCodeState build() {
+    _disposed = false;
+    _nextAutoRefreshAllowedAt.clear();
+    _authExpiredBlocked.clear();
+    ref.onDispose(() => _disposed = true);
     _init();
     return IdentityCodeState(
       entries: IdentityCodeEntry.defaults(),
       selectedIndex: 0,
       lastRefreshedAt: DateTime.now(),
     );
+  }
+
+  /// 当前平台是否允许触发后台自动续期（避免凭证失效或断网时每秒轰炸接口）
+  bool canAutoRefresh(CodePlatform platform, {DateTime? now}) {
+    if (_authExpiredBlocked.contains(platform)) return false;
+    final nextAt = _nextAutoRefreshAllowedAt[platform];
+    if (nextAt != null && (now ?? DateTime.now()).isBefore(nextAt)) {
+      return false;
+    }
+    return true;
   }
 
   Future<void> _init() async {
@@ -149,6 +168,7 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
 
     final pddCreds = await pddProvider.readCredentials();
     final tuxiCreds = await tuxiProvider.readCredentials();
+    if (_disposed) return;
 
     state = state.copyWith(
       pddConfigured: pddCreds.isValid,
@@ -158,10 +178,10 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
     );
 
     if (pddCreds.isValid) {
-      await refreshDynamicCode(CodePlatform.pinduoduo);
+      await refreshDynamicCode(CodePlatform.pinduoduo, isAuto: true);
     }
     if (tuxiCreds.isValid) {
-      await refreshDynamicCode(CodePlatform.tuxi);
+      await refreshDynamicCode(CodePlatform.tuxi, isAuto: true);
     }
   }
 
@@ -173,7 +193,7 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
         (platform == CodePlatform.tuxi && state.tuxiConfigured)) {
       final existing = state.tokenFor(platform);
       if (existing == null || existing.shouldRefresh(leadSeconds: 15)) {
-        refreshDynamicCode(platform);
+        refreshDynamicCode(platform, isAuto: true);
       }
     }
   }
@@ -209,6 +229,7 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
   Future<IdentityCodeRefreshResult> refreshDynamicCode(
     CodePlatform platform, {
     bool force = false,
+    bool isAuto = false,
   }) async {
     if (platform == CodePlatform.cainiao) {
       return const IdentityCodeRefreshResult(ok: true, codeChanged: false);
@@ -217,6 +238,9 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
       return const IdentityCodeRefreshResult(ok: false, codeChanged: false);
     }
     if (!force && !state.isConfiguredFor(platform)) {
+      return const IdentityCodeRefreshResult(ok: false, codeChanged: false);
+    }
+    if (isAuto && !force && !canAutoRefresh(platform)) {
       return const IdentityCodeRefreshResult(ok: false, codeChanged: false);
     }
 
@@ -235,6 +259,11 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
       if (platform == CodePlatform.pinduoduo) {
         final pddProvider = ref.read(pddDynamicCodeProvider);
         final res = await pddProvider.fetchCodeWithMeta();
+        if (_disposed) {
+          return const IdentityCodeRefreshResult(ok: false, codeChanged: false);
+        }
+        _authExpiredBlocked.remove(platform);
+        _nextAutoRefreshAllowedAt.remove(platform);
         final changed =
             previousCode.isEmpty || previousCode != res.token.codeValue;
         final nextTokens =
@@ -260,6 +289,11 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
       } else if (platform == CodePlatform.tuxi) {
         final tuxiProvider = ref.read(tuxiDynamicCodeProvider);
         final token = await tuxiProvider.fetchToken(forceRefresh: force);
+        if (_disposed) {
+          return const IdentityCodeRefreshResult(ok: false, codeChanged: false);
+        }
+        _authExpiredBlocked.remove(platform);
+        _nextAutoRefreshAllowedAt.remove(platform);
         final changed = previousCode.isEmpty || previousCode != token.codeValue;
         final nextTokens =
             Map<CodePlatform, DynamicCodeToken>.from(state.dynamicTokens)
@@ -279,14 +313,22 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
       }
       return const IdentityCodeRefreshResult(ok: true, codeChanged: false);
     } catch (e) {
-      final doneLoading = Map<CodePlatform, bool>.from(state.dynamicLoading)
-        ..[platform] = false;
-      final errMap = Map<CodePlatform, String>.from(state.dynamicErrors)
-        ..[platform] = e.toString();
-      state = state.copyWith(
-        dynamicLoading: doneLoading,
-        dynamicErrors: errMap,
-      );
+      if (e is PddCodeException && e.isAuthExpired) {
+        _authExpiredBlocked.add(platform);
+      } else {
+        _nextAutoRefreshAllowedAt[platform] =
+            DateTime.now().add(_autoRetryBackoff);
+      }
+      if (!_disposed) {
+        final doneLoading = Map<CodePlatform, bool>.from(state.dynamicLoading)
+          ..[platform] = false;
+        final errMap = Map<CodePlatform, String>.from(state.dynamicErrors)
+          ..[platform] = e.toString();
+        state = state.copyWith(
+          dynamicLoading: doneLoading,
+          dynamicErrors: errMap,
+        );
+      }
       return IdentityCodeRefreshResult(
         ok: false,
         codeChanged: false,
@@ -309,6 +351,8 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
 
     final pddProvider = ref.read(pddDynamicCodeProvider);
     await pddProvider.saveCredentials(parsed);
+    _authExpiredBlocked.remove(CodePlatform.pinduoduo);
+    _nextAutoRefreshAllowedAt.remove(CodePlatform.pinduoduo);
     state = state.copyWith(
       pddConfigured: true,
       pddMaskedToken: parsed.maskedToken,
@@ -325,6 +369,8 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
   Future<void> clearPddCredentials() async {
     final pddProvider = ref.read(pddDynamicCodeProvider);
     await pddProvider.clearCredentials();
+    _authExpiredBlocked.remove(CodePlatform.pinduoduo);
+    _nextAutoRefreshAllowedAt.remove(CodePlatform.pinduoduo);
     final nextTokens =
         Map<CodePlatform, DynamicCodeToken>.from(state.dynamicTokens)
           ..remove(CodePlatform.pinduoduo);
@@ -353,6 +399,8 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
 
     final tuxiProvider = ref.read(tuxiDynamicCodeProvider);
     await tuxiProvider.saveCredentials(parsed);
+    _authExpiredBlocked.remove(CodePlatform.tuxi);
+    _nextAutoRefreshAllowedAt.remove(CodePlatform.tuxi);
     state = state.copyWith(
       tuxiConfigured: true,
       tuxiMaskedUnionId: parsed.maskedUnionId,
@@ -369,6 +417,8 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
   Future<void> clearTuxiCredentials() async {
     final tuxiProvider = ref.read(tuxiDynamicCodeProvider);
     await tuxiProvider.clearCredentials();
+    _authExpiredBlocked.remove(CodePlatform.tuxi);
+    _nextAutoRefreshAllowedAt.remove(CodePlatform.tuxi);
     final nextTokens =
         Map<CodePlatform, DynamicCodeToken>.from(state.dynamicTokens)
           ..remove(CodePlatform.tuxi);

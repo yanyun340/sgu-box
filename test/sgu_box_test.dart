@@ -144,7 +144,7 @@ void main() {
         "apkSizeBytes": 30492879,
         "sha256": "A387F2B2F51ED2C2D71D92144632C9C6EFE73049958EE9FFBA1FC74470FF1E66",
         "changelog": "新增学习通原生只读作业中心",
-        "downloadMirrorPrefixes": ["https://mirror.example.com", "https://gh-proxy.com/"]
+        "downloadMirrorPrefixes": ["https://mirror.example.com", "https://ghfast.top", "https://gh-proxy.com/"]
       }
       ''';
       final info = UpdateService.parseLatestMetaJson(sampleJson);
@@ -160,7 +160,7 @@ void main() {
         info.sha256,
         'a387f2b2f51ed2c2d71d92144632c9c6efe73049958ee9ffba1fc74470ff1e66',
       );
-      expect(info.mirrorPrefixes, hasLength(2));
+      expect(info.mirrorPrefixes, ['https://ghfast.top', 'https://gh-proxy.com/']);
     });
 
     test('extracts release tag from 302 Location header or HTML canonical', () {
@@ -193,6 +193,7 @@ void main() {
         remoteMirrorPrefixes: const [
           'https://fast-mirror.example.com',
           'http://insecure.example.com/',
+          'https://ghfast.top',
           'https://gh-proxy.com/',
         ],
         fallbackMirrorPrefixes: const [
@@ -202,7 +203,7 @@ void main() {
         ],
       );
       expect(urls, [
-        'https://fast-mirror.example.com/$apkUrl',
+        'https://ghfast.top/$apkUrl',
         'https://gh-proxy.com/$apkUrl',
         'https://hk.gh-proxy.com/$apkUrl',
         apkUrl,

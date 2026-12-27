@@ -2,6 +2,7 @@ package edu.sgu.sgu_box
 
 import android.app.Notification
 import android.content.Context
+import android.provider.Telephony
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import org.json.JSONArray
@@ -17,26 +18,8 @@ class PickupNotificationListener : NotificationListenerService() {
         const val PREFS_NAME = "sgu_box_pickup_inbox"
         const val KEY_QUEUE = "captured_queue_v1"
         private const val MAX_QUEUE_SIZE = 60
+        private const val DEFAULT_SMS_CACHE_MS = 60_000L
         private val QUEUE_LOCK = Any()
-
-        private val WATCHED_PACKAGES = mapOf(
-            "com.taobao.taobao" to "淘宝",
-            "com.cainiao.wireless" to "菜鸟驿站",
-            "com.xunmeng.pinduoduo" to "拼多多",
-            "com.ss.android.ugc.aweme" to "抖音",
-            "com.jingdong.app.mall" to "京东",
-            "com.eg.android.AlipayGphone" to "支付宝/兔喜",
-            "com.android.mms" to "短信",
-            "com.google.android.apps.messaging" to "短信",
-            "com.miui.sms" to "短信",
-        )
-
-        private val EXPRESS_KEYWORDS = Regex(
-            "取件码|提货码|取货码|取件编号|开箱码|取件密码|开箱密码|货架|驿站|菜鸟|丰巢|兔喜|多多买菜|自提点|快递柜|已到达|待取件|包裹"
-        )
-        private val SENSITIVE_EXCLUDE_KEYWORDS = Regex(
-            "验证码|动态码|校验码|动态密码|登录密码|支付密码|交易密码|银行|余额|扣款|转账|尾号"
-        )
 
         fun consumeQueue(context: Context): List<Map<String, Any>> = synchronized(QUEUE_LOCK) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -63,10 +46,29 @@ class PickupNotificationListener : NotificationListenerService() {
         }
     }
 
+    @Volatile
+    private var cachedDefaultSmsPackage: String? = null
+
+    @Volatile
+    private var cachedDefaultSmsAtMs: Long = 0L
+
+    private fun resolveDefaultSmsPackage(): String? {
+        val now = System.currentTimeMillis()
+        if (now - cachedDefaultSmsAtMs < DEFAULT_SMS_CACHE_MS) {
+            return cachedDefaultSmsPackage
+        }
+        val pkg = runCatching { Telephony.Sms.getDefaultSmsPackage(applicationContext) }.getOrNull()
+        cachedDefaultSmsPackage = pkg
+        cachedDefaultSmsAtMs = now
+        return pkg
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         val pkg = sbn.packageName ?: return
-        val sourceLabel = WATCHED_PACKAGES[pkg] ?: return
+        val sourceLabel = PickupMessageFilter.WATCHED_PACKAGES[pkg]
+            ?: PickupMessageFilter.resolveNotificationSource(pkg, resolveDefaultSmsPackage())
+            ?: return
 
         val extras = sbn.notification?.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
@@ -75,14 +77,12 @@ class PickupNotificationListener : NotificationListenerService() {
             ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().trim()
 
         val combined = listOf(title, text).filter { it.isNotBlank() }.joinToString(" ")
-        if (combined.length < 6) return
-        if (SENSITIVE_EXCLUDE_KEYWORDS.containsMatchIn(combined)) return
-        if (!EXPRESS_KEYWORDS.containsMatchIn(combined)) return
+        if (!PickupMessageFilter.isExpressNotificationCandidate(combined)) return
 
         enqueueItem(pkg, sourceLabel, combined, sbn.postTime)
     }
 
-    private fun enqueueItem(pkg: String, source: String, text: String, timestamp: Long) =
+    private fun enqueueItem(pkg: String, source: String, text: String, timestamp: Long) {
         synchronized(QUEUE_LOCK) {
             val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val arr = try {
@@ -113,4 +113,5 @@ class PickupNotificationListener : NotificationListenerService() {
             }
             prefs.edit().putString(KEY_QUEUE, trimmed.toString()).apply()
         }
+    }
 }

@@ -148,4 +148,63 @@ class LaundryTrackerTest {
         assertEquals(4203, allocateLaundryNotificationId(listOf(t1, t2)))
         assertEquals(4202, allocateLaundryNotificationId(listOf(t1, task(sn = 3, notifId = 4203))))
     }
+
+    @Test fun kindAwareKeysAndCalibrationPreventCrossKindCollisionAndRejectInvalidSn() {
+        assertEquals("washer_101", defaultLaundryTaskId("washer", 101, 1000L))
+        assertEquals("dryer_101", defaultLaundryTaskId("dryer", 101, 1000L))
+        assertEquals("custom_1000", defaultLaundryTaskId("washer", 0, 1000L))
+
+        assertTrue(isInvalidMachineStart(null, -1))
+        assertTrue(isInvalidMachineStart("sn_0", 0))
+        assertTrue(isInvalidMachineStart("washer_0", 0))
+        assertFalse(isInvalidMachineStart(null, 0))
+        assertFalse(isInvalidMachineStart("custom_999", 0))
+        assertFalse(isInvalidMachineStart("washer_101", 101))
+
+        val washer = task(sn = 101, kind = "washer", endMin = 40, notifId = 4201).copy(id = "washer_101")
+        val dryer = task(sn = 101, kind = "dryer", endMin = 60, notifId = 4202).copy(id = "dryer_101")
+        val manual = task(sn = 0, kind = "washer", endMin = 30, notifId = 4203).copy(id = "custom_1")
+
+        // 同机号不同设备类型不撞键
+        assertEquals(0, findExistingLaundryTaskIndex(listOf(washer, dryer), "washer_101", "washer", 101))
+        assertEquals(1, findExistingLaundryTaskIndex(listOf(washer, dryer), "dryer_101", "dryer", 101))
+        assertEquals(-1, findExistingLaundryTaskIndex(listOf(washer), "dryer_101", "dryer", 101))
+        // 兼容旧 ID "sn_101" 在相同 kind 下平滑升级
+        val legacyWasher = task(sn = 101, kind = "washer", endMin = 40, notifId = 4201)
+        assertEquals(0, findExistingLaundryTaskIndex(listOf(legacyWasher), "washer_101", "washer", 101))
+
+        // 按 (kind, machineSn) 精确校准，互不干扰，且忽略 sn <= 0
+        val calibrated = calibrateLaundryTasks(
+            tasks = listOf(washer, dryer, manual),
+            snapshots = listOf(
+                LaundryMachineSnapshot(machineSn = 0, isRunning = false, isIdle = true, remainderMins = 0, kind = "washer"),
+                LaundryMachineSnapshot(machineSn = 101, isRunning = true, isIdle = false, remainderMins = 10, kind = "washer"),
+                LaundryMachineSnapshot(machineSn = 101, isRunning = false, isIdle = true, remainderMins = 0, kind = "dryer"),
+            ),
+            now = 20 * MINUTE,
+        )
+        assertEquals(30 * MINUTE, calibrated[0].endMs) // washer 校准为 now + 10m
+        assertEquals(20 * MINUTE, calibrated[1].endMs) // dryer 校准为已空闲
+        assertEquals(30 * MINUTE, calibrated[2].endMs) // manual (sn=0) 不受 sn=0 快照误影响
+
+        // 仅收到带 kind="dryer" 快照时绝不误校准 washer
+        val isolated = calibrateLaundryTasks(
+            tasks = listOf(washer),
+            snapshots = listOf(
+                LaundryMachineSnapshot(machineSn = 101, isRunning = false, isIdle = true, remainderMins = 0, kind = "dryer"),
+            ),
+            now = 20 * MINUTE,
+        )
+        assertEquals(40 * MINUTE, isolated.single().endMs)
+
+        // 兼容未携带 kind 的旧版快照
+        val legacyCalibrated = calibrateLaundryTasks(
+            tasks = listOf(washer),
+            snapshots = listOf(
+                LaundryMachineSnapshot(machineSn = 101, isRunning = true, isIdle = false, remainderMins = 12, kind = null),
+            ),
+            now = 20 * MINUTE,
+        )
+        assertEquals(32 * MINUTE, legacyCalibrated.single().endMs)
+    }
 }

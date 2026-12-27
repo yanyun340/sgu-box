@@ -264,9 +264,76 @@ class _SectionBlock extends StatelessWidget {
   final ChangelogSection section;
   final String Function(String) sanitize;
 
+  static final RegExp _inlineMarkdownRegex = RegExp(
+    r'\*\*(.+?)\*\*|`([^`]+)`',
+  );
+
+  /// 将更新日志行内 Markdown（`**加粗**` 与 `` `行内代码` ``）解析为原生富文本 Span，
+  /// 彻底避免向用户裸露 `**` 星号或反引号。
+  List<InlineSpan> _buildRichSpans(
+    String raw,
+    AppSurfacePalette p,
+    TextStyle baseStyle,
+  ) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return const [];
+
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+
+    for (final match in _inlineMarkdownRegex.allMatches(trimmed)) {
+      if (match.start > cursor) {
+        spans.add(
+          TextSpan(
+            text: sanitize(trimmed.substring(cursor, match.start)),
+          ),
+        );
+      }
+      final boldGroup = match.group(1);
+      final codeGroup = match.group(2);
+      if (boldGroup != null) {
+        spans.add(
+          TextSpan(
+            text: sanitize(boldGroup),
+            style: baseStyle.copyWith(
+              fontWeight: FontWeight.w700,
+              color: p.textPrimary,
+            ),
+          ),
+        );
+      } else if (codeGroup != null) {
+        spans.add(
+          TextSpan(
+            text: codeGroup.trim(),
+            style: baseStyle.copyWith(
+              fontWeight: FontWeight.w600,
+              color: p.textPrimary.withValues(alpha: 0.88),
+            ),
+          ),
+        );
+      }
+      cursor = match.end;
+    }
+
+    if (cursor < trimmed.length) {
+      spans.add(
+        TextSpan(
+          text: sanitize(trimmed.substring(cursor)),
+        ),
+      );
+    }
+
+    return spans.isEmpty ? [TextSpan(text: sanitize(trimmed))] : spans;
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final bodyStyle = TextStyle(
+      fontSize: 13.5,
+      height: 1.48,
+      color: p.textSecondary,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -297,12 +364,10 @@ class _SectionBlock extends StatelessWidget {
                   ),
                 ),
                 Expanded(
-                  child: Text(
-                    sanitize(item),
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      height: 1.48,
-                      color: p.textSecondary,
+                  child: Text.rich(
+                    TextSpan(
+                      style: bodyStyle,
+                      children: _buildRichSpans(item, p, bodyStyle),
                     ),
                   ),
                 ),

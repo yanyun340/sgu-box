@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,6 +16,15 @@ import '../data/importers/wakeup_parser.dart';
 import '../domain/course_model.dart';
 import 'ocr_import_sheet.dart';
 import 'timetable_controller.dart';
+
+List<Course> _parseExcelTimetableInIsolate(
+  ({Uint8List bytes, String fileName}) args,
+) {
+  return ExcelTimetableParser.parseBytes(
+    args.bytes,
+    fileName: args.fileName,
+  );
+}
 
 /// 多渠道课表导入中心（iOS BottomSheet 表单 + TactileCard 统一触感体系）
 class ImportHubPage extends ConsumerStatefulWidget {
@@ -507,10 +517,18 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
                               setModalState(() => pickingFile = false);
                               return;
                             }
-                            final parsed = ExcelTimetableParser.parseBytes(
-                              picked.bytes,
-                              fileName: picked.name,
-                            );
+                            // 超过 8 KB 的真实 Excel 文件在后台 Isolate 解析避免阻塞主线程；
+                            // 极小文件直接同步解析，省去 Isolate 启动开销且兼容测试环境
+                            final parsed = picked.bytes.length >= 8 * 1024
+                                ? await compute(
+                                    _parseExcelTimetableInIsolate,
+                                    (bytes: picked.bytes, fileName: picked.name),
+                                  )
+                                : ExcelTimetableParser.parseBytes(
+                                    picked.bytes,
+                                    fileName: picked.name,
+                                  );
+                            if (!ctx.mounted) return;
                             if (parsed.isEmpty) {
                               setModalState(() {
                                 pickingFile = false;
@@ -751,7 +769,7 @@ class _ImportHubPageState extends ConsumerState<ImportHubPage> {
             title: '学习通课表同步',
             subtitle: '打开超星学习通页面，登录后可直接同步课程表信息',
             badge: '学习通',
-            onTap: () => context.push('/chaoxing'),
+            onTap: () => context.push('/chaoxing?mode=timetable'),
           ),
         ],
       ),

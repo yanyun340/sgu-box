@@ -66,21 +66,36 @@ class ChaoxingCookieStore {
 
   Map<String, String> get snapshot => Map.unmodifiable(_cookies);
 
-  /// 从 WebView CookieManager 同步最新学习通 Cookie
+  /// 从 WebView CookieManager 同步最新学习通 Cookie（全量替换，避免退出或切换账号后旧态残留）
   Future<bool> syncFromWebView() async {
+    final fresh = <String, String>{};
+    var readSucceeded = false;
     for (final url in _cookieSeedUrls) {
       try {
         final raw = await _webViewCookieReader(url);
+        readSucceeded = true;
         if (raw != null && raw.trim().isNotEmpty) {
-          absorbCookieHeader(raw);
+          _absorbCookieHeaderInto(raw, fresh);
         }
       } catch (_) {}
+    }
+    if (readSucceeded) {
+      _cookies
+        ..clear()
+        ..addAll(fresh);
     }
     return hasAuthCookies;
   }
 
   /// 吸收 `k1=v1; k2=v2` 格式的 Cookie 串
   void absorbCookieHeader(String rawHeader) {
+    _absorbCookieHeaderInto(rawHeader, _cookies);
+  }
+
+  static void _absorbCookieHeaderInto(
+    String rawHeader,
+    Map<String, String> target,
+  ) {
     for (final part in rawHeader.split(';')) {
       final trimmed = part.trim();
       final eq = trimmed.indexOf('=');
@@ -93,7 +108,7 @@ class ChaoxingCookieStore {
           value.toLowerCase() == 'null') {
         continue;
       }
-      _cookies[name] = value;
+      target[name] = value;
     }
   }
 
@@ -174,16 +189,27 @@ class ChaoxingHomeworkSession {
 
     try {
       for (var hop = 0; hop <= maxRedirects; hop++) {
+        final currentUri = Uri.tryParse(currentUrl);
+        if (currentUri == null ||
+            (currentUri.scheme != 'http' && currentUri.scheme != 'https')) {
+          throw const ChaoxingHomeworkException(
+            '不支持的请求地址',
+            kind: ChaoxingHomeworkError.structure,
+          );
+        }
+        final isTrustedChaoxing = isChaoxingHost(currentUri);
         final headers = <String, dynamic>{
           'User-Agent': mobileUa,
           'Accept': accept,
           'Accept-Language': 'zh-CN,zh;q=0.9',
-          'Referer': currentReferer,
+          if (isTrustedChaoxing) 'Referer': currentReferer,
           ...extraHeaders,
         };
-        final cookieHeader = cookieStore.buildCookieHeader();
-        if (cookieHeader.isNotEmpty) {
-          headers['Cookie'] = cookieHeader;
+        if (isTrustedChaoxing) {
+          final cookieHeader = cookieStore.buildCookieHeader();
+          if (cookieHeader.isNotEmpty) {
+            headers['Cookie'] = cookieHeader;
+          }
         }
 
         final resp = await _dio.get<String>(
@@ -196,13 +222,22 @@ class ChaoxingHomeworkSession {
           ),
         );
 
-        cookieStore.absorbSetCookies(resp.headers[HttpHeaders.setCookieHeader]);
+        if (isTrustedChaoxing) {
+          cookieStore
+              .absorbSetCookies(resp.headers[HttpHeaders.setCookieHeader]);
+        }
         final code = resp.statusCode ?? 0;
 
         if (_isRedirect(code)) {
           final loc = resp.headers.value(HttpHeaders.locationHeader);
           if (loc != null && loc.isNotEmpty && hop < maxRedirects) {
-            final nextUri = Uri.parse(currentUrl).resolve(loc);
+            final nextUri = currentUri.resolve(loc);
+            if (nextUri.scheme != 'http' && nextUri.scheme != 'https') {
+              throw const ChaoxingHomeworkException(
+                '重定向目标协议无效',
+                kind: ChaoxingHomeworkError.structure,
+              );
+            }
             currentReferer = currentUrl;
             currentUrl = nextUri.toString();
             continue;
@@ -238,34 +273,66 @@ class ChaoxingHomeworkSession {
   }
 
   /// 拉取带会话鉴权的图片字节（题干配图 / 已交作业答案图）
+  /// 手动处理重定向：仅对学习通官方域名携带 Cookie，重定向至第三方域名时自动剥离鉴权头。
   Future<Uint8List> getBytes(
     String url, {
     String referer = 'https://mooc1.chaoxing.com/mooc2/work/list',
+    int maxRedirects = 5,
   }) async {
+    var currentUrl = url;
+    var currentReferer = referer;
     try {
-      final headers = <String, dynamic>{
-        'User-Agent': mobileUa,
-        'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-        'Referer': referer,
-      };
-      final cookieHeader = cookieStore.buildCookieHeader();
-      if (cookieHeader.isNotEmpty) {
-        headers['Cookie'] = cookieHeader;
-      }
+      for (var hop = 0; hop <= maxRedirects; hop++) {
+        final currentUri = Uri.tryParse(currentUrl);
+        if (currentUri == null ||
+            (currentUri.scheme != 'http' && currentUri.scheme != 'https')) {
+          return Uint8List(0);
+        }
+        final isTrustedChaoxing = isChaoxingHost(currentUri);
+        final headers = <String, dynamic>{
+          'User-Agent': mobileUa,
+          'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+          if (isTrustedChaoxing) 'Referer': currentReferer,
+        };
+        if (isTrustedChaoxing) {
+          final cookieHeader = cookieStore.buildCookieHeader();
+          if (cookieHeader.isNotEmpty) {
+            headers['Cookie'] = cookieHeader;
+          }
+        }
 
-      final resp = await _dio.get<List<int>>(
-        url,
-        options: Options(
-          headers: headers,
-          responseType: ResponseType.bytes,
-          followRedirects: true,
-          validateStatus: (status) => status != null && status < 400,
-        ),
-      );
-      cookieStore.absorbSetCookies(resp.headers[HttpHeaders.setCookieHeader]);
-      final bytes = resp.data;
-      if (bytes == null || bytes.isEmpty) return Uint8List(0);
-      return Uint8List.fromList(bytes);
+        final resp = await _dio.get<List<int>>(
+          currentUrl,
+          options: Options(
+            headers: headers,
+            responseType: ResponseType.bytes,
+            followRedirects: false,
+            validateStatus: (status) => status != null && status < 400,
+          ),
+        );
+        if (isTrustedChaoxing) {
+          cookieStore
+              .absorbSetCookies(resp.headers[HttpHeaders.setCookieHeader]);
+        }
+        final code = resp.statusCode ?? 0;
+        if (_isRedirect(code)) {
+          final loc = resp.headers.value(HttpHeaders.locationHeader);
+          if (loc != null && loc.isNotEmpty && hop < maxRedirects) {
+            final nextUri = currentUri.resolve(loc);
+            if (nextUri.scheme != 'http' && nextUri.scheme != 'https') {
+              return Uint8List(0);
+            }
+            currentReferer = currentUrl;
+            currentUrl = nextUri.toString();
+            continue;
+          }
+          return Uint8List(0);
+        }
+        final bytes = resp.data;
+        if (bytes == null || bytes.isEmpty) return Uint8List(0);
+        return Uint8List.fromList(bytes);
+      }
+      return Uint8List(0);
     } catch (_) {
       return Uint8List(0);
     }

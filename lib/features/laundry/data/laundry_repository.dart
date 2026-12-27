@@ -28,11 +28,18 @@ class LaundryRepository {
   static const String _prefRoomKey = 'sgu_box_laundry_preferred_room_v1';
 
   final Dio _dio;
+  final Map<LaundryCampus, List<LaundryMachineKind>> _lastFailedKindsByCampus =
+      <LaundryCampus, List<LaundryMachineKind>>{};
 
-  /// 拉取指定校区的全部洗衣机 + 烘干机 + 洗鞋机实时状态（自动翻页，单类异常降级）
+  /// 最近一次 [fetchCampusMachines] 拉取该校区时失败的机型列表（为空表示三类均成功）
+  List<LaundryMachineKind> failedKindsFor(LaundryCampus campus) =>
+      _lastFailedKindsByCampus[campus] ?? const [];
+
+  /// 拉取指定校区的全部洗衣机 + 烘干机 + 洗鞋机实时状态（自动翻页，单类异常降级并记录失败机型）
   Future<List<LaundryMachine>> fetchCampusMachines(LaundryCampus campus) async {
     Object? lastError;
     int successCount = 0;
+    final failedKinds = <LaundryMachineKind>[];
 
     Future<List<LaundryMachine>> safeFetch(LaundryMachineKind kind) async {
       try {
@@ -41,6 +48,7 @@ class LaundryRepository {
         return list;
       } catch (e) {
         lastError = e;
+        failedKinds.add(kind);
         return const [];
       }
     }
@@ -52,8 +60,10 @@ class LaundryRepository {
     ]);
 
     if (successCount == 0 && lastError != null) {
+      _lastFailedKindsByCampus[campus] = List.unmodifiable(failedKinds);
       throw lastError!;
     }
+    _lastFailedKindsByCampus[campus] = List.unmodifiable(failedKinds);
 
     final seen = <String>{};
     final merged = <LaundryMachine>[];

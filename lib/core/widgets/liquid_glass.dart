@@ -24,6 +24,62 @@ class PrismPointerField {
   ui.FragmentProgram? _backdropProgram;
   bool _loading = false;
   final ValueNotifier<bool> shaderReady = ValueNotifier<bool>(false);
+  ui.Image? _cachedBackdropImage;
+  String? _cachedBackdropKey;
+
+  /// 获取或按低开销分辨率（360px 宽，像素量仅为 1200×2670 的 1/11）烘培静态氛围背板 GPU 纹理。
+  /// 全 App 生命周期同一主题/氛围只执行 1 次 GLSL 烘培，此后任意二级页入场直接 `drawImageRect`
+  /// 复用缓存纹理（< 0.2ms），彻底消除每次进页重跑 320 万像素 FBM 着色器导致的入场首帧卡顿。
+  ui.Image? getOrBakeBackdropImage({
+    required Size logicalSize,
+    required bool isDark,
+    required PrismAtmosphere atmosphere,
+  }) {
+    final program = _backdropProgram;
+    if (program == null || logicalSize.isEmpty) return null;
+
+    final double aspect =
+        (logicalSize.height / logicalSize.width).clamp(0.4, 3.0);
+    const int texW = 360;
+    final int texH = (texW * aspect).round().clamp(160, 960);
+    final String key = '${isDark ? 1 : 0}_${atmosphere.index}_${texW}x$texH';
+    if (_cachedBackdropKey == key && _cachedBackdropImage != null) {
+      return _cachedBackdropImage;
+    }
+
+    try {
+      final isWarm = atmosphere == PrismAtmosphere.warmAlabaster;
+      final isMica = atmosphere == PrismAtmosphere.liquidMica;
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
+      final shader = program.fragmentShader();
+      shader.setFloat(0, texW.toDouble());
+      shader.setFloat(1, texH.toDouble());
+      shader.setFloat(2, _PrismWorldBackdropPainter._fixedPhaseSec);
+      shader.setFloat(3, isDark ? 1.0 : 0.0);
+      shader.setFloat(4, isMica ? 1.0 : 0.0);
+      shader.setFloat(5, isWarm ? 1.0 : 0.0);
+      shader.setFloat(6, 0.0);
+      shader.setFloat(7, 0.0);
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, texW.toDouble(), texH.toDouble()),
+        Paint()..shader = shader,
+      );
+      final picture = recorder.endRecording();
+      final image = picture.toImageSync(texW, texH);
+      picture.dispose();
+      shader.dispose();
+      final ui.Image? previous = _cachedBackdropImage;
+      _cachedBackdropImage = image;
+      _cachedBackdropKey = key;
+      if (previous != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
+      }
+      return image;
+    } catch (_) {
+      return null;
+    }
+  }
 
   Offset _targetParallax = Offset.zero;
   int _clockHolders = 0;
@@ -150,10 +206,10 @@ class _LiquidGlassBackdropScope extends InheritedWidget {
   bool updateShouldNotify(_LiquidGlassBackdropScope oldWidget) => false;
 }
 
-/// 静态光学氛围背板（0fps 零耗电静态构图 + 顶层零重建指针光场）：
+/// 静态光学氛围背板（0fps 零耗电静态构图 + 自动适配状态栏深浅色图标）：
 /// - 使用单层全屏 `Paint.shader`（非 `BackdropFilter`），仅在主题/氛围切换或着色器首帧就绪时重绘一次
 /// - 放在独立 `RepaintBoundary` 内，前景列表滑动全程锁定 120fps，待机 0fps 零 GPU 开销
-/// - 顶层透明 `Listener` 仅写入全局指尖坐标，驱动 L2 悬浮层近场镜面微光
+/// - 已移除无消费方的全屏触控监听与 260ms 衰减 Ticker，避免每次点击/滑动空转 VSync
 class LiquidGlassAmbientBackdrop extends StatefulWidget {
   const LiquidGlassAmbientBackdrop({
     super.key,
@@ -169,70 +225,13 @@ class LiquidGlassAmbientBackdrop extends StatefulWidget {
       _LiquidGlassAmbientBackdropState();
 }
 
-class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _decayCtrl;
-  int _activePointers = 0;
-
+class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop> {
   @override
   void initState() {
     super.initState();
     final field = PrismPointerField.instance;
     field.warmUpBackdropShader();
     field.ensureLifecycleListener();
-
-    _decayCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 260),
-      value: 0.0,
-    )..addListener(() {
-        PrismPointerField.instance.strength.value = _decayCtrl.value;
-      });
-  }
-
-  @override
-  void dispose() {
-    if (_activePointers > 0) {
-      PrismPointerField.instance.strength.value = 0.0;
-    }
-    _decayCtrl.dispose();
-    super.dispose();
-  }
-
-  void _onPointerDown(PointerDownEvent e) {
-    _activePointers++;
-    _decayCtrl.stop();
-    if (PrismPointerField.instance.isSuspendedForTransition) return;
-    PrismPointerField.instance.globalPos.value = e.position;
-    _decayCtrl.value = 1.0;
-    PrismPointerField.instance.strength.value = 1.0;
-  }
-
-  void _onPointerMove(PointerMoveEvent e) {
-    if (PrismPointerField.instance.isSuspendedForTransition) {
-      if (_decayCtrl.isAnimating || _decayCtrl.value > 0.0) {
-        _decayCtrl.stop();
-        _decayCtrl.value = 0.0;
-      }
-      return;
-    }
-    PrismPointerField.instance.globalPos.value = e.position;
-    if (_decayCtrl.value < 0.99) {
-      _decayCtrl.value = 1.0;
-      PrismPointerField.instance.strength.value = 1.0;
-    }
-  }
-
-  void _onPointerEnd() {
-    _activePointers = math.max(0, _activePointers - 1);
-    if (PrismPointerField.instance.isSuspendedForTransition) {
-      _decayCtrl.stop();
-      _decayCtrl.value = 0.0;
-      return;
-    }
-    if (_activePointers == 0) {
-      _decayCtrl.animateBack(0.0, curve: Curves.easeOutCubic);
-    }
   }
 
   @override
@@ -241,9 +240,13 @@ class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
     final isDark = context.isDark;
     final highContrast = MediaQuery.maybeOf(context)?.highContrast ?? false;
     final active = p.liquidGlassEnabled && !highContrast;
+    final overlayStyle = AppTheme.overlayStyleFor(isDark);
 
     if (!active) {
-      return ColoredBox(color: p.canvas, child: widget.child);
+      return AnnotatedRegion<SystemUiOverlayStyle>(
+        value: overlayStyle,
+        child: ColoredBox(color: p.canvas, child: widget.child),
+      );
     }
     if (!widget.forcePaint && _LiquidGlassBackdropScope.isActive(context)) {
       return widget.child;
@@ -251,13 +254,9 @@ class _LiquidGlassAmbientBackdropState extends State<LiquidGlassAmbientBackdrop>
 
     final field = PrismPointerField.instance;
 
-    return _LiquidGlassBackdropScope(
-      child: Listener(
-        behavior: HitTestBehavior.translucent,
-        onPointerDown: _onPointerDown,
-        onPointerMove: _onPointerMove,
-        onPointerUp: (_) => _onPointerEnd(),
-        onPointerCancel: (_) => _onPointerEnd(),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: overlayStyle,
+      child: _LiquidGlassBackdropScope(
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -303,8 +302,29 @@ class _PrismWorldBackdropPainter extends CustomPainter {
     const t = _fixedPhaseSec;
     final isWarm = atmosphere == PrismAtmosphere.warmAlabaster;
     final isMica = atmosphere == PrismAtmosphere.liquidMica;
-    final program = PrismPointerField.instance.backdropProgram;
+    final field = PrismPointerField.instance;
+    final ui.Image? cachedImage = field.getOrBakeBackdropImage(
+      logicalSize: size,
+      isDark: isDark,
+      atmosphere: atmosphere,
+    );
+    if (cachedImage != null) {
+      final src = Rect.fromLTWH(
+        0,
+        0,
+        cachedImage.width.toDouble(),
+        cachedImage.height.toDouble(),
+      );
+      canvas.drawImageRect(
+        cachedImage,
+        src,
+        rect,
+        Paint()..filterQuality = FilterQuality.medium,
+      );
+      return;
+    }
 
+    final program = field.backdropProgram;
     if (program != null) {
       final shader = program.fragmentShader();
       shader.setFloat(0, size.width);
@@ -793,7 +813,8 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface> {
 }
 
 /// iOS 26 风格液态玻璃水滴胶囊徽章（L2 悬浮折射层）
-/// - 通透 `BackdropFilter(sigma: 18)` + 水滴顶部弧面镜面高光 + 菲涅耳斜角折射棱边
+/// - 可选通透 `BackdropFilter(sigma: 14)` + 水滴顶部弧面镜面高光 + 菲涅耳斜角折射棱边
+/// - 滚动列表内部场景可传 `useBackdropBlur: false` 避免滚屏额外离屏模糊开销
 /// - 可点击时附带 GPU 合成 `scale(0.95)` 微压弹性反馈与轻触觉反馈（尊重 Reduce Motion）
 class LiquidGlassPill extends StatefulWidget {
   const LiquidGlassPill({
@@ -803,6 +824,7 @@ class LiquidGlassPill extends StatefulWidget {
     this.tintColor,
     this.onTap,
     this.showShadow = true,
+    this.useBackdropBlur = true,
     this.hitPadding = EdgeInsets.zero,
   });
 
@@ -811,6 +833,7 @@ class LiquidGlassPill extends StatefulWidget {
   final Color? tintColor;
   final VoidCallback? onTap;
   final bool showShadow;
+  final bool useBackdropBlur;
 
   /// 外扩透明点击热区（不改变视觉胶囊尺寸），便于 AppBar 等场景保证 44dp 触控区
   final EdgeInsetsGeometry hitPadding;
@@ -877,8 +900,8 @@ class _LiquidGlassPillState extends State<LiquidGlassPill> {
       pill = LiquidGlassSurface(
         borderRadius: pillRadius,
         padding: EdgeInsets.zero,
-        useBackdropBlur: true,
-        blurSigma: 18,
+        useBackdropBlur: widget.useBackdropBlur,
+        blurSigma: 14,
         showShadow: widget.showShadow,
         rimIntensity: 1.18,
         rimStrokeWidth: 0.8,
@@ -1077,8 +1100,8 @@ class LiquidGlassDialog extends StatelessWidget {
     }
 
     final fill = isDark
-        ? (p.isWarm ? const Color(0xCC1A1917) : const Color(0xCC12141E))
-        : (p.isWarm ? const Color(0xD9FFFDF9) : const Color(0xD9FFFFFF));
+        ? (p.isWarm ? const Color(0xDC1A1917) : const Color(0xDC12141E))
+        : (p.isWarm ? const Color(0xE8FFFDF9) : const Color(0xE8FFFFFF));
     return Dialog(
       backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
@@ -1089,12 +1112,80 @@ class LiquidGlassDialog extends StatelessWidget {
         padding: padding,
         color: fill,
         useBackdropBlur: true,
-        blurSigma: 22,
+        blurSigma: 15,
         showShadow: true,
         rimIntensity: 1.15,
         rimStrokeWidth: 1.05,
         enablePrismTrack: false,
         child: child,
+      ),
+    );
+  }
+}
+
+/// 轻量 GPU 非对称按压缩放包装器（按下 90ms `scale(0.97)` / 释放 160ms 回弹，遵循 `disableAnimationsOf`），
+/// 用于补齐普通按钮/列表项/高频交互行的即时触控反馈。
+class TactilePress extends StatefulWidget {
+  const TactilePress({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.onLongPress,
+    this.scale = 0.97,
+    this.enableHaptic = true,
+    this.behavior = HitTestBehavior.opaque,
+  });
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final double scale;
+  final bool enableHaptic;
+  final HitTestBehavior behavior;
+
+  @override
+  State<TactilePress> createState() => _TactilePressState();
+}
+
+class _TactilePressState extends State<TactilePress> {
+  static const Curve _easeOutCurve = Cubic(0.23, 1.0, 0.32, 1.0);
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (_pressed == value) return;
+    setState(() => _pressed = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final interactive = widget.onTap != null || widget.onLongPress != null;
+    if (!interactive) return widget.child;
+
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return GestureDetector(
+      behavior: widget.behavior,
+      onTapDown: (_) => _setPressed(true),
+      onTapUp: (_) => _setPressed(false),
+      onTapCancel: () => _setPressed(false),
+      onTap: widget.onTap == null
+          ? null
+          : () {
+              if (widget.enableHaptic) HapticFeedback.selectionClick();
+              widget.onTap!();
+            },
+      onLongPress: widget.onLongPress == null
+          ? null
+          : () {
+              if (widget.enableHaptic) HapticFeedback.mediumImpact();
+              widget.onLongPress!();
+            },
+      child: AnimatedScale(
+        scale: (_pressed && !reduceMotion) ? widget.scale : 1.0,
+        duration: reduceMotion
+            ? Duration.zero
+            : Duration(milliseconds: _pressed ? 90 : 160),
+        curve: _easeOutCurve,
+        child: widget.child,
       ),
     );
   }

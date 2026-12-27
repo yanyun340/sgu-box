@@ -34,6 +34,8 @@ class ChaoxingHomeworkRepository {
 
   List<ChaoxingHomeworkCourse> _courseCache = const [];
   int _courseCacheAtMs = 0;
+  static const int _maxImageCacheEntries = 40;
+  final Map<String, Uint8List> _imageCache = <String, Uint8List>{};
 
   /// 读取本地持久化缓存快照
   Future<ChaoxingHomeworkSnapshot?> loadCachedSnapshot({
@@ -53,6 +55,7 @@ class ChaoxingHomeworkRepository {
   Future<void> clearCache() async {
     _courseCache = const [];
     _courseCacheAtMs = 0;
+    _imageCache.clear();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_snapshotKey);
   }
@@ -118,14 +121,15 @@ class ChaoxingHomeworkRepository {
         fetchedAtMs: DateTime.now().millisecondsSinceEpoch,
         fromCache: false,
       );
-      if (collected.isNotEmpty) {
-        await _saveSnapshot(snapshot);
-      }
+      await _saveSnapshot(snapshot);
       return snapshot;
     }
 
     if (firstError == ChaoxingHomeworkError.needLogin ||
         firstError == ChaoxingHomeworkError.offline) {
+      if (firstError == ChaoxingHomeworkError.needLogin) {
+        session.cookieStore.clear();
+      }
       return _fallbackWithError(
         kind: firstError,
         message: firstMessage,
@@ -201,6 +205,9 @@ class ChaoxingHomeworkRepository {
 
     final mergedList = dedup.values.toList(growable: false);
     if (mergedList.isEmpty && firstError != ChaoxingHomeworkError.none) {
+      if (firstError == ChaoxingHomeworkError.needLogin) {
+        session.cookieStore.clear();
+      }
       return _fallbackWithError(
         kind: firstError,
         message: firstMessage,
@@ -217,7 +224,7 @@ class ChaoxingHomeworkRepository {
       fetchedAtMs: DateTime.now().millisecondsSinceEpoch,
       fromCache: false,
     );
-    if (mergedList.isNotEmpty) {
+    if (mergedList.isNotEmpty || firstError == ChaoxingHomeworkError.none) {
       await _saveSnapshot(snapshot);
     }
     return snapshot;
@@ -300,8 +307,22 @@ class ChaoxingHomeworkRepository {
     }
   }
 
-  /// 带会话拉取配图字节
-  Future<Uint8List> fetchImageBytes(String url) => api.fetchImageBytes(url);
+  /// 带会话拉取配图字节（带内存 LRU 缓存，避免详情页重建重复下载）
+  Future<Uint8List> fetchImageBytes(String url) async {
+    final cached = _imageCache.remove(url);
+    if (cached != null) {
+      _imageCache[url] = cached;
+      return cached;
+    }
+    final bytes = await api.fetchImageBytes(url);
+    if (bytes.isNotEmpty) {
+      if (_imageCache.length >= _maxImageCacheEntries) {
+        _imageCache.remove(_imageCache.keys.first);
+      }
+      _imageCache[url] = bytes;
+    }
+    return bytes;
+  }
 
   Future<List<ChaoxingHomeworkItem>> _fetchAllPagesForCourse(
     ChaoxingHomeworkCredential cred,
@@ -371,11 +392,15 @@ class ChaoxingHomeworkState {
 class ChaoxingHomeworkNotifier extends Notifier<ChaoxingHomeworkState> {
   late final ChaoxingHomeworkRepository _repo;
   bool _inFlight = false;
+  bool _hasFreshRefresh = false;
+  bool _disposed = false;
 
   ChaoxingHomeworkRepository get repository => _repo;
 
   @override
   ChaoxingHomeworkState build() {
+    _disposed = false;
+    ref.onDispose(() => _disposed = true);
     _repo = ref.read(chaoxingHomeworkRepositoryProvider);
     _hydrateFromCache();
     return const ChaoxingHomeworkState();
@@ -385,6 +410,7 @@ class ChaoxingHomeworkNotifier extends Notifier<ChaoxingHomeworkState> {
     final cached = await _repo.loadCachedSnapshot(
       maxAgeMs: ChaoxingHomeworkRepository.cacheTtlMs * 4,
     );
+    if (_disposed || _hasFreshRefresh) return;
     if (cached != null) {
       state = state.copyWith(snapshot: cached, initialized: true);
     } else {
@@ -399,12 +425,16 @@ class ChaoxingHomeworkNotifier extends Notifier<ChaoxingHomeworkState> {
     state = state.copyWith(isLoading: true);
     try {
       final snap = await _repo.refresh(force: force);
+      if (_disposed) return snap;
+      _hasFreshRefresh = true;
       state = state.copyWith(
         snapshot: snap,
         isLoading: false,
         initialized: true,
       );
-      if (snap.hasItems && snap.error != ChaoxingHomeworkError.needLogin) {
+      if (snap.error != ChaoxingHomeworkError.needLogin &&
+          (snap.hasItems ||
+              (snap.error == ChaoxingHomeworkError.none && !snap.fromCache))) {
         await ref
             .read(chaoxingDashboardProvider.notifier)
             .syncFromNativeHomework(snap.items);
@@ -412,7 +442,7 @@ class ChaoxingHomeworkNotifier extends Notifier<ChaoxingHomeworkState> {
       return snap;
     } finally {
       _inFlight = false;
-      if (state.isLoading) {
+      if (!_disposed && state.isLoading) {
         state = state.copyWith(isLoading: false);
       }
     }

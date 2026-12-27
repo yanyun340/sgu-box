@@ -170,15 +170,23 @@ object LaundryTrackerManager {
                             tasks = tasks.map { it.toMap(now) },
                         )
                     }
+                    val rawId = (input["id"] as? String)?.trim()
                     val machineSn = (input["machineSn"] as? Number)?.toInt() ?: 0
+                    if (isInvalidMachineStart(rawId, machineSn)) {
+                        return OpResult(
+                            ok = false,
+                            errorCode = "INVALID_MACHINE_SN",
+                            tasks = tasks.map { it.toMap(now) },
+                        )
+                    }
                     val kind = (input["kind"] as? String)?.ifBlank { "washer" } ?: "washer"
                     val kindLabel = (input["kindLabel"] as? String)?.ifBlank { "洗衣机" } ?: "洗衣机"
                     val location = (input["location"] as? String).orEmpty()
                     val durationMins = ((input["durationMins"] as? Number)?.toInt() ?: 30).coerceIn(1, 240)
                     val totalMins = ((input["totalMins"] as? Number)?.toInt() ?: durationMins)
                         .coerceAtLeast(durationMins)
-                    val id = (input["id"] as? String)?.takeIf { it.isNotBlank() }
-                        ?: if (machineSn > 0) "sn_$machineSn" else "custom_$now"
+                    val id = rawId?.takeIf { it.isNotEmpty() }
+                        ?: defaultLaundryTaskId(kind, machineSn, now)
 
                     val liveRefreshPre = reminder.liveUpdateSupported || LiquidIslandStore.isLiquidOverlayActive(app)
                     // 先清理已过期的旧任务，避免占满 3 台名额
@@ -186,7 +194,7 @@ object LaundryTrackerManager {
                     for (exp in preCheck.expired) reminder.cancelTask(exp.notificationId)
                     tasks = preCheck.active.toMutableList()
 
-                    val idx = tasks.indexOfFirst { it.id == id || (machineSn > 0 && it.machineSn == machineSn) }
+                    val idx = findExistingLaundryTaskIndex(tasks, id, kind, machineSn)
                     if (idx < 0 && tasks.size >= MAX_LAUNDRY_TRACKERS) {
                         return OpResult(
                             ok = false,
@@ -218,22 +226,23 @@ object LaundryTrackerManager {
 
                 "calibrate" -> {
                     val rawList = input["machines"] as? List<*> ?: emptyList<Any>()
-                    val snapshots = mutableMapOf<Int, LaundryMachineSnapshot>()
+                    val snapshots = mutableListOf<LaundryMachineSnapshot>()
                     for (item in rawList) {
                         val row = item as? Map<*, *> ?: continue
                         val sn = (row["machineSn"] as? Number)?.toInt() ?: continue
                         if (sn <= 0) continue
-                        snapshots[sn] = LaundryMachineSnapshot(
-                            machineSn = sn,
-                            isRunning = row["isRunning"] == true,
-                            isIdle = row["isIdle"] == true,
-                            remainderMins = (row["remainderMins"] as? Number)?.toInt() ?: 0,
+                        val rowKind = (row["kind"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                        snapshots.add(
+                            LaundryMachineSnapshot(
+                                machineSn = sn,
+                                isRunning = row["isRunning"] == true,
+                                isIdle = row["isIdle"] == true,
+                                remainderMins = (row["remainderMins"] as? Number)?.toInt() ?: 0,
+                                kind = rowKind,
+                            ),
                         )
                     }
-                    tasks = tasks.map { task ->
-                        val snap = snapshots[task.machineSn]
-                        if (snap != null) calibrateLaundryTask(task, snap, now) else task
-                    }.toMutableList()
+                    tasks = calibrateLaundryTasks(tasks, snapshots, now).toMutableList()
                 }
 
                 ACTION_EXTEND, "extend" -> {

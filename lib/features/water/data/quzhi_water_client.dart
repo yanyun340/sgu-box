@@ -130,7 +130,13 @@ class QuzhiWaterClient implements WaterProviderClient {
             caseSensitive: false)
         .firstMatch(input);
     if (paramMatch != null) {
-      final extracted = Uri.decodeComponent(paramMatch.group(1)!).trim();
+      final rawParam = paramMatch.group(1)!;
+      String extracted;
+      try {
+        extracted = Uri.decodeComponent(rawParam).trim();
+      } catch (_) {
+        extracted = rawParam.trim();
+      }
       final compact = extracted.replaceAll(':', '').replaceAll('-', '');
       if (RegExp(r'^[0-9A-Fa-f]{12}$').hasMatch(compact)) {
         return _format12HexMac(compact);
@@ -630,19 +636,18 @@ class QuzhiWaterClient implements WaterProviderClient {
         balance: balance,
       );
     }
-    try {
-      final resolved = await resolveDevice(creds, boundIdentifier);
-      return resolved.copyWith(balance: balance);
-    } catch (_) {
-      return WaterDevice(
-        vendor: WaterVendor.quzhi,
-        deviceId: boundIdentifier,
-        imeiOrSn: boundIdentifier,
-        displayName: '已绑定趣智设备',
-        statusDesc: '在线',
+    final normalizedBound = normalizeDeviceInput(boundIdentifier);
+    if (!isFormattedMac(normalizedBound)) {
+      // 历史缓存可能仅保存了非 MAC 的 snCode，无法直接调用 /device/info/mac，
+      // 尝试从近期账单补全，查不到时返回 null 交由控制器保留既有设备缓存并仅刷新余额。
+      final discovered = await _discoverRecentDeviceFromBills(
+        creds,
         balance: balance,
       );
+      return discovered;
     }
+    final resolved = await resolveDevice(creds, normalizedBound);
+    return resolved.copyWith(balance: balance);
   }
 
   @override

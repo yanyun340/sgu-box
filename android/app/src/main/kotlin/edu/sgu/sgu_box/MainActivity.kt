@@ -4,7 +4,9 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.NotificationManager
+import android.appwidget.AppWidgetManager
 import android.content.ComponentName
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -25,8 +27,14 @@ import android.provider.Settings
 import android.webkit.CookieManager
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.lang.ref.WeakReference
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -55,12 +63,25 @@ class MainActivity : FlutterActivity() {
         private const val FALLBACK_LOCATION_MAX_AGE_MS = 10 * 60_000L
         private const val LOCATION_TIMEOUT_MS = 8_000L
 
-        private val SMS_EXPRESS_FILTER = Regex(
-            "取件码|提货码|取货码|取件编号|开箱码|取件密码|开箱密码|货架|驿站|菜鸟|丰巢|兔喜|多多买菜|快递|包裹|自提|待取件"
-        )
-        private val SENSITIVE_EXCLUDE_FILTER = Regex(
-            "验证码|动态码|校验码|动态密码|登录密码|支付密码|交易密码|银行|余额|扣款|转账|尾号"
-        )
+        private val ioExecutor: ExecutorService = ThreadPoolExecutor(
+            2,
+            4,
+            30L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(),
+        ) { runnable ->
+            Thread(runnable, "sgu-box-io").apply { isDaemon = true }
+        }.apply {
+            allowCoreThreadTimeOut(true)
+        }
+    }
+
+    private fun runOnActiveUi(block: () -> Unit) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                runCatching(block)
+            }
+        }
     }
 
     private var pendingSmsPermissionResult: MethodChannel.Result? = null
@@ -108,6 +129,14 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         syncPreferredRefreshRate()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val appCtx = applicationContext
+        ioExecutor.execute {
+            TodayTimetableWidgetProvider.requestUpdate(appCtx)
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -205,7 +234,7 @@ class MainActivity : FlutterActivity() {
                     "requestSmsPermission" -> requestSmsPermission(result)
                     "readRecentSms" -> {
                         val days = call.argument<Int>("days") ?: 7
-                        result.success(readRecentExpressSms(days))
+                        readRecentExpressSmsAsync(days, result)
                     }
                     else -> result.notImplemented()
                 }
@@ -230,6 +259,7 @@ class MainActivity : FlutterActivity() {
                     }
                     "openAppSettings" -> result.success(openAppSettings())
                     "openLiveUpdateSettings" -> result.success(openLiveUpdateSettings())
+                    "pinTodayTimetableWidget" -> result.success(pinTodayTimetableWidget())
                     "hasOverlayPermission" -> result.success(LiquidIslandStore.canDrawOverlays(applicationContext))
                     "openOverlaySettings" -> result.success(openOverlaySettings())
                     "updateIslandConfig" -> {
@@ -262,9 +292,18 @@ class MainActivity : FlutterActivity() {
                             "dismissTestLiveUpdate" -> ClassAutomationManager.ACTION_DISMISS_TEST_LIVE
                             else -> call.method
                         }
+                        val appCtx = applicationContext
+                        val shouldRefreshWidget = call.method == "syncSchedule" || call.method == "refresh"
                         ClassAutomationManager.submit(
-                            applicationContext, action, call.arguments as? Map<*, *> ?: emptyMap<Any, Any>(),
+                            appCtx, action, call.arguments as? Map<*, *> ?: emptyMap<Any, Any>(),
                         ) { status ->
+                            if (shouldRefreshWidget) {
+                                ioExecutor.execute {
+                                    TodayTimetableWidgetProvider.requestUpdate(appCtx)
+                                }
+                                TodayTimetableWidgetProvider.scheduleDeferredUpdate(appCtx)
+                            }
+                            if (isFinishing || isDestroyed) return@submit
                             if (status == null) {
                                 result.error("SCHEDULE", "调度失败", null)
                             } else if (call.method == "sendTestLiveUpdate") {
@@ -290,6 +329,7 @@ class MainActivity : FlutterActivity() {
                         call.method,
                         call.arguments as? Map<*, *> ?: emptyMap<Any, Any>(),
                     ) { op ->
+                        if (isFinishing || isDestroyed) return@submit
                         if (op.ok) {
                             result.success(op.tasks)
                         } else {
@@ -359,16 +399,17 @@ class MainActivity : FlutterActivity() {
             result.error("QR_DECODE_FAILED", "找不到所选照片", null)
             return
         }
-        Thread {
+        val activityRef = WeakReference(this)
+        ioExecutor.execute {
             try {
                 val texts = QuzhiQrDecoder.decodeFile(path)
-                runOnUiThread { result.success(texts) }
+                activityRef.get()?.runOnActiveUi { result.success(texts) }
             } catch (e: Exception) {
-                runOnUiThread {
+                activityRef.get()?.runOnActiveUi {
                     result.error("QR_DECODE_FAILED", e.message ?: "照片解码失败", null)
                 }
             }
-        }.start()
+        }
     }
 
     private fun hasCameraPermission(): Boolean {
@@ -401,6 +442,26 @@ class MainActivity : FlutterActivity() {
             if (opened) return true
         }
         return openAppSettings()
+    }
+
+    /**
+     * 调用系统官方 AppWidgetManager.requestPinAppWidget 唤起「添加到桌面」确认弹窗。
+     * 返回 "requested" 表示系统桌面已受理弹窗请求；"unsupported" 表示当前系统/桌面不支持。
+     */
+    private fun pinTodayTimetableWidget(): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return "unsupported"
+        }
+        val manager = AppWidgetManager.getInstance(this) ?: return "unsupported"
+        val supported = runCatching { manager.isRequestPinAppWidgetSupported }.getOrDefault(false)
+        if (!supported) {
+            return "unsupported"
+        }
+        val provider = ComponentName(this, TodayTimetableWidgetProvider::class.java)
+        val requested = runCatching {
+            manager.requestPinAppWidget(provider, null, null)
+        }.getOrDefault(false)
+        return if (requested) "requested" else "unsupported"
     }
 
     private fun openOverlaySettings(): Boolean {
@@ -735,11 +796,13 @@ class MainActivity : FlutterActivity() {
             return
         }
 
-        Thread {
+        val resolver = applicationContext.contentResolver
+        val activityRef = WeakReference(this)
+        ioExecutor.execute {
             try {
-                val displayName = resolveDocumentName(uri)
-                val bytes = readUriBytesWithLimit(uri, MAX_PICKED_FILE_BYTES)
-                runOnUiThread {
+                val displayName = resolveDocumentName(resolver, uri)
+                val bytes = readUriBytesWithLimit(resolver, uri, MAX_PICKED_FILE_BYTES)
+                activityRef.get()?.runOnActiveUi {
                     if (bytes == null) {
                         callback.error("FILE_TOO_LARGE", "所选文件超过 15 MB，请选择课表文件后重试", null)
                     } else {
@@ -752,16 +815,16 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             } catch (e: Exception) {
-                runOnUiThread {
+                activityRef.get()?.runOnActiveUi {
                     callback.error("READ_FAILED", e.message ?: "读取文件失败", null)
                 }
             }
-        }.start()
+        }
     }
 
-    private fun resolveDocumentName(uri: Uri): String {
+    private fun resolveDocumentName(resolver: ContentResolver, uri: Uri): String {
         try {
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { cursor ->
                     if (cursor.moveToFirst()) {
                         val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -777,8 +840,8 @@ class MainActivity : FlutterActivity() {
         return uri.lastPathSegment?.substringAfterLast('/') ?: "timetable_file"
     }
 
-    private fun readUriBytesWithLimit(uri: Uri, maxBytes: Int): ByteArray? {
-        contentResolver.openInputStream(uri)?.use { input ->
+    private fun readUriBytesWithLimit(resolver: ContentResolver, uri: Uri, maxBytes: Int): ByteArray? {
+        resolver.openInputStream(uri)?.use { input ->
             val out = ByteArrayOutputStream()
             val buffer = ByteArray(16 * 1024)
             var total = 0
@@ -812,8 +875,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun hasNotificationPermission(): Boolean {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (!nm.areNotificationsEnabled()) return false
+        if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) return false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
         return ContextCompat.checkSelfPermission(
             this,
@@ -827,7 +889,7 @@ class MainActivity : FlutterActivity() {
             return
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            result.success(true)
+            result.success(NotificationManagerCompat.from(this).areNotificationsEnabled())
             return
         }
         pendingNotifyPermissionResult?.success(false)
@@ -852,7 +914,8 @@ class MainActivity : FlutterActivity() {
             pendingSmsPermissionResult = null
         } else if (requestCode == REQ_NOTIFICATION_PERMISSION) {
             val granted = grantResults.isNotEmpty() &&
-                grantResults[0] == PackageManager.PERMISSION_GRANTED
+                grantResults[0] == PackageManager.PERMISSION_GRANTED &&
+                NotificationManagerCompat.from(this).areNotificationsEnabled()
             pendingNotifyPermissionResult?.success(granted)
             pendingNotifyPermissionResult = null
         } else if (requestCode == REQ_LOCATION_PERMISSION) {
@@ -862,8 +925,22 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun readRecentExpressSms(days: Int): List<Map<String, Any>> {
-        if (!hasSmsPermission()) return emptyList()
+    private fun readRecentExpressSmsAsync(days: Int, result: MethodChannel.Result) {
+        if (!hasSmsPermission()) {
+            result.success(emptyList<Map<String, Any>>())
+            return
+        }
+        val appContext = applicationContext
+        val activityRef = WeakReference(this)
+        ioExecutor.execute {
+            val items = readRecentExpressSms(appContext, days)
+            activityRef.get()?.runOnActiveUi {
+                result.success(items)
+            }
+        }
+    }
+
+    private fun readRecentExpressSms(appContext: Context, days: Int): List<Map<String, Any>> {
         val safeDays = days.coerceIn(1, 30)
         val cutoff = System.currentTimeMillis() - safeDays.toLong() * 24L * 60L * 60L * 1000L
         val results = mutableListOf<Map<String, Any>>()
@@ -874,15 +951,13 @@ class MainActivity : FlutterActivity() {
         val selectionArgs = arrayOf(cutoff.toString())
 
         try {
-            contentResolver.query(uri, projection, selection, selectionArgs, "date DESC")?.use { cursor ->
+            appContext.contentResolver.query(uri, projection, selection, selectionArgs, "date DESC")?.use { cursor ->
                 val bodyIdx = cursor.getColumnIndex("body")
                 val dateIdx = cursor.getColumnIndex("date")
                 while (cursor.moveToNext() && results.size < 100) {
                     val body = if (bodyIdx >= 0) cursor.getString(bodyIdx).orEmpty().trim() else ""
                     val ts = if (dateIdx >= 0) cursor.getLong(dateIdx) else System.currentTimeMillis()
-                    if (body.length < 6) continue
-                    if (SENSITIVE_EXCLUDE_FILTER.containsMatchIn(body)) continue
-                    if (!SMS_EXPRESS_FILTER.containsMatchIn(body)) continue
+                    if (!PickupMessageFilter.isExpressSmsCandidate(body)) continue
                     results.add(
                         mapOf(
                             "source" to "短信",

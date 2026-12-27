@@ -1,5 +1,13 @@
 import 'dart:convert';
 
+/// 严格校验 URI 是否属于超星学习通官方域名（防止 evilchaoxing.com 与 userInfo 绕过）
+bool isChaoxingHost(Uri uri) {
+  if (uri.scheme != 'http' && uri.scheme != 'https') return false;
+  if (uri.userInfo.isNotEmpty) return false;
+  final host = uri.host.toLowerCase();
+  return host == 'chaoxing.com' || host.endsWith('.chaoxing.com');
+}
+
 /// 学习通作业条目类型
 enum ChaoxingHomeworkKind {
   homework,
@@ -119,8 +127,13 @@ class ChaoxingHomeworkItem {
           '&ut=s'
           '&enc=${Uri.encodeQueryComponent(encTask)}';
     }
-    if (href.startsWith('http')) return href;
-    if (href.startsWith('/')) return 'https://mooc1.chaoxing.com$href';
+    if (href.startsWith('http')) {
+      final uri = Uri.tryParse(href);
+      if (uri != null && isChaoxingHost(uri)) return href;
+    }
+    if (href.startsWith('/') && !href.startsWith('//')) {
+      return 'https://mooc1.chaoxing.com$href';
+    }
     return 'https://mooc1-api.chaoxing.com/mooc-ans/work/stu-work';
   }
 
@@ -139,9 +152,7 @@ class ChaoxingHomeworkItem {
                   ? 'https://mooc1-api.chaoxing.com$rawHref'
                   : ''));
       final uri = Uri.tryParse(resolved);
-      if (uri != null &&
-          (uri.scheme == 'http' || uri.scheme == 'https') &&
-          uri.host.toLowerCase().endsWith('chaoxing.com')) {
+      if (uri != null && isChaoxingHost(uri)) {
         if (effectiveCpi.isNotEmpty &&
             !uri.queryParameters.containsKey('cpi')) {
           return uri.replace(

@@ -107,9 +107,16 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
   static const _syncedAtKey = 'sgu_box_chaoxing_synced_at_v1';
   static const _connectedKey = 'sgu_box_chaoxing_connected_v1';
 
+  Future<void>? _loadFuture;
+  int _mutationEpoch = 0;
+  bool _disposed = false;
+
   @override
   ChaoxingDashboardState build() {
-    _load();
+    _disposed = false;
+    _mutationEpoch = 0;
+    ref.onDispose(() => _disposed = true);
+    _loadFuture = _load();
     return const ChaoxingDashboardState(
       tasks: [],
       notices: [],
@@ -119,8 +126,14 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     );
   }
 
+  Future<void> _ensureLoaded() async {
+    await _loadFuture;
+  }
+
   Future<void> _load() async {
+    final startEpoch = _mutationEpoch;
     final prefs = await SharedPreferences.getInstance();
+    if (_disposed || startEpoch != _mutationEpoch) return;
     final rawTasks = prefs.getString(_tasksKey);
     final rawNotices = prefs.getString(_noticesKey);
     final rawOverrides = prefs.getString(_overridesKey);
@@ -269,6 +282,8 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
 
   /// 学习通 WebView 登录成功后调用：标记已连接并彻底清除所有遗留示例数据
   Future<void> markConnectedAndClearDemo() async {
+    await _ensureLoaded();
+    if (_disposed) return;
     final nextTasks = state.tasks.where((t) => !t.isDemo).toList();
     final nextNotices = state.notices.where((n) => !n.isDemo).toList();
     final changed = !state.isConnected ||
@@ -276,6 +291,7 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
         nextNotices.length != state.notices.length;
     if (!changed) return;
 
+    _mutationEpoch++;
     state = state.copyWith(
       tasks: nextTasks,
       notices: nextNotices,
@@ -286,6 +302,9 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
 
   /// 手动新增一条作业 / 考试 DDL（同时彻底清除任何遗留示例任务与示例通知）
   Future<void> addTask(ChaoxingTask task) async {
+    await _ensureLoaded();
+    if (_disposed) return;
+    _mutationEpoch++;
     final nextTasks = [
       ...state.tasks.where((t) => !t.isDemo),
       task.copyWith(isDemo: false),
@@ -301,6 +320,9 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
 
   /// 手动标记某条 DDL 的完成状态（写入手动覆盖记录，后续同步绝不覆盖）
   Future<void> setTaskManualCompleted(String taskId, bool completed) async {
+    await _ensureLoaded();
+    if (_disposed) return;
+    _mutationEpoch++;
     final nextTasks = state.tasks
         .map((t) => t.id == taskId ? t.copyWith(isCompleted: completed) : t)
         .toList();
@@ -318,6 +340,9 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     String taskId, {
     bool? cloudCompleted,
   }) async {
+    await _ensureLoaded();
+    if (_disposed) return;
+    _mutationEpoch++;
     final nextOverrides = Map<String, bool>.from(state.manualStatusOverrides)
       ..remove(taskId);
     final restoredCompleted = cloudCompleted ?? false;
@@ -336,6 +361,8 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
 
   /// 勾选或取消完成某条 DDL（同时持久化保护手动状态不被学习通刷新覆盖）
   Future<void> toggleTaskCompleted(String taskId) async {
+    await _ensureLoaded();
+    if (_disposed) return;
     ChaoxingTask? target;
     for (final t in state.tasks) {
       if (t.id == taskId) {
@@ -349,6 +376,9 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
 
   /// 删除单条 DDL
   Future<void> removeTask(String taskId) async {
+    await _ensureLoaded();
+    if (_disposed) return;
+    _mutationEpoch++;
     final nextTasks = state.tasks.where((t) => t.id != taskId).toList();
     final nextOverrides = Map<String, bool>.from(state.manualStatusOverrides)
       ..remove(taskId);
@@ -361,6 +391,9 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
 
   /// 新增一条课程通知
   Future<void> addNotice(ChaoxingNotice notice) async {
+    await _ensureLoaded();
+    if (_disposed) return;
+    _mutationEpoch++;
     final nextNotices = [
       notice.copyWith(isDemo: false),
       ...state.notices.where((n) => !n.isDemo),
@@ -376,6 +409,9 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
 
   /// 删除单条课程通知
   Future<void> removeNotice(String noticeId) async {
+    await _ensureLoaded();
+    if (_disposed) return;
+    _mutationEpoch++;
     final nextNotices = state.notices.where((n) => n.id != noticeId).toList();
     state = state.copyWith(notices: nextNotices);
     await _persist();
@@ -383,6 +419,9 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
 
   /// 清除示例数据
   Future<void> clearDemoItems() async {
+    await _ensureLoaded();
+    if (_disposed) return;
+    _mutationEpoch++;
     state = state.copyWith(
       tasks: state.tasks.where((t) => !t.isDemo).toList(),
       notices: state.notices.where((n) => !n.isDemo).toList(),
@@ -392,6 +431,8 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
 
   /// 解析从学习通 WebView 复制或桥接的只读 JSON 数据
   Future<ChaoxingImportResult> importFromWebViewJson(String rawJson) async {
+    await _ensureLoaded();
+    if (_disposed) return const ChaoxingImportResult(error: '状态已释放');
     final trimmed = rawJson.trim();
     if (trimmed.isEmpty) {
       return const ChaoxingImportResult(error: '导入内容为空');
@@ -466,6 +507,7 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
         }
       }
 
+      _mutationEpoch++;
       state = state.copyWith(
         tasks: existingTasks,
         notices: existingNotices,
@@ -492,6 +534,9 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     List<ChaoxingHomeworkItem> items, {
     DateTime? now,
   }) async {
+    await _ensureLoaded();
+    if (_disposed) return;
+    _mutationEpoch++;
     final refNow = now ?? DateTime.now();
     final nativeTitles = items
         .map((e) => e.name.trim())

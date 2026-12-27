@@ -55,7 +55,7 @@ internal class ClassAlarms(private val context: Context) {
     fun reconcile(prefs: SharedPreferences, plan: ClassroomPlan, force: Boolean): Result {
         val precise = exact
         val clock = prefs.getBoolean("alarmClock", false)
-        val old = prefs.getStringSet("alarms", emptySet()).orEmpty().map { it.toLong() }.toSet()
+        val old = prefs.getStringSet("alarms", emptySet()).orEmpty().mapNotNull { it.toLongOrNull() }.toSet()
         val registered = linkedSetOf<Long>()
         val rebuild = force || prefs.getBoolean("exact", false) != precise ||
             prefs.getBoolean("degraded", false)

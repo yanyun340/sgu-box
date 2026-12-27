@@ -32,7 +32,8 @@ class IdentityCodePage extends ConsumerStatefulWidget {
   ConsumerState<IdentityCodePage> createState() => _IdentityCodePageState();
 }
 
-class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
+class _IdentityCodePageState extends ConsumerState<IdentityCodePage>
+    with WidgetsBindingObserver {
   static const _taobaoStationUrl = LaunchService.taobaoStationIdentityCodeUrl;
   static const _mobileUa =
       'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
@@ -47,7 +48,12 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
   late final PageController _pageController;
   final NativeTimetableFilePicker _filePicker =
       const NativeTimetableFilePicker();
+  final Map<CodePlatform, ScrollController> _scrollControllers = {
+    for (final platform in CodePlatform.values) platform: ScrollController(),
+  };
+  Timer? _pickupScrollTimer;
   Timer? _countdownTimer;
+  bool _isVisible = false;
   WebViewController? _cainiaoWebController;
   double _cainiaoProgress = 0;
   bool _cainiaoNeedsLogin = false;
@@ -59,134 +65,229 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
   @override
   void initState() {
     super.initState();
-    final initialIdx = ref.read(identityCodeProvider).selectedIndex;
-    _pageController = PageController(initialPage: initialIdx);
+    WidgetsBinding.instance.addObserver(this);
+    final initialState = ref.read(identityCodeProvider);
+    _pageController = PageController(initialPage: initialState.selectedIndex);
+    _ensureWebViewForPlatform(initialState.current.platform);
+  }
 
-    if (!kIsWeb) {
-      final taobaoController = WebViewController()
-        ..setJavaScriptMode(JavaScriptMode.unrestricted)
-        ..setUserAgent(_mobileUa)
-        ..setNavigationDelegate(
-          NavigationDelegate(
-            onPageStarted: (url) {
-              if (!mounted) return;
-              if (url.contains('login.m.taobao.com') ||
-                  url.contains('login.taobao.com')) {
-                setState(() => _cainiaoNeedsLogin = false);
-              }
-            },
-            onProgress: (p) {
-              if (mounted) setState(() => _cainiaoProgress = p / 100);
-            },
-            onPageFinished: (url) async {
-              if (!mounted) return;
-              if (url.contains('login.m.taobao.com') ||
-                  url.contains('login.taobao.com')) {
-                setState(() => _cainiaoNeedsLogin = false);
-                return;
-              }
-              await _checkCainiaoLoginPrompt();
-            },
-            onNavigationRequest: (req) {
-              final uri = Uri.tryParse(req.url);
-              if (uri == null) return NavigationDecision.navigate;
-              if (uri.scheme != 'http' && uri.scheme != 'https') {
-                return NavigationDecision.prevent;
-              }
-              return NavigationDecision.navigate;
-            },
-          ),
-        );
-      _cainiaoWebController = taobaoController;
-      _initTaobaoWebView(taobaoController);
+  WebViewController? _ensureTaobaoWebController() {
+    if (kIsWeb) return null;
+    final existing = _cainiaoWebController;
+    if (existing != null) return existing;
 
-      final pddController = WebViewController()
-        ..setJavaScriptMode(JavaScriptMode.unrestricted)
-        ..setUserAgent(PddWebViewSession.mobileUserAgent);
-      pddController.setNavigationDelegate(
+    final taobaoController = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setUserAgent(_mobileUa)
+      ..setNavigationDelegate(
         NavigationDelegate(
-          onProgress: (p) {
-            if (mounted) setState(() => _pddProgress = p / 100);
+          onPageStarted: (url) {
+            if (!mounted) return;
+            if (url.contains('login.m.taobao.com') ||
+                url.contains('login.taobao.com')) {
+              setState(() => _cainiaoNeedsLogin = false);
+            }
           },
-          onNavigationRequest: (req) async {
+          onProgress: (p) {
+            if (mounted) setState(() => _cainiaoProgress = p / 100);
+          },
+          onPageFinished: (url) async {
+            if (!mounted) return;
+            if (url.contains('login.m.taobao.com') ||
+                url.contains('login.taobao.com')) {
+              setState(() => _cainiaoNeedsLogin = false);
+              return;
+            }
+            await _checkCainiaoLoginPrompt();
+          },
+          onNavigationRequest: (req) {
             final uri = Uri.tryParse(req.url);
             if (uri == null) return NavigationDecision.navigate;
-            // 阻止拼多多网页里的「打开拼多多APP」或自动唤端脚本打断内置亮码
             if (uri.scheme != 'http' && uri.scheme != 'https') {
-              return NavigationDecision.prevent;
-            }
-
-            final isTargetLogin = PddWebViewSession.isLoginOrVerifyUrl(req.url);
-            final bool hasToken;
-            if (!isTargetLogin || _pddLoginGuard.wasInLoginFlow) {
-              hasToken = await PddWebViewSession.syncCookiesAndFlush(
-                controller: pddController,
-              );
-            } else {
-              hasToken = await PddWebViewSession.syncCookiesAndFlush();
-            }
-
-            final action = _pddLoginGuard.evaluateNavigation(
-              targetUrl: req.url,
-              hasSyncedToken: hasToken,
-            );
-            if (action == PddNavigationAction.redirectToIdentityCode ||
-                action == PddNavigationAction.recoverToIdentityCode) {
-              await pddController.loadRequest(
-                Uri.parse(PddCodeWebViewPage.identityCodeUrl),
-              );
               return NavigationDecision.prevent;
             }
             return NavigationDecision.navigate;
           },
-          onPageFinished: (url) async {
-            if (!mounted) return;
-            if (!PddWebViewSession.isLoginOrVerifyUrl(url)) {
-              await PddWebViewSession.syncCookiesAndFlush(
-                controller: pddController,
-              );
-              await PddWebViewSession.applyHorizontalCodeLayout(pddController);
-              Future<void>.delayed(const Duration(milliseconds: 450), () {
-                if (!mounted) return;
-                PddWebViewSession.applyHorizontalCodeLayout(pddController);
-              });
-            }
-          },
         ),
       );
-      _pddWebController = pddController;
-      _initPddWebView(pddController);
-    }
+    _cainiaoWebController = taobaoController;
+    _initTaobaoWebView(taobaoController);
+    return taobaoController;
+  }
 
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
+  WebViewController? _ensurePddWebController() {
+    if (kIsWeb) return null;
+    final existing = _pddWebController;
+    if (existing != null) return existing;
+
+    final pddController = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setUserAgent(PddWebViewSession.mobileUserAgent);
+    pddController.setNavigationDelegate(
+      NavigationDelegate(
+        onProgress: (p) {
+          if (mounted) setState(() => _pddProgress = p / 100);
+        },
+        onNavigationRequest: (req) async {
+          final uri = Uri.tryParse(req.url);
+          if (uri == null) return NavigationDecision.navigate;
+          // 阻止拼多多网页里的「打开拼多多APP」或自动唤端脚本打断内置亮码
+          if (uri.scheme != 'http' && uri.scheme != 'https') {
+            return NavigationDecision.prevent;
+          }
+          // 忽略子框架/iframe 请求，防止误触发登录守卫状态机或高频同步 Cookie
+          if (!req.isMainFrame) {
+            return NavigationDecision.navigate;
+          }
+
+          final isTargetLogin = PddWebViewSession.isLoginOrVerifyUrl(req.url);
+          final bool hasToken;
+          if (!isTargetLogin || _pddLoginGuard.wasInLoginFlow) {
+            hasToken = await PddWebViewSession.syncCookiesAndFlush(
+              controller: pddController,
+            );
+          } else {
+            hasToken = await PddWebViewSession.syncCookiesAndFlush();
+          }
+
+          final action = _pddLoginGuard.evaluateNavigation(
+            targetUrl: req.url,
+            hasSyncedToken: hasToken,
+          );
+          if (action == PddNavigationAction.redirectToIdentityCode ||
+              action == PddNavigationAction.recoverToIdentityCode) {
+            await pddController.loadRequest(
+              Uri.parse(PddCodeWebViewPage.identityCodeUrl),
+            );
+            return NavigationDecision.prevent;
+          }
+          return NavigationDecision.navigate;
+        },
+        onPageFinished: (url) async {
+          if (!mounted) return;
+          if (!PddWebViewSession.isLoginOrVerifyUrl(url)) {
+            await PddWebViewSession.syncCookiesAndFlush(
+              controller: pddController,
+            );
+            await PddWebViewSession.applyHorizontalCodeLayout(pddController);
+            Future<void>.delayed(const Duration(milliseconds: 450), () {
+              if (!mounted) return;
+              PddWebViewSession.applyHorizontalCodeLayout(pddController);
+            });
+          }
+        },
+      ),
+    );
+    _pddWebController = pddController;
+    _initPddWebView(pddController);
+    return pddController;
+  }
+
+  void _ensureWebViewForPlatform(CodePlatform platform) {
+    if (kIsWeb) return;
+    if (platform == CodePlatform.cainiao) {
+      _ensureTaobaoWebController();
+    } else if (platform == CodePlatform.pinduoduo) {
       final state = ref.read(identityCodeProvider);
-      final platform = state.current.platform;
-      final token = state.tokenFor(platform);
-      if (token == null) return;
-      if (token.shouldRefresh(leadSeconds: 8) &&
-          !state.isLoadingFor(platform)) {
-        ref.read(identityCodeProvider.notifier).refreshDynamicCode(platform);
+      final effective = state.effectiveEntry(state.current);
+      if (!effective.hasValue) {
+        _ensurePddWebController();
       }
-      setState(() {});
-    });
+    }
+  }
+
+  void _syncCountdownTimer(AppLifecycleState? lifecycleState) {
+    final active = _isVisible &&
+        (lifecycleState == null || lifecycleState == AppLifecycleState.resumed);
+    if (active) {
+      _countdownTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        final state = ref.read(identityCodeProvider);
+        final platform = state.current.platform;
+        final token = state.tokenFor(platform);
+        if (token == null) return;
+        if (token.shouldRefresh(leadSeconds: 8) &&
+            !state.isLoadingFor(platform)) {
+          ref
+              .read(identityCodeProvider.notifier)
+              .refreshDynamicCode(platform, isAuto: true);
+        }
+        setState(() {});
+      });
+    } else {
+      _countdownTimer?.cancel();
+      _countdownTimer = null;
+    }
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (!TickerMode.valuesOf(context).enabled && _brightnessBoosted) {
+    _isVisible = TickerMode.valuesOf(context).enabled;
+    _syncCountdownTimer(WidgetsBinding.instance.lifecycleState);
+    if (!_isVisible && _brightnessBoosted) {
       _brightnessBoosted = false;
       _restoreBrightness();
     }
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _syncCountdownTimer(state);
+    if (state == AppLifecycleState.resumed && _isVisible && mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _pickupScrollTimer?.cancel();
     _countdownTimer?.cancel();
     _pageController.dispose();
+    for (final ctrl in _scrollControllers.values) {
+      ctrl.dispose();
+    }
     _restoreBrightness();
     super.dispose();
+  }
+
+  /// 展开「待取快递」后平滑滚动至列表真实底部（含悬浮底栏安全预留），避免底部操作按钮停在底栏背后
+  void _scrollPickupIntoView(CodePlatform platform) {
+    _pickupScrollTimer?.cancel();
+
+    void scrollToExtent(ScrollController ctrl) {
+      if (!mounted || !ctrl.hasClients) return;
+      final target = ctrl.position.maxScrollExtent;
+      if ((target - ctrl.offset).abs() < 1.0) return;
+      final disableAnim = MediaQuery.disableAnimationsOf(context);
+      if (disableAnim) {
+        ctrl.jumpTo(target);
+      } else {
+        ctrl.animateTo(
+          target,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctrl = _scrollControllers[platform];
+      if (ctrl == null || !ctrl.hasClients) return;
+      final initialMax = ctrl.position.maxScrollExtent;
+      scrollToExtent(ctrl);
+
+      // 若展开后因异步状态回写或列表视口延展修正导致 maxScrollExtent 增大，动画结束后补齐至真实底部
+      _pickupScrollTimer = Timer(const Duration(milliseconds: 300), () {
+        if (!mounted || !ctrl.hasClients) return;
+        if (ctrl.position.isScrollingNotifier.value) return;
+        if (ctrl.position.maxScrollExtent > initialMax + 1.0) {
+          scrollToExtent(ctrl);
+        }
+      });
+    });
   }
 
   Future<void> _initTaobaoWebView(WebViewController controller) async {
@@ -228,7 +329,12 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
   }
 
   void _animateToTab(int index) {
-    ref.read(identityCodeProvider.notifier).selectIndex(index);
+    final notifier = ref.read(identityCodeProvider.notifier);
+    notifier.selectIndex(index);
+    final entries = ref.read(identityCodeProvider).entries;
+    if (index >= 0 && index < entries.length) {
+      _ensureWebViewForPlatform(entries[index].platform);
+    }
     if (!_pageController.hasClients) return;
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
     if (disableAnimations) {
@@ -324,500 +430,26 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     );
   }
 
-  void _showPddCredentialSheet() {
-    final state = ref.read(identityCodeProvider);
-    final p = context.palette;
-    final ctrl = TextEditingController();
-    bool saving = false;
-    String? feedback;
-
-    showAppModalBottomSheet<void>(
+  Future<void> _showPddCredentialSheet() async {
+    final openLogin = await showAppModalBottomSheet<bool>(
       context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            return AppBottomSheetScaffold(
-              header: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '拼多多身份码凭证',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        color: p.textPrimary,
-                      ),
-                    ),
-                  ),
-                  if (state.pddConfigured)
-                    TextButton(
-                      onPressed: saving
-                          ? null
-                          : () async {
-                              await ref
-                                  .read(identityCodeProvider.notifier)
-                                  .clearPddCredentials();
-                              if (ctx.mounted) Navigator.pop(ctx);
-                            },
-                      child: const Text(
-                        '清除凭证',
-                        style: TextStyle(color: AppColors.danger),
-                      ),
-                    ),
-                ],
-              ),
-              body: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '推荐直接在软件内用手机号验证码登录自动提取；也可粘贴 Reqable 复制的 cURL 或纯 accesstoken（仅加密保存在本机）。',
-                    style: TextStyle(fontSize: 12.5, color: p.textSecondary),
-                  ),
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.tonalIcon(
-                      onPressed: saving
-                          ? null
-                          : () async {
-                              Navigator.pop(ctx);
-                              await context.push('/pdd-login');
-                              if (mounted) {
-                                await _reloadPddCardToIdentityCode();
-                              }
-                            },
-                      icon: const Icon(Icons.login_rounded, size: 18),
-                      label: const Text('软件内手机号登录（自动获取凭证）'),
-                    ),
-                  ),
-                  if (state.pddConfigured) ...[
-                    const SizedBox(height: 10),
-                    _SavedBadge(text: '当前已加密保存：${state.pddMaskedToken}'),
-                  ],
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: ctrl,
-                    maxLines: 4,
-                    minLines: 2,
-                    onChanged: (_) {
-                      if (feedback != null) {
-                        setModalState(() => feedback = null);
-                      }
-                    },
-                    decoration: InputDecoration(
-                      labelText: '粘贴 cURL 或 AccessToken',
-                      hintText:
-                          "curl -X POST 'https://mobile.yangkeduo.com/...' -H 'accesstoken: ...'",
-                      alignLabelWithHint: true,
-                      errorText: feedback,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton.icon(
-                      onPressed: saving
-                          ? null
-                          : () async {
-                              final clip =
-                                  await Clipboard.getData('text/plain');
-                              final text = clip?.text?.trim() ?? '';
-                              if (text.isNotEmpty) {
-                                ctrl.text = text;
-                                if (feedback != null) {
-                                  setModalState(() => feedback = null);
-                                }
-                              }
-                            },
-                      icon: const Icon(Icons.content_paste_rounded, size: 16),
-                      label: const Text('从剪贴板粘贴'),
-                    ),
-                  ),
-                ],
-              ),
-              footer: SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: saving
-                      ? null
-                      : () async {
-                          if (ctrl.text.trim().isEmpty) {
-                            setModalState(
-                              () => feedback = '请先粘贴 cURL 或 AccessToken',
-                            );
-                            return;
-                          }
-                          setModalState(() {
-                            saving = true;
-                            feedback = null;
-                          });
-                          final res = await ref
-                              .read(identityCodeProvider.notifier)
-                              .savePddRawCredentials(ctrl.text);
-                          if (!ctx.mounted) return;
-                          if (res.ok) {
-                            Navigator.pop(ctx);
-                            _showSnack(res.message);
-                          } else {
-                            setModalState(() {
-                              saving = false;
-                              feedback = res.message;
-                            });
-                          }
-                        },
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                  ),
-                  child: saving
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Text('保存并立即获取身份码'),
-                ),
-              ),
-            );
-          },
-        );
-      },
+      builder: (_) => _PddCredentialSheet(onShowSnack: _showSnack),
     );
+    if (openLogin == true && mounted) {
+      await context.push('/pdd-login');
+      if (mounted) {
+        await _reloadPddCardToIdentityCode();
+      }
+    }
   }
 
-  void _showTuxiCredentialSheet() {
-    final state = ref.read(identityCodeProvider);
-    final p = context.palette;
-    final ctrl = TextEditingController();
-    bool saving = false;
-    bool importingFile = false;
-    String? feedback;
-    String? statusNote;
-    TuxiCredentials? previewCreds;
-
-    void refreshPreview(String raw) {
-      final parsed = TuxiCredentials.parseFromRawInput(raw);
-      previewCreds = parsed.isValid ? parsed : null;
-    }
-
-    showAppModalBottomSheet<void>(
+  Future<void> _showTuxiCredentialSheet() async {
+    await showAppModalBottomSheet<void>(
       context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            return AppBottomSheetScaffold(
-              header: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '兔喜凭证提取助手',
-                      style: TextStyle(
-                        fontSize: 17.5,
-                        fontWeight: FontWeight.w700,
-                        color: p.textPrimary,
-                      ),
-                    ),
-                  ),
-                  if (state.tuxiConfigured)
-                    TextButton(
-                      onPressed: saving
-                          ? null
-                          : () async {
-                              await ref
-                                  .read(identityCodeProvider.notifier)
-                                  .clearTuxiCredentials();
-                              if (ctx.mounted) Navigator.pop(ctx);
-                            },
-                      child: const Text(
-                        '清除',
-                        style: TextStyle(color: AppColors.danger),
-                      ),
-                    ),
-                ],
-              ),
-              body: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '1. 复制过滤域名并在抓包工具中捕获「兔喜生活」身份码页请求：',
-                    style: TextStyle(fontSize: 12, color: p.textSecondary),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      ActionChip(
-                        avatar: Icon(
-                          Icons.copy_rounded,
-                          size: 15,
-                          color: p.primary,
-                        ),
-                        label: const Text(
-                          TuxiCredentials.captureFilterHost,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontFamily: 'monospace',
-                          ),
-                        ),
-                        onPressed: () async {
-                          await Clipboard.setData(
-                            const ClipboardData(
-                              text: TuxiCredentials.captureFilterHost,
-                            ),
-                          );
-                          if (!ctx.mounted) return;
-                          setModalState(() {
-                            feedback = null;
-                            statusNote =
-                                '已复制过滤域名 ${TuxiCredentials.captureFilterHost}，请粘贴到抓包工具过滤栏';
-                          });
-                        },
-                      ),
-                      ActionChip(
-                        avatar: const Icon(
-                          Icons.chat_bubble_outline_rounded,
-                          size: 15,
-                        ),
-                        label: const Text('微信兔喜', style: TextStyle(fontSize: 12)),
-                        onPressed: () => LaunchService.openTuxiWeChat(context),
-                      ),
-                      ActionChip(
-                        avatar: const Icon(Icons.flash_on_rounded, size: 15),
-                        label: const Text('支付宝兔喜', style: TextStyle(fontSize: 12)),
-                        onPressed: () => LaunchService.openTuxiAlipay(context),
-                      ),
-                    ],
-                  ),
-                  if (statusNote != null) ...[
-                    const SizedBox(height: 8),
-                    _SavedBadge(text: statusNote!),
-                  ],
-                  const SizedBox(height: 12),
-                  Text(
-                    '2. 剪贴板一键识别或导入 .har / .txt 抓包文件（支持 cURL / Raw HTTP / HAR / JSON）：',
-                    style: TextStyle(fontSize: 12, color: p.textSecondary),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.tonalIcon(
-                          onPressed: saving || importingFile
-                              ? null
-                              : () async {
-                                  final clip =
-                                      await Clipboard.getData('text/plain');
-                                  final text = clip?.text?.trim() ?? '';
-                                  if (text.isEmpty) {
-                                    setModalState(() {
-                                      statusNote = null;
-                                      feedback = '剪贴板为空，请先复制抓包请求';
-                                    });
-                                    return;
-                                  }
-                                  if (text == TuxiCredentials.captureFilterHost) {
-                                    setModalState(() {
-                                      statusNote = null;
-                                      feedback =
-                                          '剪贴板当前是过滤域名，请先在抓包工具复制 getSignCode 的 cURL 或报文';
-                                    });
-                                    return;
-                                  }
-                                  final parsed =
-                                      TuxiCredentials.parseFromRawInput(text);
-                                  setModalState(() {
-                                    statusNote = null;
-                                    if (parsed.isValid) {
-                                      ctrl.text = text.length > 4000
-                                          ? jsonEncode({
-                                              'unionId': parsed.unionId,
-                                              if (parsed
-                                                  .smallUnionId.isNotEmpty)
-                                                'x-small-unionid':
-                                                    parsed.smallUnionId,
-                                              if (parsed.userAgent.isNotEmpty)
-                                                'userAgent': parsed.userAgent,
-                                            })
-                                          : text;
-                                      previewCreds = parsed;
-                                      feedback = null;
-                                    } else {
-                                      previewCreds = null;
-                                      feedback =
-                                          '未在剪贴板中识别到有效 unionId，请复制完整的 getSignCode 请求';
-                                    }
-                                  });
-                                },
-                          icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
-                          label: const Text('识别剪贴板'),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: saving || importingFile
-                              ? null
-                              : () async {
-                                  setModalState(() {
-                                    importingFile = true;
-                                    feedback = null;
-                                    statusNote = null;
-                                  });
-                                  try {
-                                    final picked = await _filePicker.pickFile(
-                                      allowedExtensions: const [
-                                        'har',
-                                        'json',
-                                        'txt',
-                                        'log',
-                                      ],
-                                    );
-                                    if (picked == null) return;
-                                    final content = utf8.decode(
-                                      picked.bytes,
-                                      allowMalformed: true,
-                                    );
-                                    final parsed =
-                                        TuxiCredentials.parseFromRawInput(
-                                      content,
-                                    );
-                                    if (!ctx.mounted) return;
-                                    if (parsed.isValid) {
-                                      ctrl.text = content.length > 4000
-                                          ? jsonEncode({
-                                              'unionId': parsed.unionId,
-                                              if (parsed
-                                                  .smallUnionId.isNotEmpty)
-                                                'x-small-unionid':
-                                                    parsed.smallUnionId,
-                                              if (parsed.userAgent.isNotEmpty)
-                                                'userAgent': parsed.userAgent,
-                                            })
-                                          : content;
-                                      setModalState(() {
-                                        previewCreds = parsed;
-                                        feedback = null;
-                                      });
-                                    } else {
-                                      setModalState(() {
-                                        previewCreds = null;
-                                        feedback =
-                                            '文件「${picked.name}」中未找到 getSignCode / unionId';
-                                      });
-                                    }
-                                  } catch (e) {
-                                    if (ctx.mounted) {
-                                      setModalState(
-                                        () => feedback = e.toString(),
-                                      );
-                                    }
-                                  } finally {
-                                    if (ctx.mounted) {
-                                      setModalState(
-                                        () => importingFile = false,
-                                      );
-                                    }
-                                  }
-                                },
-                          icon: importingFile
-                              ? const SizedBox(
-                                  width: 14,
-                                  height: 14,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.file_open_outlined, size: 16),
-                          label: const Text('导入 .har/.txt'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (previewCreds != null) ...[
-                    const SizedBox(height: 10),
-                    _SavedBadge(
-                      text:
-                          '已解析（${previewCreds!.detectedFormat}）：${previewCreds!.maskedUnionId}'
-                          '${previewCreds!.smallUnionId.isNotEmpty ? ' · 含 x-small-unionid' : ''}',
-                    ),
-                  ] else if (state.tuxiConfigured) ...[
-                    const SizedBox(height: 10),
-                    _SavedBadge(text: '当前已绑定：${state.tuxiMaskedUnionId}'),
-                  ],
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: ctrl,
-                    maxLines: 3,
-                    minLines: 2,
-                    onChanged: (v) {
-                      setModalState(() {
-                        feedback = null;
-                        statusNote = null;
-                        refreshPreview(v);
-                      });
-                    },
-                    decoration: InputDecoration(
-                      labelText: '或手动粘贴 cURL / Raw HTTP / unionId',
-                      alignLabelWithHint: true,
-                      errorText: feedback,
-                    ),
-                  ),
-                ],
-              ),
-              footer: SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: saving
-                      ? null
-                      : () async {
-                          if (ctrl.text.trim().isEmpty) {
-                            setModalState(
-                              () => feedback = '请先识别剪贴板、导入抓包文件或粘贴内容',
-                            );
-                            return;
-                          }
-                          setModalState(() {
-                            saving = true;
-                            feedback = null;
-                          });
-                          final res = await ref
-                              .read(identityCodeProvider.notifier)
-                              .saveTuxiRawCredentials(ctrl.text);
-                          if (!ctx.mounted) return;
-                          if (res.ok) {
-                            Navigator.pop(ctx);
-                            _showSnack(res.message);
-                          } else {
-                            setModalState(() {
-                              saving = false;
-                              feedback = res.message;
-                            });
-                          }
-                        },
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                  ),
-                  child: saving
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Text('保存并获取动态码'),
-                ),
-              ),
-            );
-          },
-        );
-      },
+      builder: (_) => _TuxiCredentialSheet(
+        filePicker: _filePicker,
+        onShowSnack: _showSnack,
+      ),
     );
   }
 
@@ -946,8 +578,12 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
               ),
               itemCount: state.entries.length,
               onPageChanged: (index) {
-                if (ref.read(identityCodeProvider).selectedIndex != index) {
+                final cur = ref.read(identityCodeProvider);
+                if (cur.selectedIndex != index) {
                   notifier.selectIndex(index);
+                }
+                if (index >= 0 && index < cur.entries.length) {
+                  _ensureWebViewForPlatform(cur.entries[index].platform);
                 }
               },
               itemBuilder: (context, index) {
@@ -1009,11 +645,12 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     }
 
     return ListView(
+      controller: _scrollControllers[platform],
       padding: EdgeInsets.fromLTRB(
         12,
         2,
         12,
-        TelegramFloatingNavBar.totalBottomInset(context),
+        TelegramFloatingNavBar.totalBottomInset(context, extra: 28),
       ),
       children: [
         card,
@@ -1023,9 +660,16 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
           effective: effective,
         ),
         const SizedBox(height: 12),
-        const PickupCodesCard(
+        PickupCodesCard(
           collapsible: true,
           initiallyExpanded: false,
+          onExpandedChanged: (expanded) {
+            if (expanded) {
+              _scrollPickupIntoView(platform);
+            } else {
+              _pickupScrollTimer?.cancel();
+            }
+          },
         ),
       ],
     );
@@ -1193,7 +837,8 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     required AppSurfacePalette p,
     bool compact = false,
   }) {
-    if (kIsWeb || _cainiaoWebController == null) {
+    final controller = _ensureTaobaoWebController();
+    if (kIsWeb || controller == null) {
       return Container(
         alignment: Alignment.center,
         padding: const EdgeInsets.all(20),
@@ -1211,7 +856,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     return ClipRRect(
       borderRadius: BorderRadius.circular(18),
       child: Container(
-        color: Colors.white,
+        color: context.isDark ? p.surface : Colors.white,
         child: Stack(
           children: [
             Column(
@@ -1225,7 +870,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
                   ),
                 Expanded(
                   child: WebViewWidget(
-                    controller: _cainiaoWebController!,
+                    controller: controller,
                     gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
                       Factory<VerticalDragGestureRecognizer>(
                         () => VerticalDragGestureRecognizer(),
@@ -1238,18 +883,20 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
             if (_cainiaoNeedsLogin)
               Positioned.fill(
                 child: Container(
-                  color: Colors.white.withValues(alpha: 0.96),
+                  color: context.isDark
+                      ? p.surface.withValues(alpha: 0.96)
+                      : Colors.white.withValues(alpha: 0.96),
                   padding: EdgeInsets.all(compact ? 14 : 20),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Text(
+                      Text(
                         '登录淘宝后展示驿站身份码',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 14.5,
                           fontWeight: FontWeight.w700,
-                          color: Color(0xFF141824),
+                          color: p.textPrimary,
                         ),
                       ),
                       const SizedBox(height: 14),
@@ -1306,7 +953,8 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
   }
 
   Widget _buildPddWebStage({required AppSurfacePalette p}) {
-    if (kIsWeb || _pddWebController == null) {
+    final controller = _ensurePddWebController();
+    if (kIsWeb || controller == null) {
       return Container(
         alignment: Alignment.center,
         padding: const EdgeInsets.all(20),
@@ -1324,7 +972,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     return ClipRRect(
       borderRadius: BorderRadius.circular(18),
       child: Container(
-        color: Colors.white,
+        color: context.isDark ? p.surface : Colors.white,
         child: Column(
           children: [
             if (_pddProgress < 1.0)
@@ -1336,7 +984,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
               ),
             Expanded(
               child: WebViewWidget(
-                controller: _pddWebController!,
+                controller: controller,
                 gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
                   Factory<VerticalDragGestureRecognizer>(
                     () => VerticalDragGestureRecognizer(),
@@ -1394,57 +1042,55 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF111113) : p.canvas,
+        color: isDark ? p.surfaceMuted : p.canvas,
         borderRadius: BorderRadius.circular(18),
       ),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
-            width: 50,
-            height: 50,
+            width: 52,
+            height: 52,
             decoration: BoxDecoration(
               color: isDark ? const Color(0xFF102A43) : const Color(0xFFE0F2FE),
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(15),
             ),
             child: const Icon(
               Icons.qr_code_2_rounded,
-              size: 26,
+              size: 27,
               color: Color(0xFF0EA5E9),
             ),
           ),
           const SizedBox(height: 14),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: () => LaunchService.openTuxiAlipay(context),
-                  icon: const Icon(Icons.flash_on_rounded, size: 17),
-                  label: const Text('支付宝直达'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: FilledButton.tonalIcon(
-                  onPressed: () => LaunchService.openTuxiWeChat(context),
-                  icon: const Icon(Icons.chat_bubble_outline_rounded, size: 16),
-                  label: const Text('微信直达'),
-                ),
-              ),
-            ],
+          Text(
+            configured ? '兔喜动态身份码暂未刷新' : '使用兔喜身份码',
+            style: TextStyle(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w700,
+              color: p.textPrimary,
+            ),
           ),
-          const SizedBox(height: 10),
-          TextButton.icon(
+          const SizedBox(height: 6),
+          Text(
+            '可通过下方直达支付宝/微信兔喜亮码，或绑定凭证在应用内生成实时动态码',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 12.5,
+              height: 1.45,
+              color: p.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
             onPressed: _showTuxiCredentialSheet,
-            icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
-            label: Text(
-              configured ? '凭证提取助手 / 刷新动态码' : '内置动态码（凭证提取助手）',
-              style: const TextStyle(fontSize: 12.5),
+            icon: const Icon(Icons.auto_fix_high_rounded, size: 17),
+            label: Text(configured ? '更新凭证 / 重试刷新' : '绑定内置动态码'),
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
             ),
           ),
           if (error != null) ...[
-            const SizedBox(height: 4),
+            const SizedBox(height: 8),
             Text(
               error,
               maxLines: 2,
@@ -1469,17 +1115,16 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
       p: p,
       dotColor: rawEntry.dotColor,
       title: rawEntry.title,
-      trailing: TextButton(
-        onPressed: _showTuxiCredentialSheet,
-        style: TextButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          minimumSize: const Size(40, 36),
-        ),
-        child: Text(
-          configured ? '凭证' : '提取助手',
-          style: const TextStyle(fontSize: 13.5),
-        ),
-      ),
+      trailing: configured
+          ? TextButton(
+              onPressed: _showTuxiCredentialSheet,
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                minimumSize: const Size(40, 36),
+              ),
+              child: const Text('凭证', style: TextStyle(fontSize: 13.5)),
+            )
+          : null,
       stage: _buildTuxiQuickStage(
         p: p,
         configured: configured,
@@ -1488,7 +1133,7 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     );
   }
 
-  /// 统一底部双操作按钮：左「放大亮码」+ 右「原 App 直达」
+  /// 统一底部双操作按钮：左「放大亮码」+ 右「原 App 直达」（兔喜未绑定时提供支付宝/微信双直达）
   Widget _buildUnifiedActionRow({
     required IdentityCodeEntry rawEntry,
     required IdentityCodeEntry effective,
@@ -1534,25 +1179,21 @@ class _IdentityCodePageState extends ConsumerState<IdentityCodePage> {
     return Row(
       children: [
         Expanded(
-          child: FilledButton.tonalIcon(
+          child: FilledButton.icon(
             onPressed: () => LaunchService.openTuxiAlipay(context),
             icon: const Icon(Icons.flash_on_rounded, size: 18),
             label: const Text('支付宝兔喜'),
-            style: FilledButton.styleFrom(
-              backgroundColor: p.surface,
-              foregroundColor: p.textPrimary,
-            ),
           ),
         ),
         const SizedBox(width: 12),
         Expanded(
           child: FilledButton.tonalIcon(
-            onPressed: _showTuxiCredentialSheet,
-            icon: const Icon(Icons.auto_fix_high_rounded, size: 17),
-            label: const Text('凭证提取助手'),
+            onPressed: () => LaunchService.openTuxiWeChat(context),
+            icon: const Icon(Icons.chat_bubble_outline_rounded, size: 17),
+            label: const Text('微信兔喜'),
             style: FilledButton.styleFrom(
               backgroundColor: p.surface,
-              foregroundColor: p.primary,
+              foregroundColor: p.textPrimary,
             ),
           ),
         ),
@@ -2012,6 +1653,493 @@ class _FullScreenCodePageState extends State<_FullScreenCodePage> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PddCredentialSheet extends ConsumerStatefulWidget {
+  const _PddCredentialSheet({required this.onShowSnack});
+
+  final ValueChanged<String> onShowSnack;
+
+  @override
+  ConsumerState<_PddCredentialSheet> createState() =>
+      _PddCredentialSheetState();
+}
+
+class _PddCredentialSheetState extends ConsumerState<_PddCredentialSheet> {
+  final TextEditingController _ctrl = TextEditingController();
+  bool _saving = false;
+  String? _feedback;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(identityCodeProvider);
+    final p = context.palette;
+    return AppBottomSheetScaffold(
+      header: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '拼多多身份码凭证',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                color: p.textPrimary,
+              ),
+            ),
+          ),
+          if (state.pddConfigured)
+            TextButton(
+              onPressed: _saving
+                  ? null
+                  : () async {
+                      await ref
+                          .read(identityCodeProvider.notifier)
+                          .clearPddCredentials();
+                      if (context.mounted) Navigator.pop(context);
+                    },
+              child: const Text(
+                '清除凭证',
+                style: TextStyle(color: AppColors.danger),
+              ),
+            ),
+        ],
+      ),
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '推荐直接在软件内用手机号验证码登录自动提取；也可粘贴 Reqable 复制的 cURL 或纯 accesstoken（仅加密保存在本机）。',
+            style: TextStyle(fontSize: 12.5, color: p.textSecondary),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.tonalIcon(
+              onPressed: _saving ? null : () => Navigator.pop(context, true),
+              icon: const Icon(Icons.login_rounded, size: 18),
+              label: const Text('软件内手机号登录（自动获取凭证）'),
+            ),
+          ),
+          if (state.pddConfigured) ...[
+            const SizedBox(height: 10),
+            _SavedBadge(text: '当前已加密保存：${state.pddMaskedToken}'),
+          ],
+          const SizedBox(height: 12),
+          TextField(
+            controller: _ctrl,
+            maxLines: 4,
+            minLines: 2,
+            onChanged: (_) {
+              if (_feedback != null) {
+                setState(() => _feedback = null);
+              }
+            },
+            decoration: InputDecoration(
+              labelText: '粘贴 cURL 或 AccessToken',
+              hintText:
+                  "curl -X POST 'https://mobile.yangkeduo.com/...' -H 'accesstoken: ...'",
+              alignLabelWithHint: true,
+              errorText: _feedback,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: _saving
+                  ? null
+                  : () async {
+                      final clip = await Clipboard.getData('text/plain');
+                      final text = clip?.text?.trim() ?? '';
+                      if (!mounted) return;
+                      if (text.isNotEmpty) {
+                        _ctrl.text = text;
+                        if (_feedback != null) {
+                          setState(() => _feedback = null);
+                        }
+                      }
+                    },
+              icon: const Icon(Icons.content_paste_rounded, size: 16),
+              label: const Text('从剪贴板粘贴'),
+            ),
+          ),
+        ],
+      ),
+      footer: SizedBox(
+        width: double.infinity,
+        child: FilledButton(
+          onPressed: _saving
+              ? null
+              : () async {
+                  if (_ctrl.text.trim().isEmpty) {
+                    setState(() => _feedback = '请先粘贴 cURL 或 AccessToken');
+                    return;
+                  }
+                  setState(() {
+                    _saving = true;
+                    _feedback = null;
+                  });
+                  final res = await ref
+                      .read(identityCodeProvider.notifier)
+                      .savePddRawCredentials(_ctrl.text);
+                  if (!context.mounted) return;
+                  if (res.ok) {
+                    Navigator.pop(context);
+                    widget.onShowSnack(res.message);
+                  } else {
+                    setState(() {
+                      _saving = false;
+                      _feedback = res.message;
+                    });
+                  }
+                },
+          style: FilledButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+          ),
+          child: _saving
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Text('保存并立即获取身份码'),
+        ),
+      ),
+    );
+  }
+}
+
+class _TuxiCredentialSheet extends ConsumerStatefulWidget {
+  const _TuxiCredentialSheet({
+    required this.filePicker,
+    required this.onShowSnack,
+  });
+
+  final NativeTimetableFilePicker filePicker;
+  final ValueChanged<String> onShowSnack;
+
+  @override
+  ConsumerState<_TuxiCredentialSheet> createState() =>
+      _TuxiCredentialSheetState();
+}
+
+class _TuxiCredentialSheetState extends ConsumerState<_TuxiCredentialSheet> {
+  final TextEditingController _ctrl = TextEditingController();
+  bool _saving = false;
+  bool _importingFile = false;
+  String? _feedback;
+  String? _statusNote;
+  TuxiCredentials? _previewCreds;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _refreshPreview(String raw) {
+    final parsed = TuxiCredentials.parseFromRawInput(raw);
+    _previewCreds = parsed.isValid ? parsed : null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(identityCodeProvider);
+    final p = context.palette;
+    return AppBottomSheetScaffold(
+      header: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '兔喜凭证提取助手',
+              style: TextStyle(
+                fontSize: 17.5,
+                fontWeight: FontWeight.w700,
+                color: p.textPrimary,
+              ),
+            ),
+          ),
+          if (state.tuxiConfigured)
+            TextButton(
+              onPressed: _saving
+                  ? null
+                  : () async {
+                      await ref
+                          .read(identityCodeProvider.notifier)
+                          .clearTuxiCredentials();
+                      if (context.mounted) Navigator.pop(context);
+                    },
+              child: const Text(
+                '清除',
+                style: TextStyle(color: AppColors.danger),
+              ),
+            ),
+        ],
+      ),
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '1. 复制过滤域名并在抓包工具中捕获「兔喜生活」身份码页请求：',
+            style: TextStyle(fontSize: 12, color: p.textSecondary),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ActionChip(
+                avatar: Icon(Icons.copy_rounded, size: 15, color: p.primary),
+                label: const Text(
+                  TuxiCredentials.captureFilterHost,
+                  style: TextStyle(fontSize: 12, fontFamily: 'monospace'),
+                ),
+                onPressed: () async {
+                  await Clipboard.setData(
+                    const ClipboardData(
+                      text: TuxiCredentials.captureFilterHost,
+                    ),
+                  );
+                  if (!mounted) return;
+                  setState(() {
+                    _feedback = null;
+                    _statusNote =
+                        '已复制过滤域名 ${TuxiCredentials.captureFilterHost}，请粘贴到抓包工具过滤栏';
+                  });
+                },
+              ),
+              ActionChip(
+                avatar: const Icon(Icons.chat_bubble_outline_rounded, size: 15),
+                label: const Text('微信兔喜', style: TextStyle(fontSize: 12)),
+                onPressed: () => LaunchService.openTuxiWeChat(context),
+              ),
+              ActionChip(
+                avatar: const Icon(Icons.flash_on_rounded, size: 15),
+                label: const Text('支付宝兔喜', style: TextStyle(fontSize: 12)),
+                onPressed: () => LaunchService.openTuxiAlipay(context),
+              ),
+            ],
+          ),
+          if (_statusNote != null) ...[
+            const SizedBox(height: 8),
+            _SavedBadge(text: _statusNote!),
+          ],
+          const SizedBox(height: 12),
+          Text(
+            '2. 剪贴板一键识别或导入 .har / .txt 抓包文件（支持 cURL / Raw HTTP / HAR / JSON）：',
+            style: TextStyle(fontSize: 12, color: p.textSecondary),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  onPressed: _saving || _importingFile
+                      ? null
+                      : () async {
+                          final clip = await Clipboard.getData('text/plain');
+                          final text = clip?.text?.trim() ?? '';
+                          if (!mounted) return;
+                          if (text.isEmpty) {
+                            setState(() {
+                              _statusNote = null;
+                              _feedback = '剪贴板为空，请先复制抓包请求';
+                            });
+                            return;
+                          }
+                          if (text == TuxiCredentials.captureFilterHost) {
+                            setState(() {
+                              _statusNote = null;
+                              _feedback =
+                                  '剪贴板当前是过滤域名，请先在抓包工具复制 getSignCode 的 cURL 或报文';
+                            });
+                            return;
+                          }
+                          final parsed =
+                              TuxiCredentials.parseFromRawInput(text);
+                          setState(() {
+                            _statusNote = null;
+                            if (parsed.isValid) {
+                              _ctrl.text = text.length > 4000
+                                  ? jsonEncode({
+                                      'unionId': parsed.unionId,
+                                      if (parsed.smallUnionId.isNotEmpty)
+                                        'x-small-unionid': parsed.smallUnionId,
+                                      if (parsed.userAgent.isNotEmpty)
+                                        'userAgent': parsed.userAgent,
+                                    })
+                                  : text;
+                              _previewCreds = parsed;
+                              _feedback = null;
+                            } else {
+                              _previewCreds = null;
+                              _feedback =
+                                  '未在剪贴板中识别到有效 unionId，请复制完整的 getSignCode 请求';
+                            }
+                          });
+                        },
+                  icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
+                  label: const Text('识别剪贴板'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _saving || _importingFile
+                      ? null
+                      : () async {
+                          setState(() {
+                            _importingFile = true;
+                            _feedback = null;
+                            _statusNote = null;
+                          });
+                          try {
+                            final picked = await widget.filePicker.pickFile(
+                              allowedExtensions: const [
+                                'har',
+                                'json',
+                                'txt',
+                                'log',
+                              ],
+                            );
+                            if (picked == null) return;
+                            final content = utf8.decode(
+                              picked.bytes,
+                              allowMalformed: true,
+                            );
+                            final parsed =
+                                TuxiCredentials.parseFromRawInput(content);
+                            if (!mounted) return;
+                            if (parsed.isValid) {
+                              _ctrl.text = content.length > 4000
+                                  ? jsonEncode({
+                                      'unionId': parsed.unionId,
+                                      if (parsed.smallUnionId.isNotEmpty)
+                                        'x-small-unionid': parsed.smallUnionId,
+                                      if (parsed.userAgent.isNotEmpty)
+                                        'userAgent': parsed.userAgent,
+                                    })
+                                  : content;
+                              setState(() {
+                                _previewCreds = parsed;
+                                _feedback = null;
+                              });
+                            } else {
+                              setState(() {
+                                _previewCreds = null;
+                                _feedback =
+                                    '文件「${picked.name}」中未找到 getSignCode / unionId';
+                              });
+                            }
+                          } catch (e) {
+                            if (mounted) {
+                              setState(() => _feedback = e.toString());
+                            }
+                          } finally {
+                            if (mounted) {
+                              setState(() => _importingFile = false);
+                            }
+                          }
+                        },
+                  icon: _importingFile
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.file_open_outlined, size: 16),
+                  label: const Text('导入 .har/.txt'),
+                ),
+              ),
+            ],
+          ),
+          if (_previewCreds != null) ...[
+            const SizedBox(height: 10),
+            _SavedBadge(
+              text:
+                  '已解析（${_previewCreds!.detectedFormat}）：${_previewCreds!.maskedUnionId}'
+                  '${_previewCreds!.smallUnionId.isNotEmpty ? ' · 含 x-small-unionid' : ''}',
+            ),
+          ] else if (state.tuxiConfigured) ...[
+            const SizedBox(height: 10),
+            _SavedBadge(text: '当前已绑定：${state.tuxiMaskedUnionId}'),
+          ],
+          const SizedBox(height: 10),
+          TextField(
+            controller: _ctrl,
+            maxLines: 3,
+            minLines: 2,
+            onChanged: (v) {
+              setState(() {
+                _feedback = null;
+                _statusNote = null;
+                _refreshPreview(v);
+              });
+            },
+            decoration: InputDecoration(
+              labelText: '或手动粘贴 cURL / Raw HTTP / unionId',
+              alignLabelWithHint: true,
+              errorText: _feedback,
+            ),
+          ),
+        ],
+      ),
+      footer: SizedBox(
+        width: double.infinity,
+        child: FilledButton(
+          onPressed: _saving
+              ? null
+              : () async {
+                  if (_ctrl.text.trim().isEmpty) {
+                    setState(() => _feedback = '请先识别剪贴板、导入抓包文件或粘贴内容');
+                    return;
+                  }
+                  setState(() {
+                    _saving = true;
+                    _feedback = null;
+                  });
+                  final res = await ref
+                      .read(identityCodeProvider.notifier)
+                      .saveTuxiRawCredentials(_ctrl.text);
+                  if (!context.mounted) return;
+                  if (res.ok) {
+                    Navigator.pop(context);
+                    widget.onShowSnack(res.message);
+                  } else {
+                    setState(() {
+                      _saving = false;
+                      _feedback = res.message;
+                    });
+                  }
+                },
+          style: FilledButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+          ),
+          child: _saving
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Text('保存并获取动态码'),
         ),
       ),
     );

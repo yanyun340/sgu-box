@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'pickup_collector_service.dart';
@@ -126,7 +127,7 @@ class PickupCodeExtractor {
   );
 
   static final _sensitiveExcludeRegex = RegExp(
-    r'验证码|动态码|校验码|动态密码|登录密码|支付密码|交易密码|银行|余额|扣款|转账|尾号',
+    r'验证码|动态码|校验码|动态密码|登录密码|支付密码|交易密码|银行|余额|扣款|转账|信用卡|储蓄卡|借记卡|银行卡尾号|(?:信用卡|储蓄卡|借记卡|账户)尾号|尾号\s*\d{4}\s*的?(?:银行卡|信用卡|储蓄卡|借记卡|账户)',
   );
 
   /// 匹配关键词后的取件码段落（支持多个取件码用顿号/逗号/斜杠分隔）
@@ -271,18 +272,32 @@ class PickupCodeExtractor {
 class PickupRecordsNotifier extends Notifier<List<PickupRecord>> {
   static const _storageKey = 'sgu_box_pickup_records_v1';
 
+  Future<void>? _loadFuture;
+  int _mutationEpoch = 0;
+  bool _disposed = false;
+
   @override
   List<PickupRecord> build() {
-    _load();
+    _disposed = false;
+    _mutationEpoch = 0;
+    ref.onDispose(() => _disposed = true);
+    _loadFuture = _load();
     return const [];
   }
 
+  Future<void> _ensureLoaded() async {
+    await _loadFuture;
+  }
+
   Future<void> _load() async {
+    final startEpoch = _mutationEpoch;
     final prefs = await SharedPreferences.getInstance();
+    if (_disposed || startEpoch != _mutationEpoch) return;
     final raw = prefs.getString(_storageKey);
     if (raw == null || raw.isEmpty) return;
     try {
       final decoded = PickupRecord.decodeList(raw);
+      if (_disposed || startEpoch != _mutationEpoch) return;
       state = decoded;
     } catch (_) {
       // 忽略损坏缓存
@@ -296,6 +311,8 @@ class PickupRecordsNotifier extends Notifier<List<PickupRecord>> {
 
   /// 从短信或剪贴板文本批量识别并追加未重复的取件码，返回新增条数
   Future<int> importFromText(String rawText) async {
+    await _ensureLoaded();
+    if (_disposed) return 0;
     final extracted = PickupCodeExtractor.extract(rawText);
     if (extracted.isEmpty) return 0;
 
@@ -313,6 +330,7 @@ class PickupRecordsNotifier extends Notifier<List<PickupRecord>> {
 
     if (toAdd.isEmpty) return 0;
 
+    _mutationEpoch++;
     final next = [...toAdd, ...state];
     state = next;
     await _persist(next);
@@ -323,20 +341,28 @@ class PickupRecordsNotifier extends Notifier<List<PickupRecord>> {
   Future<int> syncFromNotifications() async {
     final msgs = await PickupCollectorService.consumeCapturedNotifications();
     if (msgs.isEmpty) return 0;
-    return _importCapturedMessages(msgs);
+    return importCapturedMessages(msgs);
   }
 
   /// 从 Android 最近 N 天短信回溯扫描取件码
   Future<int> syncFromRecentSms({int days = 7}) async {
     final msgs = await PickupCollectorService.readRecentSms(days: days);
     if (msgs.isEmpty) return 0;
-    return _importCapturedMessages(msgs);
+    return importCapturedMessages(msgs);
   }
 
-  Future<int> _importCapturedMessages(List<CapturedPickupMessage> msgs) async {
-    final existingCodes = state
+  /// 合并已捕获的短信/通知取件码：
+  /// 仅与当前「未取件」记录按码去重，并跳过同一条历史已取短信（同码且时间差 <= 5 分钟），
+  /// 允许后续新包裹复用已取走的历史货架号/柜格取件码。
+  @visibleForTesting
+  Future<int> importCapturedMessages(List<CapturedPickupMessage> msgs) async {
+    await _ensureLoaded();
+    if (_disposed) return 0;
+    final activeCodes = state
+        .where((r) => !r.isPickedUp)
         .map((r) => r.code.toUpperCase())
         .toSet();
+    final pickedRecords = state.where((r) => r.isPickedUp).toList();
     final toAdd = <PickupRecord>[];
     for (final msg in msgs) {
       final extracted = PickupCodeExtractor.extract(
@@ -345,12 +371,21 @@ class PickupRecordsNotifier extends Notifier<List<PickupRecord>> {
         fallbackStation: msg.source,
       );
       for (final rec in extracted) {
-        if (existingCodes.add(rec.code.toUpperCase())) {
-          toAdd.add(rec);
-        }
+        final upperCode = rec.code.toUpperCase();
+        if (activeCodes.contains(upperCode)) continue;
+        final isSamePickedHistory = pickedRecords.any(
+          (old) =>
+              old.code.toUpperCase() == upperCode &&
+              old.createdAt.difference(rec.createdAt).abs() <=
+                  const Duration(minutes: 5),
+        );
+        if (isSamePickedHistory) continue;
+        activeCodes.add(upperCode);
+        toAdd.add(rec);
       }
     }
     if (toAdd.isEmpty) return 0;
+    _mutationEpoch++;
     final next = [...toAdd, ...state]
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     state = next;
@@ -360,6 +395,9 @@ class PickupRecordsNotifier extends Notifier<List<PickupRecord>> {
 
   /// 手动添加一条取件码
   Future<void> addRecord(PickupRecord record) async {
+    await _ensureLoaded();
+    if (_disposed) return;
+    _mutationEpoch++;
     final next = [record, ...state];
     state = next;
     await _persist(next);
@@ -367,6 +405,9 @@ class PickupRecordsNotifier extends Notifier<List<PickupRecord>> {
 
   /// 切换已取件 / 待取件状态
   Future<void> togglePickedUp(String id) async {
+    await _ensureLoaded();
+    if (_disposed) return;
+    _mutationEpoch++;
     final next = state
         .map((r) => r.id == id ? r.copyWith(isPickedUp: !r.isPickedUp) : r)
         .toList();
@@ -376,6 +417,9 @@ class PickupRecordsNotifier extends Notifier<List<PickupRecord>> {
 
   /// 删除单条记录
   Future<void> removeRecord(String id) async {
+    await _ensureLoaded();
+    if (_disposed) return;
+    _mutationEpoch++;
     final next = state.where((r) => r.id != id).toList();
     state = next;
     await _persist(next);
@@ -383,6 +427,9 @@ class PickupRecordsNotifier extends Notifier<List<PickupRecord>> {
 
   /// 一键清空已取件记录
   Future<void> clearPickedUp() async {
+    await _ensureLoaded();
+    if (_disposed) return;
+    _mutationEpoch++;
     final next = state.where((r) => !r.isPickedUp).toList();
     state = next;
     await _persist(next);

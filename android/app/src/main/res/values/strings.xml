@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_today_timetable_desc">实时展示当前教学周与今日剩余课程，支持一键刷新与点击直达课表</string>
+</resources>

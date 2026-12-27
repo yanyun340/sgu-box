@@ -164,14 +164,6 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
         title: const Text('淘宝驿站身份码'),
         actions: [
           IconButton(
-            tooltip: effectiveRotate ? '还原横向码区' : '仅旋转码区',
-            icon: Icon(
-              Icons.screen_rotation_alt_rounded,
-              color: effectiveRotate ? AppColors.primary : null,
-            ),
-            onPressed: _onLoginPage ? null : _toggleCodeRotation,
-          ),
-          IconButton(
             tooltip: _brightnessBoosted ? '恢复亮度' : '高亮屏幕',
             icon: Icon(
               _brightnessBoosted
@@ -181,24 +173,68 @@ class _CainiaoCodeWebViewPageState extends State<CainiaoCodeWebViewPage> {
             ),
             onPressed: _toggleBrightness,
           ),
-          TextButton(
-            onPressed: _openLoginPage,
-            child: const Text('登录'),
-          ),
-          IconButton(
-            tooltip: '回到身份码',
-            icon: const Icon(Icons.qr_code_2_rounded),
-            onPressed: _openCodePage,
-          ),
           IconButton(
             tooltip: '刷新',
             icon: const Icon(Icons.refresh_rounded),
             onPressed: () => _controller.reload(),
           ),
-          IconButton(
-            tooltip: '直达淘宝驿站身份码',
-            icon: const Icon(Icons.open_in_new_rounded),
-            onPressed: () => LaunchService.openTaobaoIdentityCode(context),
+          PopupMenuButton<String>(
+            tooltip: '更多操作',
+            onSelected: (action) {
+              switch (action) {
+                case 'rotate':
+                  if (!_onLoginPage) _toggleCodeRotation();
+                case 'login':
+                  _openLoginPage();
+                case 'code':
+                  _openCodePage();
+                case 'open_app':
+                  LaunchService.openTaobaoIdentityCode(context);
+              }
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: 'rotate',
+                enabled: !_onLoginPage,
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    Icons.screen_rotation_alt_rounded,
+                    size: 20,
+                    color: effectiveRotate ? AppColors.primary : null,
+                  ),
+                  title: Text(effectiveRotate ? '还原横向码区' : '仅旋转码区'),
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'login',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.login_rounded, size: 20),
+                  title: Text('登录淘宝账号'),
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'code',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.qr_code_2_rounded, size: 20),
+                  title: Text('回到身份码页'),
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'open_app',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.open_in_new_rounded, size: 20),
+                  title: Text('直达淘宝 App'),
+                ),
+              ),
+            ],
           ),
         ],
       ),

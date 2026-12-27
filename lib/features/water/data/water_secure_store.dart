@@ -38,7 +38,10 @@ class DefaultWaterStore implements WaterStore {
   DefaultWaterStore({FlutterSecureStorage? secureStorage})
       : _secure = secureStorage ??
             const FlutterSecureStorage(
-              aOptions: AndroidOptions(encryptedSharedPreferences: true),
+              aOptions: AndroidOptions(
+                encryptedSharedPreferences: true,
+                resetOnError: true,
+              ),
             );
 
   final FlutterSecureStorage _secure;

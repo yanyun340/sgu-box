@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../motion/app_page_transitions.dart';
 import 'theme_controller.dart';
 
@@ -199,8 +200,8 @@ class AppSurfacePalette extends ThemeExtension<AppSurfacePalette> {
     textPrimary: Color(0xFFF2F2F5),
     textSecondary: Color(0xFFC4C4CE),
     textTertiary: Color(0xFF8A8A98),
-    primary: Color(0xFF669DF6),
-    primarySoft: Color(0x28669DF6),
+    primary: Color(0xFF3B82F6),
+    primarySoft: Color(0x283B82F6),
     glassFill: Color(0xA612141E),
     glassCardFill: Color(0xD9161822),
     glassBorder: Color(0x2ADAE4FF),
@@ -346,6 +347,19 @@ extension AppThemeContextX on BuildContext {
 class AppTheme {
   AppTheme._();
 
+  /// 全局状态栏与系统导航栏前景图标自适应样式：
+  /// 浅色模式固定深色图标 + 透明底，深色模式固定浅色图标 + 透明底。
+  static SystemUiOverlayStyle overlayStyleFor(bool isDark) {
+    return SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+      statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+      systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarIconBrightness:
+          isDark ? Brightness.light : Brightness.dark,
+    );
+  }
+
   static ThemeData light({
     bool liquidGlass = true,
     bool hasAmbientBackdrop = false,
@@ -387,6 +401,7 @@ class AppTheme {
   }) {
     final isDark = brightness == Brightness.dark;
     final glass = p.liquidGlassEnabled;
+    final overlayStyle = overlayStyleFor(isDark);
     final scaffoldBg = hasAmbientBackdrop ? Colors.transparent : p.canvas;
     final appBarBg = hasAmbientBackdrop ? Colors.transparent : p.canvas;
     final dialogGlassBg = glass
@@ -394,6 +409,17 @@ class AppTheme {
             ? (p.isWarm ? const Color(0xE81A1917) : const Color(0xE8131419))
             : (p.isWarm ? const Color(0xF2FFFDF9) : const Color(0xF2FFFFFF)))
         : p.surface;
+    // 深色模式主按钮填充采用高饱和钴蓝/深陶红，确保纯白字对比度 ≥ 5.1:1（满足 WCAG AA）
+    final filledButtonBg = isDark
+        ? (p.isWarm
+            ? const Color(0xFFB84B28)
+            : (glass ? const Color(0xFF2563EB) : const Color(0xFF1D63ED)))
+        : p.primary;
+    final pressOverlayColor = isDark
+        ? Colors.white.withValues(alpha: 0.09)
+        : Colors.black.withValues(alpha: 0.06);
+    final filledOverlayColor =
+        Colors.black.withValues(alpha: isDark ? 0.22 : 0.14);
 
     final colorScheme = ColorScheme.fromSeed(
       seedColor: p.primary,
@@ -418,7 +444,7 @@ class AppTheme {
       scaffoldBackgroundColor: scaffoldBg,
       colorScheme: colorScheme,
       splashFactory: NoSplash.splashFactory,
-      highlightColor: Colors.transparent,
+      highlightColor: pressOverlayColor,
       cupertinoOverrideTheme: CupertinoThemeData(
         brightness: brightness,
         primaryColor: p.primary,
@@ -439,6 +465,7 @@ class AppTheme {
 
     return base.copyWith(
       appBarTheme: AppBarTheme(
+        systemOverlayStyle: overlayStyle,
         backgroundColor: appBarBg,
         foregroundColor: p.textPrimary,
         surfaceTintColor: Colors.transparent,
@@ -494,7 +521,7 @@ class AppTheme {
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          backgroundColor: p.primary,
+          backgroundColor: filledButtonBg,
           foregroundColor: Colors.white,
           disabledBackgroundColor: p.surfaceMuted,
           disabledForegroundColor: p.textTertiary,
@@ -509,6 +536,11 @@ class AppTheme {
             fontWeight: FontWeight.w600,
             letterSpacing: -0.2,
           ),
+        ).copyWith(
+          overlayColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.pressed)) return filledOverlayColor;
+            return Colors.transparent;
+          }),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -530,6 +562,11 @@ class AppTheme {
             fontWeight: FontWeight.w600,
             letterSpacing: -0.2,
           ),
+        ).copyWith(
+          overlayColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.pressed)) return pressOverlayColor;
+            return Colors.transparent;
+          }),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
@@ -544,12 +581,22 @@ class AppTheme {
             fontSize: 15,
             fontWeight: FontWeight.w600,
           ),
+        ).copyWith(
+          overlayColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.pressed)) return pressOverlayColor;
+            return Colors.transparent;
+          }),
         ),
       ),
       iconButtonTheme: IconButtonThemeData(
         style: IconButton.styleFrom(
           minimumSize: const Size(44, 44),
           tapTargetSize: MaterialTapTargetSize.padded,
+        ).copyWith(
+          overlayColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.pressed)) return pressOverlayColor;
+            return Colors.transparent;
+          }),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(

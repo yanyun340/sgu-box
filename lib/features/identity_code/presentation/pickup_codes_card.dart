@@ -14,10 +14,12 @@ class PickupCodesCard extends ConsumerStatefulWidget {
     super.key,
     this.collapsible = false,
     this.initiallyExpanded = true,
+    this.onExpandedChanged,
   });
 
   final bool collapsible;
   final bool initiallyExpanded;
+  final ValueChanged<bool>? onExpandedChanged;
 
   @override
   ConsumerState<PickupCodesCard> createState() => _PickupCodesCardState();
@@ -100,84 +102,21 @@ class _PickupCodesCardState extends ConsumerState<PickupCodesCard>
   }
 
   Future<void> _showPasteSheet() async {
-    final ctrl = TextEditingController();
-    final p = context.palette;
-    await showAppModalBottomSheet<void>(
+    final added = await showAppModalBottomSheet<int>(
       context: context,
-      builder: (ctx) => AppBottomSheetScaffold(
-        header: Text(
-          '粘贴取件短信识别',
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w700,
-            color: p.textPrimary,
-          ),
-        ),
-        body: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              '支持批量粘贴淘宝、菜鸟、拼多多、抖音、京东、兔喜、丰巢短信，纯本机提取。',
-              style: TextStyle(fontSize: 12.5, color: p.textSecondary),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: ctrl,
-              maxLines: 4,
-              minLines: 2,
-              decoration: const InputDecoration(
-                hintText: '粘贴一条或多条快递短信…',
-              ),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () async {
-                      final data = await Clipboard.getData(Clipboard.kTextPlain);
-                      if (data?.text != null && data!.text!.isNotEmpty) {
-                        ctrl.text = data.text!;
-                      }
-                    },
-                    icon: const Icon(Icons.content_paste_rounded, size: 17),
-                    label: const Text('粘贴剪贴板'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: () async {
-                      final added = await ref
-                          .read(pickupRecordsProvider.notifier)
-                          .importFromText(ctrl.text);
-                      if (!ctx.mounted) return;
-                      Navigator.pop(ctx);
-                      if (!mounted) return;
-                      ScaffoldMessenger.of(context)
-                        ..hideCurrentSnackBar()
-                        ..showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              added > 0
-                                  ? '成功识别 $added 条取件码'
-                                  : '未识别到有效取件码，请确认内容含快递信息',
-                            ),
-                            behavior: SnackBarBehavior.floating,
-                          ),
-                        );
-                    },
-                    child: const Text('立即识别'),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => const _PastePickupSmsSheet(),
     );
-    ctrl.dispose();
+    if (added == null || !mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            added > 0 ? '成功识别 $added 条取件码' : '未识别到有效取件码，请确认内容含快递信息',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   @override
@@ -193,6 +132,7 @@ class _PickupCodesCardState extends ConsumerState<PickupCodesCard>
         onTap: () {
           HapticFeedback.selectionClick();
           setState(() => _expanded = true);
+          widget.onExpandedChanged?.call(true);
         },
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
         child: Row(
@@ -296,6 +236,7 @@ class _PickupCodesCardState extends ConsumerState<PickupCodesCard>
                   onPressed: () {
                     HapticFeedback.selectionClick();
                     setState(() => _expanded = false);
+                    widget.onExpandedChanged?.call(false);
                   },
                   icon: Icon(
                     Icons.expand_less_rounded,
@@ -547,6 +488,89 @@ class _PickupCodeRow extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _PastePickupSmsSheet extends ConsumerStatefulWidget {
+  const _PastePickupSmsSheet();
+
+  @override
+  ConsumerState<_PastePickupSmsSheet> createState() =>
+      _PastePickupSmsSheetState();
+}
+
+class _PastePickupSmsSheetState extends ConsumerState<_PastePickupSmsSheet> {
+  final TextEditingController _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return AppBottomSheetScaffold(
+      header: Text(
+        '粘贴取件短信识别',
+        style: TextStyle(
+          fontSize: 17,
+          fontWeight: FontWeight.w700,
+          color: p.textPrimary,
+        ),
+      ),
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '支持批量粘贴淘宝、菜鸟、拼多多、抖音、京东、兔喜、丰巢短信，纯本机提取。',
+            style: TextStyle(fontSize: 12.5, color: p.textSecondary),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _ctrl,
+            maxLines: 4,
+            minLines: 2,
+            decoration: const InputDecoration(
+              hintText: '粘贴一条或多条快递短信…',
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () async {
+                    final data = await Clipboard.getData(Clipboard.kTextPlain);
+                    if (!mounted) return;
+                    if (data?.text != null && data!.text!.isNotEmpty) {
+                      _ctrl.text = data.text!;
+                    }
+                  },
+                  icon: const Icon(Icons.content_paste_rounded, size: 17),
+                  label: const Text('粘贴剪贴板'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton(
+                  onPressed: () async {
+                    final added = await ref
+                        .read(pickupRecordsProvider.notifier)
+                        .importFromText(_ctrl.text);
+                    if (!mounted) return;
+                    Navigator.pop(context, added);
+                  },
+                  child: const Text('立即识别'),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

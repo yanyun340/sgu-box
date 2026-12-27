@@ -80,4 +80,49 @@ class LiquidIslandStoreTest {
         assertEquals(IslandStyleMode.SYSTEM, IslandStyleMode.fromKey("unknown"))
         assertEquals(IslandStyleMode.LIQUID_OVERLAY, IslandStyleMode.fromKey("liquid_overlay"))
     }
+
+    @Test
+    fun readyLaundryItemExpiresAfterEndMsInsteadOfStickingForever() {
+        val base = 10_000_000L
+        val readyUntil = base + LAUNDRY_READY_HOLD_MS
+        val readyLaundry = IslandItem(
+            id = "washer_101",
+            source = "laundry",
+            chipText = "待取衣",
+            title = "洗衣机 #101 已洗好，请及时取衣",
+            subtitle = "香樟苑 · 待取衣",
+            accentColorLight = 0,
+            accentColorDark = 0,
+            iconRes = 0,
+            progress = 100,
+            priority = 0,
+            startMs = base - 40 * MINUTE,
+            endMs = readyUntil,
+            route = "/laundry?highlightSn=101",
+            isReady = true,
+            laundryKind = "washer",
+            laundryMachineSn = 101,
+        )
+        LiquidIslandStore.setItemsForTest(laundryItems = listOf(readyLaundry))
+
+        // 待取衣保持窗口内仍可见
+        assertEquals(1, LiquidIslandStore.activeItems(readyUntil - 1_000L).size)
+        // 到达并超过 readyUntilMs（endMs）后必须正常过期消失，不得因 isReady 短路永存
+        assertTrue(LiquidIslandStore.activeItems(readyUntil).isEmpty())
+        assertTrue(LiquidIslandStore.activeItems(readyUntil + 60_000L).isEmpty())
+    }
+
+    @Test
+    fun overlayFallbackRecoveryTransitionsOnlyOnceToPreventDualIslandOverlap() {
+        // 初始状态未回落，首次挂载成功不需要触发回落恢复刷新
+        assertFalse(LiquidIslandStore.markOverlayMountedSuccessLocked())
+
+        // 发生回落（false -> true），仅首次返回 true
+        assertTrue(LiquidIslandStore.markOverlayFallbackLocked())
+        assertFalse(LiquidIslandStore.markOverlayFallbackLocked())
+
+        // 权限恢复重新挂载成功（true -> false），首次返回 true 触发通知重刷消除双岛重叠，后续为 false
+        assertTrue(LiquidIslandStore.markOverlayMountedSuccessLocked())
+        assertFalse(LiquidIslandStore.markOverlayMountedSuccessLocked())
+    }
 }

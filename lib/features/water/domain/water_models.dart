@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart';
 
 /// 宿舍热水服务商类型
 enum WaterVendor {
-  tanei('塔内生活', '纯云端控水 · 扫码/一键'),
+  tanei('塔内生活', '纯云端控水 · 扫码/一键控水'),
   quzhi('趣智校园', '云端控水 · 蓝牙兜底');
 
   const WaterVendor(this.displayName, this.shortDesc);

@@ -31,6 +31,7 @@ class ChaoxingDashboardCard extends ConsumerStatefulWidget {
 class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
   bool _silentSyncAttempted = false;
   bool _showManualRollbackList = false;
+  bool _expandAllPending = false;
 
   void _maybeSilentSync(bool hasSession) {
     if (_silentSyncAttempted || !hasSession) return;
@@ -251,7 +252,8 @@ class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
                           ? (dashboard.lastSyncedAt != null
                               ? '近期作业均已完成 · ${DateFormat('HH:mm').format(dashboard.lastSyncedAt!)} 同步'
                               : '近期作业与考试均已完成')
-                          : '${pending.length} 项待提交 · 原生只读聚合',
+                          : '${pending.length} 项待提交'
+                              '${dashboard.lastSyncedAt != null ? ' · ${DateFormat('HH:mm').format(dashboard.lastSyncedAt!)} 同步' : ''}',
                       style: TextStyle(
                         fontSize: 12,
                         color: p.textSecondary,
@@ -305,7 +307,7 @@ class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
           ),
           const SizedBox(height: 12),
 
-          // 待办 DDL 列表（超过 maxVisibleTasks 条时卡片内可上下滑动浏览全部）
+          // 待办 DDL 列表（默认展示前 maxVisibleTasks 项，超出时通过内联展开/收起避免嵌套滚动冲突）
           if (pending.isEmpty)
             Container(
               width: double.infinity,
@@ -334,10 +336,16 @@ class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
                 ],
               ),
             )
-          else if (pending.length <= widget.maxVisibleTasks)
+          else
             Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (var i = 0; i < pending.length; i++) ...[
+                for (var i = 0;
+                    i <
+                        (_expandAllPending
+                            ? pending.length
+                            : pending.length.clamp(0, widget.maxVisibleTasks));
+                    i++) ...[
                   if (i > 0) const SizedBox(height: 8),
                   _TaskRow(
                     task: pending[i],
@@ -346,28 +354,53 @@ class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
                     onLongPress: () => handleManualMarkDone(pending[i]),
                   ),
                 ],
-              ],
-            )
-          else
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _ScrollableTaskList(
-                  tasks: pending,
-                  isManualOverride: dashboard.hasManualOverride,
-                  onTapTask: handleTaskTap,
-                  onLongPressTask: handleManualMarkDone,
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    '共 ${pending.length} 项待办，点击直达详情 · 长按可手动标完',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: p.textTertiary,
-                    ),
+                if (pending.length > widget.maxVisibleTasks) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '点击直达详情 · 长按标完',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: p.textTertiary,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          setState(
+                            () => _expandAllPending = !_expandAllPending,
+                          );
+                        },
+                        icon: Icon(
+                          _expandAllPending
+                              ? Icons.expand_less_rounded
+                              : Icons.expand_more_rounded,
+                          size: 16,
+                        ),
+                        label: Text(
+                          _expandAllPending
+                              ? '收起'
+                              : '展开其余 ${pending.length - widget.maxVisibleTasks} 项',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
+                ],
               ],
             ),
 
@@ -541,70 +574,6 @@ class _ChaoxingDashboardCardState extends ConsumerState<ChaoxingDashboardCard> {
     await showAppModalBottomSheet<void>(
       context: context,
       builder: (ctx) => _QuickAddChaoxingSheet(ref: ref),
-    );
-  }
-}
-
-class _ScrollableTaskList extends StatefulWidget {
-  const _ScrollableTaskList({
-    required this.tasks,
-    required this.isManualOverride,
-    required this.onTapTask,
-    required this.onLongPressTask,
-  });
-
-  final List<ChaoxingTask> tasks;
-  final bool Function(String taskId) isManualOverride;
-  final ValueChanged<ChaoxingTask> onTapTask;
-  final ValueChanged<ChaoxingTask> onLongPressTask;
-
-  @override
-  State<_ScrollableTaskList> createState() => _ScrollableTaskListState();
-}
-
-class _ScrollableTaskListState extends State<_ScrollableTaskList> {
-  late final ScrollController _scrollController;
-
-  @override
-  void initState() {
-    super.initState();
-    _scrollController = ScrollController();
-  }
-
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 228,
-      child: RawScrollbar(
-        controller: _scrollController,
-        thumbColor: context.palette.textTertiary.withValues(alpha: 0.36),
-        thumbVisibility: true,
-        thickness: 2.5,
-        radius: const Radius.circular(3),
-        child: ListView.separated(
-          controller: _scrollController,
-          primary: false,
-          padding: const EdgeInsets.only(right: 6),
-          physics: const ClampingScrollPhysics(),
-          itemCount: widget.tasks.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 8),
-          itemBuilder: (context, index) {
-            final task = widget.tasks[index];
-            return _TaskRow(
-              task: task,
-              isManualOverride: widget.isManualOverride(task.id),
-              onTap: () => widget.onTapTask(task),
-              onLongPress: () => widget.onLongPressTask(task),
-            );
-          },
-        ),
-      ),
     );
   }
 }

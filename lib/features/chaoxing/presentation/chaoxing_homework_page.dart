@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/app_bottom_sheet.dart';
+import '../../../core/widgets/ios_segmented_control.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../data/chaoxing_homework_repository.dart';
 import '../data/chaoxing_repository.dart';
@@ -143,56 +145,54 @@ class _ChaoxingHomeworkPageState extends ConsumerState<ChaoxingHomeworkPage> {
     final taskId = 'cx_hw_${rawItem.key}';
     final notifier = ref.read(chaoxingDashboardProvider.notifier);
 
-    await showModalBottomSheet<void>(
+    await showAppModalBottomSheet<void>(
       context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                rawItem.name,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                ),
+      builder: (ctx) => AppBottomSheetScaffold(
+        header: Text(
+          rawItem.name,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+            color: ctx.palette.textPrimary,
+          ),
+        ),
+        body: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                currentDone
+                    ? Icons.radio_button_unchecked_rounded
+                    : Icons.check_circle_outline_rounded,
               ),
-              const SizedBox(height: 12),
+              title: Text(currentDone ? '手动标记为未完成' : '手动标记为已完成'),
+              subtitle: const Text('不受学习通刷新覆盖，将显示「手动标记」角标'),
+              onTap: () async {
+                Navigator.of(ctx).pop();
+                await notifier.setTaskManualCompleted(taskId, !currentDone);
+              },
+            ),
+            if (hasOverride)
               ListTile(
-                leading: Icon(
-                  currentDone
-                      ? Icons.radio_button_unchecked_rounded
-                      : Icons.check_circle_outline_rounded,
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.restore_rounded),
+                title: const Text('回退并恢复跟随学习通状态'),
+                subtitle: Text(
+                  '恢复为学习通当前状态（${rawItem.isDone ? '已提交' : '未提交'}）',
                 ),
-                title: Text(currentDone ? '手动标记为未完成' : '手动标记为已完成'),
-                subtitle: const Text('不受学习通刷新覆盖，将显示「手动标记」角标'),
                 onTap: () async {
                   Navigator.of(ctx).pop();
-                  await notifier.setTaskManualCompleted(taskId, !currentDone);
+                  await notifier.revertManualStatusOverride(
+                    taskId,
+                    cloudCompleted: rawItem.isDone,
+                  );
                 },
               ),
-              if (hasOverride)
-                ListTile(
-                  leading: const Icon(Icons.restore_rounded),
-                  title: const Text('回退并恢复跟随学习通状态'),
-                  subtitle: Text(
-                    '恢复为学习通当前状态（${rawItem.isDone ? '已提交' : '未提交'}）',
-                  ),
-                  onTap: () async {
-                    Navigator.of(ctx).pop();
-                    await notifier.revertManualStatusOverride(
-                      taskId,
-                      cloudCompleted: rawItem.isDone,
-                    );
-                  },
-                ),
-            ],
-          ),
+          ],
         ),
       ),
     );
@@ -455,8 +455,8 @@ class _SummaryCard extends StatelessWidget {
                   children: [
                     Text(
                       summary.courseCount > 0
-                          ? '进行中 ${summary.courseCount} 门课程 · 只读聚合'
-                          : '学习通作业总览 · 只读聚合',
+                          ? '进行中 ${summary.courseCount} 门课程'
+                          : '学习通作业总览',
                       style: TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w700,
@@ -669,28 +669,13 @@ class _ViewModeBar extends StatelessWidget {
     final p = context.palette;
     return Row(
       children: [
-        Container(
-          padding: const EdgeInsets.all(3),
-          decoration: BoxDecoration(
-            color: p.surfaceMuted,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _ViewModePill(
-                label: '按课程',
-                icon: Icons.folder_outlined,
-                selected: groupByCourse,
-                onTap: () => onToggleGroupMode(true),
-              ),
-              _ViewModePill(
-                label: '平铺',
-                icon: Icons.view_agenda_outlined,
-                selected: !groupByCourse,
-                onTap: () => onToggleGroupMode(false),
-              ),
-            ],
+        SizedBox(
+          width: 148,
+          child: IosSlidingSegmentedControl(
+            labels: const ['按课程', '平铺'],
+            selectedIndex: groupByCourse ? 0 : 1,
+            height: 36,
+            onSelected: (index) => onToggleGroupMode(index == 0),
           ),
         ),
         const Spacer(),
@@ -727,56 +712,6 @@ class _ViewModeBar extends StatelessWidget {
   }
 }
 
-class _ViewModePill extends StatelessWidget {
-  const _ViewModePill({
-    required this.label,
-    required this.icon,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final IconData icon;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: selected ? p.surface : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 14,
-              color: selected ? p.primary : p.textSecondary,
-            ),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                color: selected ? p.primary : p.textSecondary,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _CourseHomeworkFolderCard extends StatelessWidget {
   const _CourseHomeworkFolderCard({
     required this.group,
@@ -800,6 +735,9 @@ class _CourseHomeworkFolderCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final isDark = context.isDark;
+    final animDuration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 180);
 
     final (Color accentBg, Color accentFg) = switch (tab) {
       _HomeworkTab.todo when group.hasUrgentDue => (
@@ -909,7 +847,7 @@ class _CourseHomeworkFolderCard extends StatelessWidget {
                   const SizedBox(width: 4),
                   AnimatedRotation(
                     turns: expanded ? 0.5 : 0.0,
-                    duration: const Duration(milliseconds: 180),
+                    duration: animDuration,
                     curve: Curves.easeOutCubic,
                     child: Icon(
                       Icons.expand_more_rounded,
@@ -922,7 +860,7 @@ class _CourseHomeworkFolderCard extends StatelessWidget {
             ),
           ),
           AnimatedSize(
-            duration: const Duration(milliseconds: 180),
+            duration: animDuration,
             curve: Curves.easeOutCubic,
             alignment: Alignment.topCenter,
             child: expanded

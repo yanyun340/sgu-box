@@ -14,6 +14,25 @@ import 'identity_code_controller.dart';
 class PddLoginWebViewPage extends ConsumerStatefulWidget {
   const PddLoginWebViewPage({super.key});
 
+  /// 从 Cookie 串中安全提取 `PDDAccessToken`（容忍非法百分号编码）
+  @visibleForTesting
+  static String extractAccessToken(String cookieStr) {
+    final match = RegExp(
+      r'(?:^|[;\s])PDDAccessToken=([^;\s]+)',
+      caseSensitive: false,
+    ).firstMatch(cookieStr);
+    if (match == null) return '';
+    final raw = match.group(1)!.trim();
+    String val;
+    try {
+      val = Uri.decodeComponent(raw);
+    } catch (_) {
+      val = raw;
+    }
+    if (val.isEmpty || val == 'null' || val == 'undefined') return '';
+    return val;
+  }
+
   @override
   ConsumerState<PddLoginWebViewPage> createState() =>
       _PddLoginWebViewPageState();
@@ -104,23 +123,12 @@ class _PddLoginWebViewPageState extends ConsumerState<PddLoginWebViewPage> {
     return buffer.toString();
   }
 
-  static String extractAccessToken(String cookieStr) {
-    final match = RegExp(
-      r'(?:^|[;\s])PDDAccessToken=([^;\s]+)',
-      caseSensitive: false,
-    ).firstMatch(cookieStr);
-    if (match == null) return '';
-    final val = Uri.decodeComponent(match.group(1)!.trim());
-    if (val.isEmpty || val == 'null' || val == 'undefined') return '';
-    return val;
-  }
-
   Future<void> _checkAndExtractToken({bool manual = false}) async {
     if (_captured || _checking || !mounted) return;
     _checking = true;
     try {
       final cookies = await _readCookieString();
-      final token = extractAccessToken(cookies);
+      final token = PddLoginWebViewPage.extractAccessToken(cookies);
       if (token.isEmpty) {
         if (manual && mounted) {
           ScaffoldMessenger.of(context)

@@ -274,7 +274,13 @@ class TuxiCodeException implements Exception {
 /// 兔喜凭证本地安全存储
 class TuxiCredentialStore {
   TuxiCredentialStore({FlutterSecureStorage? storage})
-      : _storage = storage ?? const FlutterSecureStorage();
+      : _storage = storage ??
+            const FlutterSecureStorage(
+              aOptions: AndroidOptions(
+                encryptedSharedPreferences: true,
+                resetOnError: true,
+              ),
+            );
 
   static const _kUnionId = 'sgu_tuxi_union_id_v1';
   static const _kSmallUnionId = 'sgu_tuxi_small_union_id_v1';

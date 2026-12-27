@@ -305,14 +305,23 @@ class LaunchService {
     return _tryLaunch(Uri.parse('chaoxing://'));
   }
 
-  /// 通用外部链接唤起
+  /// 校验通用外部链接是否属于安全的 http/https 网址（阻止 file:/content:/intent:/javascript: 等方案注入）
+  @visibleForTesting
+  static bool isAllowedExternalUrl(Uri? uri) {
+    if (uri == null) return false;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return false;
+    return uri.host.trim().isNotEmpty;
+  }
+
+  /// 通用外部链接唤起（仅允许 http/https 网址）
   static Future<void> openExternalUrl(BuildContext context, String rawUrl) async {
     final uri = Uri.tryParse(rawUrl.trim());
-    if (uri == null) {
-      if (context.mounted) _showHint(context, '链接格式不正确');
+    if (!isAllowedExternalUrl(uri)) {
+      if (context.mounted) _showHint(context, '仅支持打开 http/https 网页链接');
       return;
     }
-    if (await _tryLaunch(uri)) return;
+    if (await _tryLaunch(uri!)) return;
     if (context.mounted) {
       _showHint(context, '无法打开链接：$rawUrl');
     }

@@ -124,10 +124,20 @@ class TaneiWaterClient implements WaterProviderClient {
       throw const WaterApiException('图形验证码数据不完整');
     }
     final cleaned = imgStr.contains(',') ? imgStr.split(',').last : imgStr;
-    return WaterCaptcha(
-      uuid: uuid,
-      imageBytes: base64Decode(cleaned),
-    );
+    try {
+      final bytes = base64Decode(cleaned.replaceAll(RegExp(r'\s+'), ''));
+      if (bytes.isEmpty) {
+        throw const WaterApiException('图形验证码数据为空，请点击重试');
+      }
+      return WaterCaptcha(
+        uuid: uuid,
+        imageBytes: bytes,
+      );
+    } on WaterApiException {
+      rethrow;
+    } catch (_) {
+      throw const WaterApiException('图形验证码解码失败，请点击重试');
+    }
   }
 
   @override
@@ -216,6 +226,8 @@ class TaneiWaterClient implements WaterProviderClient {
       if (personalBalance != null) {
         device = device.copyWith(balance: personalBalance);
       }
+    } on WaterSessionExpiredException {
+      rethrow;
     } catch (_) {
       // 忽略个人余额拉取偶发失败
     }
@@ -231,6 +243,8 @@ class TaneiWaterClient implements WaterProviderClient {
           ),
         );
         device = mergeWcmConfig(device, cfgMap);
+      } on WaterSessionExpiredException {
+        rethrow;
       } catch (_) {
         // 忽略配置拉取偶发失败
       }

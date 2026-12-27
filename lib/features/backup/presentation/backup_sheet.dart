@@ -5,6 +5,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/theme_controller.dart';
 import '../../../core/widgets/app_bottom_sheet.dart';
 import '../../chaoxing/data/chaoxing_repository.dart';
+import '../../exam/data/exam_repository.dart';
 import '../../identity_code/data/pickup_code_extractor.dart';
 import '../../laundry/presentation/laundry_controller.dart';
 import '../../timetable/presentation/timetable_controller.dart';
@@ -33,7 +34,18 @@ class _BackupRestoreContentState extends ConsumerState<_BackupRestoreContent> {
   bool _isError = false;
 
   @override
+  void initState() {
+    super.initState();
+    _pasteCtrl.addListener(_onPasteChanged);
+  }
+
+  void _onPasteChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
   void dispose() {
+    _pasteCtrl.removeListener(_onPasteChanged);
     _pasteCtrl.dispose();
     super.dispose();
   }
@@ -90,6 +102,7 @@ class _BackupRestoreContentState extends ConsumerState<_BackupRestoreContent> {
       // 刷新相关 Riverpod 状态，让新数据立即生效
       ref.invalidate(timetableProvider);
       ref.invalidate(chaoxingDashboardProvider);
+      ref.invalidate(examProvider);
       ref.invalidate(pickupRecordsProvider);
       ref.invalidate(laundryProvider);
       ref.invalidate(themeModeProvider);
@@ -112,16 +125,12 @@ class _BackupRestoreContentState extends ConsumerState<_BackupRestoreContent> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        20,
-        4,
-        20,
-        MediaQuery.of(context).viewInsets.bottom + 20,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+    final hasPasteText = _pasteCtrl.text.trim().isNotEmpty;
+
+    return AppBottomSheetScaffold(
+      header: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
           Text(
             '本地配置备份与换机恢复',
@@ -133,10 +142,19 @@ class _BackupRestoreContentState extends ConsumerState<_BackupRestoreContent> {
           ),
           const SizedBox(height: 6),
           Text(
-            '纯离线 JSON 备份课表、学期日期、学习通待办、洗衣常用楼层与主题设置；严格不含教务/学习通 Cookie 或任何私密凭证。',
-            style: TextStyle(fontSize: 12.5, height: 1.45, color: p.textSecondary),
+            '纯离线 JSON 备份课表、学期日期、考试倒计时、学习通待办、洗衣常用楼层与主题设置；严格不含教务/学习通 Cookie 或任何私密凭证。',
+            style: TextStyle(
+              fontSize: 12.5,
+              height: 1.45,
+              color: p.textSecondary,
+            ),
           ),
-          const SizedBox(height: 14),
+        ],
+      ),
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
@@ -158,7 +176,8 @@ class _BackupRestoreContentState extends ConsumerState<_BackupRestoreContent> {
           TextField(
             controller: _pasteCtrl,
             maxLines: 3,
-            style: const TextStyle(fontSize: 12),
+            minLines: 2,
+            style: TextStyle(fontSize: 12.5, color: p.textPrimary),
             decoration: InputDecoration(
               hintText: '粘贴此前导出的 JSON 备份文本…',
               filled: true,
@@ -169,27 +188,6 @@ class _BackupRestoreContentState extends ConsumerState<_BackupRestoreContent> {
               ),
               contentPadding: const EdgeInsets.all(12),
             ),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _busy ? null : _pasteFromClipboard,
-                  icon: const Icon(Icons.content_paste_go_rounded, size: 17),
-                  label: const Text('从剪贴板恢复'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: FilledButton.tonal(
-                  onPressed: _busy
-                      ? null
-                      : () => _restoreFromText(_pasteCtrl.text),
-                  child: const Text('恢复上方内容'),
-                ),
-              ),
-            ],
           ),
           if (_statusMsg != null) ...[
             const SizedBox(height: 12),
@@ -212,6 +210,26 @@ class _BackupRestoreContentState extends ConsumerState<_BackupRestoreContent> {
               ),
             ),
           ],
+        ],
+      ),
+      footer: Row(
+        children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: _busy ? null : _pasteFromClipboard,
+              icon: const Icon(Icons.content_paste_go_rounded, size: 17),
+              label: const Text('从剪贴板恢复'),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: FilledButton(
+              onPressed: (_busy || !hasPasteText)
+                  ? null
+                  : () => _restoreFromText(_pasteCtrl.text),
+              child: const Text('恢复上方内容'),
+            ),
+          ),
         ],
       ),
     );

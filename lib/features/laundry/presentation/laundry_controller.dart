@@ -23,6 +23,7 @@ class LaundryState {
     this.idleOnly = false,
     this.isLoading = false,
     this.error,
+    this.partialWarning,
     this.lastUpdated,
   });
 
@@ -34,6 +35,7 @@ class LaundryState {
   final bool idleOnly;
   final bool isLoading;
   final String? error;
+  final String? partialWarning;
   final DateTime? lastUpdated;
 
   /// 所有宿舍区名称（首项固定为「全部」）
@@ -164,6 +166,8 @@ class LaundryState {
     bool? isLoading,
     String? error,
     bool clearError = false,
+    String? partialWarning,
+    bool clearPartialWarning = false,
     DateTime? lastUpdated,
   }) {
     return LaundryState(
@@ -175,6 +179,9 @@ class LaundryState {
       idleOnly: idleOnly ?? this.idleOnly,
       isLoading: isLoading ?? this.isLoading,
       error: clearError ? null : (error ?? this.error),
+      partialWarning: clearPartialWarning
+          ? null
+          : (partialWarning ?? this.partialWarning),
       lastUpdated: lastUpdated ?? this.lastUpdated,
     );
   }
@@ -209,25 +216,42 @@ class LaundryController extends StateNotifier<LaundryState> {
     if (state.isLoading && !force) return;
     final reqId = ++_requestSeq;
     final targetCampus = state.campus;
-    state = state.copyWith(isLoading: true, clearError: true);
+    state = state.copyWith(
+      isLoading: true,
+      clearError: true,
+      clearPartialWarning: true,
+    );
     try {
       final list = await _repo.fetchCampusMachines(targetCampus);
       if (!mounted || reqId != _requestSeq || state.campus != targetCampus) {
         return;
       }
+      final failedKinds = _repo.failedKindsFor(targetCampus);
+      final isPartial = failedKinds.isNotEmpty;
       final building = state.selectedBuilding;
       final room = state.selectedRoom;
-      final nextBuilding = building.isNotEmpty &&
-              building != '全部' &&
-              list.any((m) => m.buildingName == building)
-          ? building
-          : '全部';
-      final nextRoom = nextBuilding != '全部' &&
-              room != '全部' &&
-              list.any((m) =>
-                  m.buildingName == nextBuilding && m.roomGroupTitle == room)
-          ? room
-          : '全部';
+      // 接口部分失败或偶发返回空列表时，保留用户当前苑区/楼层选择，避免误重置为「全部」
+      final String nextBuilding;
+      final String nextRoom;
+      if (isPartial || list.isEmpty) {
+        nextBuilding = building.isNotEmpty ? building : '全部';
+        nextRoom = nextBuilding == '全部' ? '全部' : room;
+      } else {
+        nextBuilding = building.isNotEmpty &&
+                building != '全部' &&
+                list.any((m) => m.buildingName == building)
+            ? building
+            : '全部';
+        nextRoom = nextBuilding != '全部' &&
+                room != '全部' &&
+                list.any((m) =>
+                    m.buildingName == nextBuilding && m.roomGroupTitle == room)
+            ? room
+            : '全部';
+      }
+      final warning = isPartial
+          ? '部分机型（${failedKinds.map((k) => k.label).join('、')}）暂时拉取失败，已展示其余设备'
+          : null;
       state = state.copyWith(
         machines: list,
         selectedBuilding: nextBuilding,
@@ -235,6 +259,8 @@ class LaundryController extends StateNotifier<LaundryState> {
         isLoading: false,
         lastUpdated: DateTime.now(),
         clearError: true,
+        partialWarning: warning,
+        clearPartialWarning: warning == null,
       );
     } catch (_) {
       if (!mounted || reqId != _requestSeq || state.campus != targetCampus) {
@@ -258,6 +284,7 @@ class LaundryController extends StateNotifier<LaundryState> {
       machines: const [],
       isLoading: false,
       clearError: true,
+      clearPartialWarning: true,
     );
     await _repo.savePreferredCampus(campus);
     await _repo.savePreferredBuilding('全部');

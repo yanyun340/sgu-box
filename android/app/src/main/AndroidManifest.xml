@@ -15,8 +15,9 @@
         android:label="韶院盒子"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="false"
         android:networkSecurityConfig="@xml/network_security_config">
         <activity
             android:name=".MainActivity"
@@ -71,6 +72,23 @@
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
                 <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
+        </receiver>
+        <!-- 勿在未上架小米开放平台（widget.xiaomi.com）前为此 receiver 声明 miuiWidget=true，
+             实测 HyperOS com.miui.home 会把带 miuiWidget=true 的组件从「安卓小部件」列表隐藏，
+             而「支持小部件应用」仅展示小米云端商店审核通过的应用，导致组件在两处同时不可见。 -->
+        <receiver
+            android:name=".TodayTimetableWidgetProvider"
+            android:label="韶院今日课表"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_today_timetable_info" />
         </receiver>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

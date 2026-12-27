@@ -58,6 +58,17 @@ class SguCampusGuideData {
   static const String campusAddress = '广东省韶关市浈江区大学路 288 号（校本部）';
   static const String _customContactsKey = 'sgu_box_custom_campus_contacts_v1';
 
+  /// 官方作息节次总数（1–10 节常规课程 + 11–12 节晚间选修，与课表网格保持一致）
+  static const int timetableSectionCount = 12;
+
+  /// 根据节次号返回所属时段标签
+  static String sectionPeriodLabel(int section) {
+    if (section <= 4) return '上午';
+    if (section <= 8) return '下午';
+    if (section <= 10) return '晚上';
+    return '晚间选修';
+  }
+
   /// 宿舍报修与后勤服务电话
   static const List<CampusContact> repairContacts = [
     CampusContact(

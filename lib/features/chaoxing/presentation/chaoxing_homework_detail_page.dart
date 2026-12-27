@@ -697,6 +697,14 @@ class _AuthImageThumbState extends State<_AuthImageThumb> {
     _future = widget.fetchImage(widget.url);
   }
 
+  @override
+  void didUpdateWidget(covariant _AuthImageThumb oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) {
+      _future = widget.fetchImage(widget.url);
+    }
+  }
+
   void _openLightbox(Uint8List bytes) {
     showDialog<void>(
       context: context,

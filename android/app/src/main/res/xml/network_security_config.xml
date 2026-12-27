@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- 显式声明韶关学院校内教务等域名兼容明文 HTTP，同时全局维持对旧校园站点的兼容 -->
-    <base-config cleartextTrafficPermitted="true" />
+    <!-- 全局禁止明文 HTTP，仅按最小权限放行韶关学院校内域名（含 jwc.sgu.edu.cn 等子域） -->
+    <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="true">sgu.edu.cn</domain>
-        <domain includeSubdomains="true">jwc.sgu.edu.cn</domain>
     </domain-config>
 </network-security-config>

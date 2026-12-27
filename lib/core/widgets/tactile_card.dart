@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../motion/app_page_transitions.dart';
 import '../theme/app_theme.dart';
 import 'liquid_glass.dart';
 
@@ -102,18 +103,20 @@ class _TactileCardState extends State<TactileCard> {
       onTap: widget.onTap == null
           ? null
           : () {
+              AppRouteOriginRegistry.recordFromContext(context);
               if (widget.enableHaptic) HapticFeedback.lightImpact();
               widget.onTap!();
             },
       onDoubleTap: widget.onDoubleTap == null
           ? null
           : () {
+              AppRouteOriginRegistry.recordFromContext(context);
               if (widget.enableHaptic) HapticFeedback.mediumImpact();
               widget.onDoubleTap!();
             },
       child: AnimatedScale(
-        scale: (_pressed && !reduceMotion) ? 0.98 : 1.0,
-        duration: Duration(milliseconds: _pressed ? 90 : 160),
+        scale: (_pressed && !reduceMotion) ? 0.955 : 1.0,
+        duration: Duration(milliseconds: _pressed ? 90 : 180),
         curve: _easeOutCurve,
         child: surface,
       ),

@@ -10,7 +10,10 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/app_bottom_sheet.dart';
+import '../../timetable/data/importers/chaoxing_timetable_script.dart';
 import '../../timetable/data/importers/timetable_file_picker.dart';
+import '../../timetable/presentation/timetable_controller.dart';
 import '../data/chaoxing_homework_repository.dart';
 import '../data/chaoxing_homework_session.dart';
 import '../data/chaoxing_repository.dart';
@@ -18,10 +21,17 @@ import '../domain/chaoxing_homework_models.dart';
 
 /// 学习通内置移动端页面（严格只读聚合 + 便捷作答承载，不含自动签到等违规功能）
 class ChaoxingWebViewPage extends ConsumerStatefulWidget {
-  const ChaoxingWebViewPage({super.key, this.initialUrl});
+  const ChaoxingWebViewPage({
+    super.key,
+    this.initialUrl,
+    this.initialMode,
+  });
 
   /// 可选初始打开的学习通页面地址（例如从原生作业详情一键直达手机版作答页）
   final String? initialUrl;
+
+  /// 可选场景模式（如 `timetable` 表示从课表导入中心进入，展示一键提取课表底栏）
+  final String? initialMode;
 
   @override
   ConsumerState<ChaoxingWebViewPage> createState() =>
@@ -30,6 +40,7 @@ class ChaoxingWebViewPage extends ConsumerStatefulWidget {
 
 enum _ChaoxingMenuAction {
   nativeHomework,
+  extractTimetable,
   toggleMobileLayout,
   syncCurrentPage,
   workList,
@@ -50,22 +61,60 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
   final NativeTimetableFilePicker _filePicker =
       const NativeTimetableFilePicker();
 
+  final List<String> _uploadTempPaths = <String>[];
   double _progress = 0;
   bool _syncing = false;
+  bool _extractingTimetable = false;
   bool _nativeSyncedOnce = false;
   bool _mobileReflowEnabled = true;
   String? _pageErrorTitle;
   String? _pageErrorSubtitle;
 
+  bool get _isTimetableMode =>
+      widget.initialMode?.trim().toLowerCase() == 'timetable';
+
   String _resolveInitialUrl() {
     final raw = widget.initialUrl?.trim() ?? '';
     final uri = Uri.tryParse(raw);
-    if (uri != null &&
-        (uri.scheme == 'http' || uri.scheme == 'https') &&
-        uri.host.toLowerCase().endsWith('chaoxing.com')) {
+    if (uri != null && isChaoxingHost(uri)) {
       return raw;
     }
     return _homeUrl;
+  }
+
+  @override
+  void dispose() {
+    _cleanupSessionUploadTemps();
+    super.dispose();
+  }
+
+  void _cleanupSessionUploadTemps() {
+    for (final path in _uploadTempPaths) {
+      try {
+        final f = File(path);
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
+    }
+    _uploadTempPaths.clear();
+  }
+
+  Future<void> _pruneStaleUploadTemps(Directory tempDir) async {
+    try {
+      final cutoff = DateTime.now().subtract(const Duration(hours: 1));
+      await for (final entity in tempDir.list()) {
+        if (entity is! File) continue;
+        final name = entity.uri.pathSegments.isNotEmpty
+            ? entity.uri.pathSegments.last
+            : '';
+        if (!name.startsWith('cx_upload_')) continue;
+        try {
+          final stat = await entity.stat();
+          if (stat.modified.isBefore(cutoff)) {
+            await entity.delete();
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
   }
 
   @override
@@ -318,11 +367,13 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
       final picked = await _filePicker.pickFile();
       if (picked == null || picked.bytes.isEmpty) return const [];
       final tempDir = await getTemporaryDirectory();
+      await _pruneStaleUploadTemps(tempDir);
       final safeName = picked.name.replaceAll(RegExp(r'[^\w.\-\u4e00-\u9fa5]'), '_');
       final outFile = File(
         '${tempDir.path}/cx_upload_${DateTime.now().millisecondsSinceEpoch}_$safeName',
       );
       await outFile.writeAsBytes(picked.bytes, flush: true);
+      _uploadTempPaths.add(outFile.path);
       return [Uri.file(outFile.path).toString()];
     } catch (_) {
       return const [];
@@ -531,6 +582,8 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
     switch (action) {
       case _ChaoxingMenuAction.nativeHomework:
         if (mounted) context.push('/chaoxing/homework');
+      case _ChaoxingMenuAction.extractTimetable:
+        await _extractTimetableFromWebView();
       case _ChaoxingMenuAction.toggleMobileLayout:
         setState(() => _mobileReflowEnabled = !_mobileReflowEnabled);
         await _injectWebViewCompat();
@@ -558,6 +611,127 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
         if (!ok && mounted) {
           _showToast('未检测到学习通客户端，可直接在当前页使用');
         }
+    }
+  }
+
+  /// 从当前学习通课表页提取课程并弹窗预览确认导入
+  Future<void> _extractTimetableFromWebView() async {
+    if (_extractingTimetable) return;
+    setState(() => _extractingTimetable = true);
+    try {
+      final raw = await _controller
+          .runJavaScriptReturningResult(ChaoxingTimetableScript.extractJs);
+      final courses = ChaoxingTimetableScript.parseWebViewResult(raw);
+      if (!mounted) return;
+      if (courses.isEmpty) {
+        _showToast('当前页未检测到课表，请先进入学习通「课程表」页面后再试');
+        return;
+      }
+
+      final p = context.palette;
+      const weekdays = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+      final mode = await showAppModalBottomSheet<String>(
+        context: context,
+        builder: (ctx) => AppBottomSheetScaffold(
+          header: Row(
+            children: [
+              Icon(Icons.check_circle_rounded, color: p.primary, size: 22),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '提取成功，共 ${courses.length} 门课程',
+                  style: TextStyle(
+                    color: p.textPrimary,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          body: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '请核对课程信息后选择导入方式：',
+                style: TextStyle(color: p.textSecondary, fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              for (var i = 0; i < courses.length; i++) ...[
+                if (i > 0) const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: p.surfaceMuted,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        courses[i].name,
+                        style: TextStyle(
+                          color: p.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${weekdays[courses[i].weekday.clamp(1, 7)]} 第${courses[i].startSection}-${courses[i].endSection}节 · ${courses[i].startWeek}-${courses[i].endWeek}周'
+                        '${courses[i].location.isNotEmpty ? ' · ${courses[i].location}' : ''}',
+                        style: TextStyle(
+                          color: p.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+          footer: Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => Navigator.of(ctx).pop('append'),
+                  child: const Text('追加导入'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop('replace'),
+                  child: const Text('覆盖导入'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
+      if (!mounted || mode == null) return;
+      final notifier = ref.read(timetableProvider.notifier);
+      if (mode == 'replace') {
+        await notifier.replaceAllCourses(courses);
+      } else {
+        final existing = ref.read(timetableProvider).courses;
+        await notifier.replaceAllCourses([...existing, ...courses]);
+      }
+      if (!mounted) return;
+      _showToast(
+        '已从学习通${mode == 'replace' ? '覆盖' : '追加'}导入 ${courses.length} 门课程',
+      );
+    } catch (e) {
+      if (mounted) _showToast('课表提取失败：$e');
+    } finally {
+      if (mounted) setState(() => _extractingTimetable = false);
     }
   }
 
@@ -793,6 +967,15 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                     title: Text('原生作业中心'),
                   ),
                 ),
+                const PopupMenuItem(
+                  value: _ChaoxingMenuAction.extractTimetable,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.calendar_month_outlined, size: 20),
+                    title: Text('提取当前页课表'),
+                  ),
+                ),
                 PopupMenuItem(
                   value: _ChaoxingMenuAction.toggleMobileLayout,
                   child: ListTile(
@@ -945,6 +1128,46 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
                             ],
                           ),
                         ),
+                    ],
+                  ),
+                ),
+              if (_isTimetableMode && _pageErrorTitle == null)
+                Container(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                  decoration: BoxDecoration(
+                    color: p.surface,
+                    border: Border(
+                      top: BorderSide(color: p.border, width: 0.6),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '登录后进入「课程表」页面，点击右侧一键导入',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: p.textSecondary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      FilledButton.icon(
+                        onPressed: _extractingTimetable
+                            ? null
+                            : _extractTimetableFromWebView,
+                        icon: _extractingTimetable
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.download_rounded, size: 17),
+                        label: const Text('提取课表'),
+                      ),
                     ],
                   ),
                 ),

@@ -107,7 +107,7 @@ Future<ui.Image?> _captureBlurredBackdropSnapshot({
   if (ro.debugNeedsPaint) {
     try {
       await WidgetsBinding.instance.endOfFrame
-          .timeout(const Duration(milliseconds: 32));
+          .timeout(const Duration(milliseconds: 24));
     } catch (_) {
       return null;
     }
@@ -120,7 +120,7 @@ Future<ui.Image?> _captureBlurredBackdropSnapshot({
   try {
     raw = await _awaitImageWithTimeout(
       ro.toImage(pixelRatio: 0.25),
-      const Duration(milliseconds: 70),
+      const Duration(milliseconds: 35),
     );
     if (raw == null) return null;
     final w = raw.width;
@@ -145,7 +145,7 @@ Future<ui.Image?> _captureBlurredBackdropSnapshot({
     try {
       final blurred = await _awaitImageWithTimeout(
         picture.toImage(w, h),
-        const Duration(milliseconds: 50),
+        const Duration(milliseconds: 25),
       );
       return blurred;
     } finally {
@@ -325,8 +325,15 @@ class _AnchoredBlurMenuOverlayState<T>
     extends State<_AnchoredBlurMenuOverlay<T>>
     with SingleTickerProviderStateMixin {
   final LiquidPopupPhysics _physics = LiquidPopupPhysics();
-  final ValueNotifier<int> _frameTick = ValueNotifier<int>(0);
+  final ValueNotifier<({int gen, LiquidPopupGeometry geom})?> _geomNotifier =
+      ValueNotifier<({int gen, LiquidPopupGeometry geom})?>(null);
   final GlobalKey _menuMeasureKey = GlobalKey();
+
+  Rect? _layoutAnchor;
+  Rect? _layoutPanel;
+  bool _layoutExpandDown = true;
+  bool _layoutHasAnchor = false;
+  int _layoutGen = 0;
 
   late final Ticker _ticker;
   Duration? _lastElapsed;
@@ -376,7 +383,7 @@ class _AnchoredBlurMenuOverlayState<T>
   @override
   void dispose() {
     _ticker.dispose();
-    _frameTick.dispose();
+    _geomNotifier.dispose();
     _cachedShader?.dispose();
     _cachedShader = null;
     _ownedBackdrop?.dispose();
@@ -404,6 +411,21 @@ class _AnchoredBlurMenuOverlayState<T>
     }
   }
 
+  void _publishGeometry() {
+    final anchor = _layoutAnchor;
+    final panel = _layoutPanel;
+    if (anchor == null || panel == null) return;
+    _geomNotifier.value = (
+      gen: _layoutGen,
+      geom: _computeCurrentGeom(
+        effectiveAnchor: anchor,
+        targetPanelRect: panel,
+        expandDown: _layoutExpandDown,
+        hasAnchor: _layoutHasAnchor,
+      ),
+    );
+  }
+
   void _onTick(Duration elapsed) {
     final double dt = _lastElapsed == null
         ? (1.0 / 120.0)
@@ -416,7 +438,7 @@ class _AnchoredBlurMenuOverlayState<T>
     if (_closing) {
       _closingElapsed += dt;
     }
-    _frameTick.value++;
+    _publishGeometry();
 
     final bool closed = _reduceMotion
         ? _physics.isReduceMotionClosed
@@ -573,6 +595,40 @@ class _AnchoredBlurMenuOverlayState<T>
       resolvedPanelH,
     );
 
+    // 同步当前布局几何；严禁在 build() 中向已注册监听者同步触发 notifyListeners
+    final bool layoutChanged = _layoutAnchor != effectiveAnchor ||
+        _layoutPanel != targetPanelRect ||
+        _layoutExpandDown != expandDown ||
+        _layoutHasAnchor != hasAnchor;
+    if (layoutChanged) {
+      _layoutGen++;
+      _layoutAnchor = effectiveAnchor;
+      _layoutPanel = targetPanelRect;
+      _layoutExpandDown = expandDown;
+      _layoutHasAnchor = hasAnchor;
+    }
+    final int currentGen = _layoutGen;
+    final LiquidPopupGeometry fallbackGeom = _computeCurrentGeom(
+      effectiveAnchor: effectiveAnchor,
+      targetPanelRect: targetPanelRect,
+      expandDown: expandDown,
+      hasAnchor: hasAnchor,
+    );
+    if (_geomNotifier.value == null) {
+      _geomNotifier.value = (gen: currentGen, geom: fallbackGeom);
+    } else if (layoutChanged) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _publishGeometry();
+      });
+    }
+
+    LiquidPopupGeometry resolveGeom(
+      ({int gen, LiquidPopupGeometry geom})? entry,
+    ) {
+      if (entry != null && entry.gen == currentGen) return entry.geom;
+      return fallbackGeom;
+    }
+
     // 静态最大绘制包围盒（外扩 34px 完整承接 8+22=30px 底部软影），动画全程 0 Layout
     final Rect rawMaxUnion =
         (hasAnchor ? effectiveAnchor.expandToInclude(targetPanelRect) : targetPanelRect)
@@ -673,23 +729,18 @@ class _AnchoredBlurMenuOverlayState<T>
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (widget.headerTitle != null)
-            ValueListenableBuilder<int>(
-              valueListenable: _frameTick,
+            ValueListenableBuilder<({int gen, LiquidPopupGeometry geom})?>(
+              valueListenable: _geomNotifier,
               child: staticHeader,
-              builder: (_, __, child) {
-                final geom = _computeCurrentGeom(
-                  effectiveAnchor: effectiveAnchor,
-                  targetPanelRect: targetPanelRect,
-                  expandDown: expandDown,
-                  hasAnchor: hasAnchor,
-                );
-                return Opacity(opacity: geom.contentOpacity, child: child);
+              builder: (_, entry, child) {
+                final g = resolveGeom(entry);
+                return Opacity(opacity: g.contentOpacity, child: child);
               },
             ),
           for (var i = 0; i < widget.items.length; i++) ...[
             if (i > 0 && widget.items[i].dividerBefore)
-              ValueListenableBuilder<int>(
-                valueListenable: _frameTick,
+              ValueListenableBuilder<({int gen, LiquidPopupGeometry geom})?>(
+                valueListenable: _geomNotifier,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Divider(
@@ -700,19 +751,14 @@ class _AnchoredBlurMenuOverlayState<T>
                         : Colors.black.withValues(alpha: 0.08),
                   ),
                 ),
-                builder: (_, __, child) {
-                  final geom = _computeCurrentGeom(
-                    effectiveAnchor: effectiveAnchor,
-                    targetPanelRect: targetPanelRect,
-                    expandDown: expandDown,
-                    hasAnchor: hasAnchor,
-                  );
-                  return Opacity(opacity: geom.contentOpacity, child: child);
+                builder: (_, entry, child) {
+                  final g = resolveGeom(entry);
+                  return Opacity(opacity: g.contentOpacity, child: child);
                 },
               )
             else if (i > 0)
-              ValueListenableBuilder<int>(
-                valueListenable: _frameTick,
+              ValueListenableBuilder<({int gen, LiquidPopupGeometry geom})?>(
+                valueListenable: _geomNotifier,
                 child: Divider(
                   height: 0.5,
                   indent: 48,
@@ -721,27 +767,17 @@ class _AnchoredBlurMenuOverlayState<T>
                       ? Colors.white.withValues(alpha: 0.06)
                       : Colors.black.withValues(alpha: 0.05),
                 ),
-                builder: (_, __, child) {
-                  final geom = _computeCurrentGeom(
-                    effectiveAnchor: effectiveAnchor,
-                    targetPanelRect: targetPanelRect,
-                    expandDown: expandDown,
-                    hasAnchor: hasAnchor,
-                  );
-                  return Opacity(opacity: geom.contentOpacity, child: child);
+                builder: (_, entry, child) {
+                  final g = resolveGeom(entry);
+                  return Opacity(opacity: g.contentOpacity, child: child);
                 },
               ),
             // 合并 contentOpacity * itemReveal 为单层 Opacity，杜绝嵌套 saveLayer 离屏合成
-            ValueListenableBuilder<int>(
-              valueListenable: _frameTick,
+            ValueListenableBuilder<({int gen, LiquidPopupGeometry geom})?>(
+              valueListenable: _geomNotifier,
               child: staticRows[i],
-              builder: (_, __, child) {
-                final geom = _computeCurrentGeom(
-                  effectiveAnchor: effectiveAnchor,
-                  targetPanelRect: targetPanelRect,
-                  expandDown: expandDown,
-                  hasAnchor: hasAnchor,
-                );
+              builder: (_, entry, child) {
+                final g = resolveGeom(entry);
                 final double itemT = reduceMotion
                     ? 1.0
                     : _physics.itemReveal(
@@ -750,7 +786,7 @@ class _AnchoredBlurMenuOverlayState<T>
                         expandDown: expandDown,
                       );
                 final double mergedOpacity =
-                    (geom.contentOpacity * itemT).clamp(0.0, 1.0);
+                    (g.contentOpacity * itemT).clamp(0.0, 1.0);
                 final double itemDy = reduceMotion
                     ? 0.0
                     : ((expandDown ? -5.0 : 5.0) * (1.0 - itemT));
@@ -816,28 +852,24 @@ class _AnchoredBlurMenuOverlayState<T>
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
                           onTap: () => _beginClose(),
-                          child: ValueListenableBuilder<int>(
-                            valueListenable: _frameTick,
+                          child: ValueListenableBuilder<
+                              ({int gen, LiquidPopupGeometry geom})?>(
+                            valueListenable: _geomNotifier,
                             child: cachedBackdropTexture,
-                            builder: (_, __, backdropChild) {
-                              final geom = _computeCurrentGeom(
-                                effectiveAnchor: effectiveAnchor,
-                                targetPanelRect: targetPanelRect,
-                                expandDown: expandDown,
-                                hasAnchor: hasAnchor,
-                              );
+                            builder: (_, entry, backdropChild) {
+                              final g = resolveGeom(entry);
                               final Color scrimColor = (isDark
                                       ? Colors.black
                                       : const Color(0xFF0F172A))
                                   .withValues(
-                                alpha: maxScrim * geom.backdropAlpha,
+                                alpha: maxScrim * g.backdropAlpha,
                               );
                               return Stack(
                                 fit: StackFit.expand,
                                 children: [
                                   if (showBlurredSnapshot)
                                     Opacity(
-                                      opacity: geom.backdropAlpha,
+                                      opacity: g.backdropAlpha,
                                       child: backdropChild,
                                     ),
                                   ColoredBox(color: scrimColor),
@@ -849,7 +881,7 @@ class _AnchoredBlurMenuOverlayState<T>
                       ),
                     ),
 
-                    // 2. 静态包围盒 + RepaintBoundary + repaint:_frameTick 液态融合壳体（120Hz 零 Layout / 零重建）
+                    // 2. 静态包围盒 + RepaintBoundary + repaint:_geomNotifier 液态融合壳体（120Hz 零 Layout / 零重建）
                     if (maxMenuHeight > 24.0 &&
                         maxUnionBounds.width > 2 &&
                         maxUnionBounds.height > 2)
@@ -859,14 +891,10 @@ class _AnchoredBlurMenuOverlayState<T>
                           child: RepaintBoundary(
                             child: CustomPaint(
                               painter: _LiquidPopupShellPainter(
-                                repaint: _frameTick,
+                                repaint: _geomNotifier,
                                 origin: maxUnionBounds.topLeft,
-                                geometryBuilder: () => _computeCurrentGeom(
-                                  effectiveAnchor: effectiveAnchor,
-                                  targetPanelRect: targetPanelRect,
-                                  expandDown: expandDown,
-                                  hasAnchor: hasAnchor,
-                                ),
+                                geometryBuilder: () =>
+                                    resolveGeom(_geomNotifier.value),
                                 anchorRadius: 20.0,
                                 hasAnchor: hasAnchor,
                                 fillColor: panelFillColor,
@@ -886,23 +914,19 @@ class _AnchoredBlurMenuOverlayState<T>
                         rect: effectiveAnchor,
                         child: ExcludeSemantics(
                           child: IgnorePointer(
-                            child: ValueListenableBuilder<int>(
-                              valueListenable: _frameTick,
+                            child: ValueListenableBuilder<
+                                ({int gen, LiquidPopupGeometry geom})?>(
+                              valueListenable: _geomNotifier,
                               child: cachedAnchorPreview,
-                              builder: (_, __, child) {
-                                final geom = _computeCurrentGeom(
-                                  effectiveAnchor: effectiveAnchor,
-                                  targetPanelRect: targetPanelRect,
-                                  expandDown: expandDown,
-                                  hasAnchor: hasAnchor,
-                                );
+                              builder: (_, entry, child) {
+                                final g = resolveGeom(entry);
                                 final Offset centerDelta =
-                                    geom.anchorRect.center -
+                                    g.anchorRect.center -
                                         effectiveAnchor.center;
                                 return Transform.translate(
                                   offset: centerDelta,
                                   child: Transform.scale(
-                                    scale: geom.anchorScale,
+                                    scale: g.anchorScale,
                                     alignment: Alignment.center,
                                     child: child,
                                   ),
@@ -930,34 +954,30 @@ class _AnchoredBlurMenuOverlayState<T>
                           namesRoute: true,
                           label: widget.headerTitle ?? '操作菜单',
                           child: FocusTraversalGroup(
-                            child: ValueListenableBuilder<int>(
-                              valueListenable: _frameTick,
+                            child: ValueListenableBuilder<
+                                ({int gen, LiquidPopupGeometry geom})?>(
+                              valueListenable: _geomNotifier,
                               child: staticMenuBox,
-                              builder: (_, __, child) {
-                                final geom = _computeCurrentGeom(
-                                  effectiveAnchor: effectiveAnchor,
-                                  targetPanelRect: targetPanelRect,
-                                  expandDown: expandDown,
-                                  hasAnchor: hasAnchor,
-                                );
+                              builder: (_, entry, child) {
+                                final g = resolveGeom(entry);
                                 final Offset panelDelta =
-                                    geom.panelRect.topLeft -
+                                    g.panelRect.topLeft -
                                         targetPanelRect.topLeft;
                                 final Matrix4 m = Matrix4.identity()
                                   ..translateByDouble(
                                     panelDelta.dx,
-                                    panelDelta.dy + geom.contentOffsetY,
+                                    panelDelta.dy + g.contentOffsetY,
                                     0.0,
                                     1.0,
                                   )
                                   ..scaleByDouble(
-                                    geom.panelScaleX,
-                                    geom.panelScaleY,
+                                    g.panelScaleX,
+                                    g.panelScaleY,
                                     1.0,
                                     1.0,
                                   );
                                 return IgnorePointer(
-                                  ignoring: geom.contentOpacity < 0.25,
+                                  ignoring: g.contentOpacity < 0.25,
                                   child: Transform(
                                     transform: m,
                                     alignment: Alignment.topLeft,
@@ -1197,6 +1217,7 @@ class _AnchoredMenuRowState<T> extends State<_AnchoredMenuRow<T>> {
               duration: widget.reduceMotion
                   ? Duration.zero
                   : const Duration(milliseconds: 100),
+              curve: _pressCurve,
               margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
               decoration: BoxDecoration(

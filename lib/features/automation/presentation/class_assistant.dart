@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/liquid_glass.dart';
+import '../../../core/widgets/liquid_glass_controls.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../data/class_automation_service.dart';
 
@@ -69,9 +72,17 @@ class AssistantSummary extends ConsumerWidget {
         ? (isDark ? const Color(0xFF3C2B16) : const Color(0xFFFFF4E5))
         : palette.primarySoft;
     return TactileCard(
-      onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (_) => const ClassAssistantPage(),
-      )),
+      onTap: () {
+        if (GoRouter.maybeOf(context) != null) {
+          context.push('/class-assistant');
+        } else {
+          Navigator.of(context, rootNavigator: true).push(
+            MaterialPageRoute<void>(
+              builder: (_) => const ClassAssistantPage(),
+            ),
+          );
+        }
+      },
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
       child: Row(
         children: [
@@ -187,6 +198,8 @@ class _LeadTimePicker extends StatelessWidget {
                 ),
               ),
               LiquidGlassPill(
+                useBackdropBlur: false,
+                showShadow: false,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 child: Text(
@@ -256,25 +269,94 @@ class ClassAssistantPage extends ConsumerStatefulWidget {
 
 class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
   final _vendorSectionKey = GlobalKey();
+  ClassAutomationController? _cachedCtrl;
+  Timer? _islandSaveDebounce;
+  int? _pendingOffsetX;
+  int? _pendingOffsetY;
+  int? _pendingScale;
+
+  @override
+  void dispose() {
+    _islandSaveDebounce?.cancel();
+    _flushPendingIslandSave();
+    super.dispose();
+  }
+
+  void _scheduleIslandSave({int? offsetX, int? offsetY, int? scale}) {
+    if (offsetX != null) _pendingOffsetX = offsetX;
+    if (offsetY != null) _pendingOffsetY = offsetY;
+    if (scale != null) _pendingScale = scale;
+    _islandSaveDebounce?.cancel();
+    _islandSaveDebounce = Timer(const Duration(milliseconds: 280), () {
+      if (!mounted) return;
+      _flushPendingIslandSave();
+    });
+  }
+
+  void _flushPendingIslandSave() {
+    final x = _pendingOffsetX;
+    final y = _pendingOffsetY;
+    final s = _pendingScale;
+    final ctrl = _cachedCtrl;
+    if (ctrl == null || (x == null && y == null && s == null)) return;
+    _pendingOffsetX = null;
+    _pendingOffsetY = null;
+    _pendingScale = null;
+    try {
+      ctrl.updateIslandLayout(
+        offsetX: x,
+        offsetY: y,
+        scale: s,
+        persist: true,
+      );
+    } catch (_) {
+      // ProviderScope 已销毁时静默忽略延迟保存
+    }
+  }
 
   void _revealVendorGuide() {
-    Future<void>.delayed(const Duration(milliseconds: 220), () {
-      if (!mounted) return;
-      final target = _vendorSectionKey.currentContext;
-      if (target == null) return;
-      Scrollable.ensureVisible(
-        target,
-        alignment: 0.12,
-        duration: const Duration(milliseconds: 260),
-        curve: Curves.easeOutCubic,
-      );
-    });
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    Future<void>.delayed(
+      reduceMotion ? Duration.zero : const Duration(milliseconds: 220),
+      () {
+        if (!mounted) return;
+        final target = _vendorSectionKey.currentContext;
+        if (target == null || !target.mounted) return;
+        Scrollable.ensureVisible(
+          target,
+          alignment: 0.12,
+          duration: reduceMotion
+              ? Duration.zero
+              : const Duration(milliseconds: 240),
+          curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+        );
+      },
+    );
+  }
+
+  Widget _glassSwitchTile({
+    required String title,
+    required String subtitle,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return ListTile(
+      title: Text(title),
+      subtitle: Text(subtitle),
+      trailing: LiquidGlassSwitch(
+        value: value,
+        semanticLabel: title,
+        onChanged: onChanged,
+      ),
+      onTap: () => onChanged(!value),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(classAutomationProvider);
     final ctrl = ref.read(classAutomationProvider.notifier);
+    _cachedCtrl = ctrl;
     final status = state.status;
     final logs = (status['logs'] as List? ?? const []).cast<Map>();
     final paused = status['paused'] == true;
@@ -302,11 +384,10 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
             onPressed: ctrl.syncWithTimetable,
             icon: const Icon(Icons.refresh)),
       ]),
-      body: ListView(
-          // 外层 Scaffold 的 extendBody 已把悬浮栏和系统安全区计入底部 padding。
-          // 再留出渐变遮罩的空间，确保展开后的末行也能完整滚出。
-          padding: EdgeInsets.fromLTRB(
-              16, 8, 16, MediaQuery.paddingOf(context).bottom + 24),
+      body: SafeArea(
+        top: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
           children: [
             if (state.enabled && (paused || today)) ...[
               _Panel(
@@ -343,18 +424,19 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
                 onChanged: ctrl.setLead,
               ),
               const Divider(height: 0.5, indent: 16),
-              SwitchListTile.adaptive(
-                  title: const Text('上课中保持上岛'),
-                  subtitle: const Text(
-                      '开启后上课期间在状态栏继续展示下课倒计时胶囊；关闭则上课后自动降回普通静默通知。'),
-                  value: state.keepLiveInClass,
-                  onChanged: ctrl.setKeepLiveInClass),
+              _glassSwitchTile(
+                title: '上课中保持上岛',
+                subtitle: '开启后上课期间在状态栏继续展示下课倒计时胶囊；关闭则上课后自动降回普通静默通知。',
+                value: state.keepLiveInClass,
+                onChanged: ctrl.setKeepLiveInClass,
+              ),
               const Divider(height: 0.5, indent: 16),
-              SwitchListTile.adaptive(
-                  title: const Text('短课间保持勿扰'),
-                  subtitle: const Text('相邻课程间隔不超过 30 分钟时保持勿扰，默认下课就恢复。'),
-                  value: state.keepBreak,
-                  onChanged: ctrl.setKeepBreak),
+              _glassSwitchTile(
+                title: '短课间保持勿扰',
+                subtitle: '相邻课程间隔不超过 30 分钟时保持勿扰，默认下课就恢复。',
+                value: state.keepBreak,
+                onChanged: ctrl.setKeepBreak,
+              ),
             ])),
             const SizedBox(height: 20),
             Padding(
@@ -396,12 +478,13 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
               permission('exact', '闹钟和提醒', '未允许时可能延迟上课或下课操作',
                   () => ctrl.openSettings(exact: true)),
               const Divider(height: 0.5, indent: 16),
-              SwitchListTile.adaptive(
-                  title: const Text('系统闹钟模式'),
-                  subtitle: const Text(
-                      '允许后台活动后仍有延迟时再开启。需允许闹钟和提醒，系统会显示下次闹钟，可能增加耗电。助手不播放铃声。'),
-                  value: state.alarmClock,
-                  onChanged: ctrl.setAlarmClock),
+              _glassSwitchTile(
+                title: '系统闹钟模式',
+                subtitle:
+                    '允许后台活动后仍有延迟时再开启。需允许闹钟和提醒，系统会显示下次闹钟，可能增加耗电。助手不播放铃声。',
+                value: state.alarmClock,
+                onChanged: ctrl.setAlarmClock,
+              ),
               const Divider(height: 0.5, indent: 16),
               permission(
                   'dnd', '勿扰权限', '仅自动勿扰需要，允许后请返回开启开关', ctrl.openDndSettings),
@@ -495,6 +578,7 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
                     ]),
             ])),
           ]),
+      ),
     );
   }
 
@@ -551,7 +635,6 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
       required double min,
       required double max,
       required ValueChanged<double> onChanged,
-      required ValueChanged<double> onChangeEnd,
     }) {
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
@@ -569,12 +652,13 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
               ),
             ),
             Expanded(
-              child: Slider(
+              child: LiquidGlassSlider(
                 value: value.clamp(min, max),
                 min: min,
                 max: max,
+                semanticLabel: label,
+                height: 40,
                 onChanged: onChanged,
-                onChangeEnd: onChangeEnd,
               ),
             ),
             SizedBox(
@@ -657,9 +741,9 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
             onTap: overlayAllowed ? null : ctrl.openOverlaySettings,
           ),
           const Divider(height: 0.5, indent: 16),
-          SwitchListTile.adaptive(
-            title: const Text('实时布局预览'),
-            subtitle: const Text('在状态栏摄像头右侧立刻展示示例胶囊，拖动下方滑块实时校准'),
+          _glassSwitchTile(
+            title: '实时布局预览',
+            subtitle: '在状态栏摄像头右侧立刻展示示例胶囊，拖动下方滑块实时校准',
             value: state.islandPreview,
             onChanged: (v) async {
               if (v && !overlayAllowed) {
@@ -675,10 +759,11 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
             value: state.islandOffsetX.toDouble(),
             min: -40,
             max: 60,
-            onChanged: (v) =>
-                ctrl.updateIslandLayout(offsetX: v.round(), persist: false),
-            onChangeEnd: (v) =>
-                ctrl.updateIslandLayout(offsetX: v.round(), persist: true),
+            onChanged: (v) {
+              final next = v.round();
+              ctrl.updateIslandLayout(offsetX: next, persist: false);
+              _scheduleIslandSave(offsetX: next);
+            },
           ),
           sliderRow(
             label: '纵向偏移',
@@ -686,10 +771,11 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
             value: state.islandOffsetY.toDouble(),
             min: -12,
             max: 24,
-            onChanged: (v) =>
-                ctrl.updateIslandLayout(offsetY: v.round(), persist: false),
-            onChangeEnd: (v) =>
-                ctrl.updateIslandLayout(offsetY: v.round(), persist: true),
+            onChanged: (v) {
+              final next = v.round();
+              ctrl.updateIslandLayout(offsetY: next, persist: false);
+              _scheduleIslandSave(offsetY: next);
+            },
           ),
           sliderRow(
             label: '胶囊缩放',
@@ -697,10 +783,11 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
             value: state.islandScale.toDouble(),
             min: 80,
             max: 120,
-            onChanged: (v) =>
-                ctrl.updateIslandLayout(scale: v.round(), persist: false),
-            onChangeEnd: (v) =>
-                ctrl.updateIslandLayout(scale: v.round(), persist: true),
+            onChanged: (v) {
+              final next = v.round();
+              ctrl.updateIslandLayout(scale: next, persist: false);
+              _scheduleIslandSave(scale: next);
+            },
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
@@ -713,7 +800,13 @@ class _ClassAssistantPageState extends ConsumerState<ClassAssistantPage> {
                   ),
                 ),
                 TextButton(
-                  onPressed: ctrl.resetIslandLayout,
+                  onPressed: () {
+                    _islandSaveDebounce?.cancel();
+                    _pendingOffsetX = null;
+                    _pendingOffsetY = null;
+                    _pendingScale = null;
+                    ctrl.resetIslandLayout();
+                  },
                   style: TextButton.styleFrom(
                     visualDensity: VisualDensity.compact,
                   ),

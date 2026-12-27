@@ -298,26 +298,29 @@ class MqttStreamParser {
     }
     _buffer.addAll(chunk);
 
+    final fullBytes = Uint8List.fromList(_buffer);
     final packets = <MqttRawPacket>[];
     var offset = 0;
 
-    while (offset < _buffer.length) {
-      if (_buffer.length - offset < 2) break;
-      final view = Uint8List.fromList(_buffer.sublist(offset));
-      final firstByte = view[0];
-      final decodedLen = MqttPacketCodec.decodeRemainingLength(view, 1);
+    while (offset < fullBytes.length) {
+      if (fullBytes.length - offset < 2) break;
+      final firstByte = fullBytes[offset];
+      final decodedLen =
+          MqttPacketCodec.decodeRemainingLength(fullBytes, offset + 1);
       if (decodedLen == null) break;
 
       final (remainingLen, lenBytes) = decodedLen;
       final totalPacketLen = 1 + lenBytes + remainingLen;
-      if (view.length < totalPacketLen) break;
+      if (fullBytes.length - offset < totalPacketLen) break;
 
+      final bodyStart = offset + 1 + lenBytes;
+      final bodyEnd = offset + totalPacketLen;
       packets.add(
         MqttRawPacket(
           type: (firstByte >> 4) & 0x0F,
           flags: firstByte & 0x0F,
           body: Uint8List.fromList(
-            view.sublist(1 + lenBytes, totalPacketLen),
+            Uint8List.sublistView(fullBytes, bodyStart, bodyEnd),
           ),
         ),
       );
@@ -341,7 +344,9 @@ class ShuttleLiveService {
   ShuttleLiveService({
     this.endpoint = defaultEndpoint,
     this.topic = defaultTopic,
-  });
+    Future<WebSocket> Function(String url, {Iterable<String>? protocols})?
+        socketConnector,
+  }) : _socketConnector = socketConnector ?? WebSocket.connect;
 
   static const String defaultEndpoint = 'wss://ws.buswee.com/mqtt';
   static const String defaultPoiId = '1820674733731057666';
@@ -349,6 +354,8 @@ class ShuttleLiveService {
 
   final String endpoint;
   final String topic;
+  final Future<WebSocket> Function(String url, {Iterable<String>? protocols})
+      _socketConnector;
 
   final ValueNotifier<ShuttleLiveSnapshot> notifier =
       ValueNotifier<ShuttleLiveSnapshot>(const ShuttleLiveSnapshot());
@@ -366,6 +373,7 @@ class ShuttleLiveService {
   bool _disposed = false;
   bool _running = false;
   int _reconnectAttempt = 0;
+  int _connectGen = 0;
 
   ShuttleLiveSnapshot get snapshot => notifier.value;
 
@@ -381,6 +389,7 @@ class ShuttleLiveService {
 
   void stop() {
     _running = false;
+    _connectGen++;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _pingTimer?.cancel();
@@ -405,6 +414,7 @@ class ShuttleLiveService {
   Future<void> _connect() async {
     if (_disposed || !_running) return;
 
+    final gen = ++_connectGen;
     _closeSocket(sendDisconnect: false);
     _parser.clear();
     notifier.value = snapshot.copyWith(
@@ -413,13 +423,14 @@ class ShuttleLiveService {
     );
 
     try {
-      final ws = await WebSocket.connect(
+      final ws = await _socketConnector(
         endpoint,
         protocols: const ['mqtt'],
       ).timeout(const Duration(seconds: 8));
 
-      if (_disposed || !_running) {
-        await ws.close();
+      // 若在握手期间发生 stop()/重新 start()/dispose()，立刻关闭过期连接防止孤儿 Socket 泄漏
+      if (_disposed || !_running || gen != _connectGen) {
+        unawaited(ws.close().catchError((_) {}));
         return;
       }
 
@@ -427,9 +438,18 @@ class ShuttleLiveService {
       ws.pingInterval = const Duration(seconds: 25);
 
       _socketSub = ws.listen(
-        _onSocketData,
-        onError: (Object error) => _handleDisconnect('实时通道异常'),
-        onDone: () => _handleDisconnect('连接已断开，重连中…'),
+        (data) {
+          if (gen != _connectGen) return;
+          _onSocketData(data, gen);
+        },
+        onError: (Object error) {
+          if (gen != _connectGen) return;
+          _handleDisconnect('实时通道异常', gen);
+        },
+        onDone: () {
+          if (gen != _connectGen) return;
+          _handleDisconnect('连接已断开，重连中…', gen);
+        },
         cancelOnError: true,
       );
 
@@ -437,12 +457,13 @@ class ShuttleLiveService {
           'sgu_box_${DateTime.now().millisecondsSinceEpoch}_${_random.nextInt(9999)}';
       ws.add(MqttPacketCodec.buildConnectPacket(clientId, keepAliveSec: 30));
     } catch (_) {
-      _handleDisconnect('无法连接实时车位服务');
+      if (gen != _connectGen) return;
+      _handleDisconnect('无法连接实时车位服务', gen);
     }
   }
 
-  void _onSocketData(dynamic data) {
-    if (_disposed || !_running) return;
+  void _onSocketData(dynamic data, int gen) {
+    if (_disposed || !_running || gen != _connectGen) return;
     List<int> bytes;
     if (data is Uint8List) {
       bytes = data;
@@ -469,13 +490,13 @@ class ShuttleLiveService {
         if (returnCode == 0) {
           _reconnectAttempt = 0;
           _socket?.add(MqttPacketCodec.buildSubscribePacket(1, topic));
-          _startPingTimer();
+          _startPingTimer(gen);
           notifier.value = snapshot.copyWith(
             status: ShuttleLiveStatus.connected,
             clearError: true,
           );
         } else {
-          _handleDisconnect('实时通道握手失败 ($returnCode)');
+          _handleDisconnect('实时通道握手失败 ($returnCode)', gen);
           return;
         }
       } else if (packet.type == MqttPacketCodec.typePublish) {
@@ -512,21 +533,22 @@ class ShuttleLiveService {
     );
   }
 
-  void _startPingTimer() {
+  void _startPingTimer(int gen) {
     _pingTimer?.cancel();
     _pingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+      if (gen != _connectGen) return;
       final ws = _socket;
       if (ws == null || ws.readyState != WebSocket.open) return;
       try {
         ws.add(MqttPacketCodec.buildPingReqPacket());
       } catch (_) {
-        _handleDisconnect('心跳超时，重连中…');
+        _handleDisconnect('心跳超时，重连中…', gen);
       }
     });
   }
 
-  void _handleDisconnect(String reason) {
-    if (_disposed || !_running) return;
+  void _handleDisconnect(String reason, int gen) {
+    if (_disposed || !_running || gen != _connectGen) return;
     _pingTimer?.cancel();
     _pingTimer = null;
     _closeSocket(sendDisconnect: false);
@@ -540,6 +562,7 @@ class ShuttleLiveService {
     final delaySec = min(15, 2 << min(_reconnectAttempt, 3));
     _reconnectAttempt++;
     _reconnectTimer = Timer(Duration(seconds: delaySec), () {
+      if (_disposed || !_running || gen != _connectGen) return;
       unawaited(_connect());
     });
   }

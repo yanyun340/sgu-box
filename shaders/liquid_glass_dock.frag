@@ -98,40 +98,40 @@ void main() {
   float domeHeight = sqrt(max(0.0, 1.0 - (1.0 - dIn) * (1.0 - dIn)));
   float pressBoost = clamp(uPress, 0.0, 1.1);
 
-  // 宽范围曲面折射 + 柱面均匀微凸放大（纵向 6.5% 突出上下滚动水滴放大感，横向克制防两端拉歪）
-  vec2 refrOffset = -normal * ((12.5 + 2.2 * pressBoost) * dpr * edgeCurve);
+  // 柔和曲面折射 + 极克制微凸放大（边缘呈现水滴质感，中心避免将滚过文字拉扯放大成重影噪点）
+  vec2 refrOffset = -normal * ((9.2 + 2.0 * pressBoost) * dpr * edgeCurve);
   vec2 magOffset = vec2(
-    -localPx.x * 0.020,
-    -localPx.y * 0.068
+    -localPx.x * 0.012,
+    -localPx.y * 0.036
   ) * domeHeight;
   vec2 samplePx = fragPx + refrOffset + magOffset;
 
-  // 紧密清透轻磨砂（1.85–2.25dp 半径，零点阵重影同时保留清晰的整块水滴透射感）
-  float baseFrostPx = mix(1.85, 2.25, uIsDark) * dpr;
-  float frostPx = baseFrostPx * mix(1.0, 0.50, edgeCurve);
+  // 适度柔和轻霜磨砂（2.7–3.1dp 半径，把背后滚过文字柔化为平滑色雾同时保留胶囊玻璃通透度）
+  float baseFrostPx = mix(2.70, 3.10, uIsDark) * dpr;
+  float frostPx = baseFrostPx * mix(1.0, 0.58, edgeCurve);
   vec3 refrColor = sampleFrostedTight(samplePx, frostPx, safeSize);
 
   // 细腻光学微色散（集中在偏外弧面，中心保持纯净不泛彩）
-  float dispCurve = pow(max(1.0 - dIn, 1e-4), 1.85);
-  float dispPx = (1.25 + 0.30 * pressBoost) * dpr * dispCurve;
+  float dispCurve = pow(max(1.0 - dIn, 1e-4), 1.90);
+  float dispPx = (1.10 + 0.25 * pressBoost) * dpr * dispCurve;
   if (dispPx > 0.22) {
     vec2 dispVec = -normal * dispPx;
     float rCh = sampleBackdrop(samplePx + dispVec, safeSize).r;
     float bCh = sampleBackdrop(samplePx - dispVec, safeSize).b;
-    float dispMix = clamp(dispCurve * 0.45, 0.0, 0.45);
+    float dispMix = clamp(dispCurve * 0.40, 0.0, 0.40);
     refrColor.r = mix(refrColor.r, rCh, dispMix);
     refrColor.b = mix(refrColor.b, bCh, dispMix);
   }
 
   // 类似 iOS Regular 的轻微鲜活度提振（防止玻璃发灰）
-  refrColor = adjustVibrancy(refrColor, mix(1.16, 1.12, uIsDark));
+  refrColor = adjustVibrancy(refrColor, mix(1.14, 1.10, uIsDark));
 
-  // 纯中性无色清透薄洗（更水润通透，同时保持 Tab 图标文字清晰可读）
-  float centerWeight = smoothstep(0.0, 0.80, dIn);
-  vec3 washColor = mix(vec3(1.0), vec3(0.09, 0.095, 0.105), uIsDark);
+  // 纯中性高可读清透磨砂洗（边缘保持晶透折射，中心提升雾度洗色确保浅/深色下图标与文字清晰无重影）
+  float centerWeight = smoothstep(0.0, 0.78, dIn);
+  vec3 washColor = mix(vec3(0.985, 0.990, 1.0), vec3(0.085, 0.092, 0.110), uIsDark);
   float washAlpha = mix(
-    mix(0.18, 0.32, centerWeight), // 浅色：边缘 18% -> 中心 32% 纯白薄洗
-    mix(0.24, 0.40, centerWeight), // 深色：边缘 24% -> 中心 40% 中性深墨洗
+    mix(0.46, 0.64, centerWeight), // 浅色：边缘 46% -> 中心 64% 纯白柔雾洗
+    mix(0.50, 0.68, centerWeight), // 深色：边缘 50% -> 中心 68% 中性深墨洗
     uIsDark
   );
   vec3 glassRgb = mix(refrColor, washColor, washAlpha);

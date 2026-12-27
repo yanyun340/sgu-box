@@ -191,7 +191,7 @@ internal object LiquidIslandOverlayController {
             LiquidIslandStore.notifyOverlayFallback(app, "window_add_failed")
             return
         }
-        LiquidIslandStore.notifyOverlayMountedSuccess()
+        LiquidIslandStore.notifyOverlayMountedSuccess(app)
 
         if (expandedBackdrop != null) {
             updateOrRenderExpandedCard(app, now)
@@ -474,12 +474,34 @@ internal object LiquidIslandOverlayController {
         val cardWidth = minOf(dm.widthPixels - dp(app, 24f), dp(app, 356f))
 
         val backdrop = object : FrameLayout(app) {
+            private var hadWindowFocus = false
+
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
                     collapseExpanded()
                     return true
                 }
                 return super.dispatchKeyEvent(event)
+            }
+
+            override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+                super.onWindowFocusChanged(hasWindowFocus)
+                if (hasWindowFocus) {
+                    hadWindowFocus = true
+                } else if (hadWindowFocus) {
+                    // 来电、下拉通知栏、按 Home 或切换后台导致浮卡失焦时自动收起，避免遮罩滞留全屏
+                    mainHandler.post {
+                        if (expandedBackdrop === this) collapseExpanded()
+                    }
+                }
+            }
+
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                    collapseExpanded()
+                    return true
+                }
+                return super.onTouchEvent(event)
             }
         }.apply {
             setBackgroundColor(Color.parseColor("#33000000"))
@@ -536,7 +558,8 @@ internal object LiquidIslandOverlayController {
             WindowManager.LayoutParams.MATCH_PARENT,
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT,
         ).apply {
             if (Build.VERSION.SDK_INT >= 30) {

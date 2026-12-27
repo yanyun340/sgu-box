@@ -52,6 +52,10 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
             if (uri.scheme != 'http' && uri.scheme != 'https') {
               return NavigationDecision.prevent;
             }
+            // 仅主框架导航参与登录守卫与 Cookie 跨域名同步，避免子 iframe 误触回跳
+            if (!req.isMainFrame) {
+              return NavigationDecision.navigate;
+            }
 
             final isTargetLogin = PddWebViewSession.isLoginOrVerifyUrl(req.url);
             // 离开登录页前往目标页前，或登录刚完成疑似被回跳登录页前，先同步跨域名 Cookie 至 api.pinduoduo.com
@@ -184,14 +188,6 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
         title: const Text('拼多多身份码'),
         actions: [
           IconButton(
-            tooltip: _rotateCodeOnly ? '还原横向码区' : '仅旋转码区',
-            icon: Icon(
-              Icons.screen_rotation_alt_rounded,
-              color: _rotateCodeOnly ? AppColors.primary : null,
-            ),
-            onPressed: _toggleCodeRotation,
-          ),
-          IconButton(
             tooltip: _brightnessBoosted ? '恢复默认亮度' : '高亮屏幕',
             icon: Icon(
               _brightnessBoosted
@@ -201,24 +197,67 @@ class _PddCodeWebViewPageState extends State<PddCodeWebViewPage> {
             ),
             onPressed: _toggleBrightness,
           ),
-          TextButton(
-            onPressed: _openLoginPage,
-            child: const Text('登录'),
-          ),
-          IconButton(
-            tooltip: '回到身份码',
-            icon: const Icon(Icons.qr_code_2_rounded),
-            onPressed: _openIdentityCodePage,
-          ),
           IconButton(
             tooltip: '刷新',
             icon: const Icon(Icons.refresh_rounded),
             onPressed: _refreshSmart,
           ),
-          IconButton(
-            tooltip: '直达拼多多 App 身份码',
-            icon: const Icon(Icons.open_in_new_rounded),
-            onPressed: () => LaunchService.openPinduoduoIdentityCode(context),
+          PopupMenuButton<String>(
+            tooltip: '更多操作',
+            onSelected: (action) {
+              switch (action) {
+                case 'rotate':
+                  _toggleCodeRotation();
+                case 'login':
+                  _openLoginPage();
+                case 'code':
+                  _openIdentityCodePage();
+                case 'open_app':
+                  LaunchService.openPinduoduoIdentityCode(context);
+              }
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: 'rotate',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    Icons.screen_rotation_alt_rounded,
+                    size: 20,
+                    color: _rotateCodeOnly ? AppColors.primary : null,
+                  ),
+                  title: Text(_rotateCodeOnly ? '还原横向码区' : '仅旋转码区'),
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'login',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.login_rounded, size: 20),
+                  title: Text('登录拼多多账号'),
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'code',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.qr_code_2_rounded, size: 20),
+                  title: Text('回到身份码页'),
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'open_app',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.open_in_new_rounded, size: 20),
+                  title: Text('直达拼多多 App'),
+                ),
+              ),
+            ],
           ),
         ],
       ),

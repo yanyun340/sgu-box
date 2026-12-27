@@ -145,10 +145,13 @@ class LaundryTrackerController extends StateNotifier<List<TrackedLaundryItem>> {
   }
 
   Future<LaundryTrackStartResult> startMachine(LaundryMachine machine) async {
+    if (machine.machineSn <= 0) {
+      return LaundryTrackStartResult.failed;
+    }
     final mins = machine.remainderMins > 0 ? machine.remainderMins : 1;
     final total = defaultTotalMinutes(machine.kind);
     return _startInternal(
-      id: 'sn_${machine.machineSn}',
+      id: 'sn_${kindKey(machine.kind)}_${machine.machineSn}',
       machineSn: machine.machineSn,
       kind: machine.kind,
       location: machine.roomGroupTitle,
@@ -218,16 +221,20 @@ class LaundryTrackerController extends StateNotifier<List<TrackedLaundryItem>> {
 
   Future<void> calibrateWithMachines(List<LaundryMachine> machines) async {
     if (kIsWeb || !Platform.isAndroid || machines.isEmpty) return;
-    final trackedSns =
-        state.where((t) => t.machineSn > 0).map((t) => t.machineSn).toSet();
-    if (trackedSns.isEmpty) return;
+    final trackedKeys = state
+        .where((t) => t.machineSn > 0)
+        .map((t) => (t.kind, t.machineSn))
+        .toSet();
+    if (trackedKeys.isEmpty) return;
 
     final payload = machines
         .where((m) =>
-            trackedSns.contains(m.machineSn) &&
+            m.machineSn > 0 &&
+            trackedKeys.contains((m.kind, m.machineSn)) &&
             m.status != LaundryStatus.offline)
         .map((m) => {
               'machineSn': m.machineSn,
+              'kind': kindKey(m.kind),
               'isRunning': m.isRunning,
               'isIdle': m.isIdle,
               'remainderMins': m.remainderMins,
@@ -264,10 +271,15 @@ class LaundryTrackerController extends StateNotifier<List<TrackedLaundryItem>> {
     } catch (_) {}
   }
 
-  TrackedLaundryItem? findByMachineSn(int sn) {
+  TrackedLaundryItem? findByMachineSn(
+    int sn, {
+    LaundryMachineKind? kind,
+  }) {
     if (sn <= 0) return null;
     for (final item in state) {
-      if (item.machineSn == sn) return item;
+      if (item.machineSn == sn && (kind == null || item.kind == kind)) {
+        return item;
+      }
     }
     return null;
   }

@@ -58,54 +58,88 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
             .filter(Boolean);
         }
 
+        function detectWeekParity(text) {
+          if (/单周|[（(\[]\s*单\s*[）)\]]|(?:\d|周)\s*单(?:\s*周)?(?=$|[\s,，、)）\]])/.test(text)) {
+            return 'odd';
+          }
+          if (/双周|[（(\[]\s*双\s*[）)\]]|(?:\d|周)\s*双(?:\s*周)?(?=$|[\s,，、)）\]])/.test(text)) {
+            return 'even';
+          }
+          return null;
+        }
+
         function parseWeekSegments(str) {
           var raw = cleanText(str);
           if (!raw) return [{ startWeek: 1, endWeek: 16, parity: 'all' }];
-          var parity = 'all';
-          if (raw.indexOf('单') >= 0) parity = 'odd';
-          else if (raw.indexOf('双') >= 0) parity = 'even';
 
-          // 去掉括号里的节次标注如 [01-02节]，保留周次部分
-          var weekPart = raw.replace(/\[[^\]]*\]/g, ' ');
-          var mBlock = weekPart.match(/(\d+(?:\s*[-~]\s*\d+)?(?:\s*[,，、]\s*\d+(?:\s*[-~]\s*\d+)?)*)\s*[\(（]?\s*[单双]?周/);
-          var expr = mBlock ? mBlock[1] : weekPart;
-          var parts = expr.split(/[,，、]/);
-          var segs = [];
+          // 仅剔除节次括号标注如 [01-02节]，保留 [周]/[单周]/[双周]
+          var weekPart = raw.replace(/\[\s*\d+[^\]]*节\s*\]/g, ' ');
+          var leadMatch = weekPart.match(/^\s*(单|双)周/);
+          var leadParity = leadMatch ? (leadMatch[1] === '单' ? 'odd' : 'even') : null;
+
+          var parts = weekPart.split(/[,，、]/);
+          var chunks = [];
           for (var i = 0; i < parts.length; i++) {
             var p = parts[i].trim();
             if (!p) continue;
-            var rm = p.match(/^(\d+)\s*[-~]\s*(\d+)$/);
+            var cp = detectWeekParity(p);
+            var hasWeekSuffix = p.indexOf('周') >= 0;
+            var rm = p.match(/(\d{1,2})\s*[-~至—]\s*(\d{1,2})/);
             if (rm) {
               var s = parseInt(rm[1], 10);
               var e = parseInt(rm[2], 10);
               if (s >= 1 && s <= 25 && e >= s && e <= 25) {
-                segs.push({ startWeek: s, endWeek: e, parity: parity });
+                chunks.push({ startWeek: s, endWeek: e, parity: cp, hasWeekSuffix: hasWeekSuffix });
               }
               continue;
             }
-            var sm = p.match(/^(\d+)$/);
+            var sm = p.match(/^(?:第\s*)?(\d{1,2})(?:\s*(?:[\[(（]?\s*[单双]?周\s*[\])）]?|[\[(（]\s*[单双]\s*[\])）]|[单双]))?$/);
             if (sm) {
               var w = parseInt(sm[1], 10);
               if (w >= 1 && w <= 25) {
-                segs.push({ startWeek: w, endWeek: w, parity: parity });
+                chunks.push({ startWeek: w, endWeek: w, parity: cp, hasWeekSuffix: hasWeekSuffix });
               }
             }
           }
+
+          var trailingParity = null;
+          if (chunks.length > 1) {
+            var lastP = chunks[chunks.length - 1].parity;
+            var earlierMarked = false;
+            for (var j = 0; j < chunks.length - 1; j++) {
+              if (chunks[j].parity || chunks[j].hasWeekSuffix) {
+                earlierMarked = true;
+                break;
+              }
+            }
+            if (lastP && !earlierMarked) trailingParity = lastP;
+          }
+
+          var segs = [];
+          for (var k = 0; k < chunks.length; k++) {
+            segs.push({
+              startWeek: chunks[k].startWeek,
+              endWeek: chunks[k].endWeek,
+              parity: chunks[k].parity || trailingParity || leadParity || 'all'
+            });
+          }
+
           if (segs.length === 0) {
-            var fbRange = raw.match(/(\d+)\s*[-~]\s*(\d+)/);
+            var fbParity = detectWeekParity(weekPart) || 'all';
+            var fbRange = weekPart.match(/(\d{1,2})\s*[-~至—]\s*(\d{1,2})/);
             if (fbRange) {
               segs.push({
                 startWeek: parseInt(fbRange[1], 10),
                 endWeek: parseInt(fbRange[2], 10),
-                parity: parity
+                parity: fbParity
               });
             } else {
-              var fbSingle = raw.match(/(\d+)\s*[\(（]?\s*[单双]?周/);
+              var fbSingle = weekPart.match(/(\d{1,2})\s*[\[(（]?\s*[单双]?周/);
               if (fbSingle) {
                 var sw = parseInt(fbSingle[1], 10);
-                segs.push({ startWeek: sw, endWeek: sw, parity: parity });
+                segs.push({ startWeek: sw, endWeek: sw, parity: fbParity });
               } else {
-                segs.push({ startWeek: 1, endWeek: 16, parity: parity });
+                segs.push({ startWeek: 1, endWeek: 16, parity: fbParity });
               }
             }
           }
@@ -202,7 +236,7 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
             name: name.slice(0, 32),
             teacher: teacher.slice(0, 24),
             location: location.slice(0, 28),
-            weekText: weekText || lines.join(' ')
+            weekText: weekText || lines.slice(1).join(' ')
           };
         }
 
@@ -319,6 +353,14 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setNavigationDelegate(
         NavigationDelegate(
+          onNavigationRequest: (req) {
+            final uri = Uri.tryParse(req.url);
+            if (uri == null) return NavigationDecision.navigate;
+            if (uri.scheme != 'http' && uri.scheme != 'https') {
+              return NavigationDecision.prevent;
+            }
+            return NavigationDecision.navigate;
+          },
           onPageStarted: (url) {
             if (!mounted) return;
             if (url.startsWith('http')) {

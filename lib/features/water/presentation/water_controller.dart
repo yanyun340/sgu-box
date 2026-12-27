@@ -233,12 +233,20 @@ class WaterController extends StateNotifier<WaterState> {
   final Duration _pollInterval;
 
   final Map<WaterVendor, WaterCredentials> _creds = {};
+  final Map<WaterVendor, int> _sessionGen = {
+    for (final v in WaterVendor.values) v: 0,
+  };
   final Set<WaterVendor> _opLocks = {};
   final Map<WaterVendor, Timer?> _smsTimers = {};
   final Map<WaterVendor, Timer?> _cooldownTimers = {};
   Timer? _orderPollTimer;
   bool _pollingInFlight = false;
   Future<void>? _initFuture;
+
+  int _genOf(WaterVendor vendor) => _sessionGen[vendor] ?? 0;
+
+  int _bumpGen(WaterVendor vendor) =>
+      _sessionGen[vendor] = (_sessionGen[vendor] ?? 0) + 1;
 
   WaterProviderClient clientOf(WaterVendor vendor) => _clients[vendor]!;
 
@@ -269,6 +277,7 @@ class WaterController extends StateNotifier<WaterState> {
   }
 
   Future<void> _runInit() async {
+    final startGen = {for (final v in WaterVendor.values) v: _genOf(v)};
     final savedPref = await _store.loadSavedPreferredVendor();
     final nextVendors = Map<WaterVendor, VendorWaterState>.from(state.vendors);
     WaterVendor? firstLoggedInVendor;
@@ -278,6 +287,14 @@ class WaterController extends StateNotifier<WaterState> {
       final cachedDevice = await _store.loadCachedDevice(v);
       final cachedOrder = await _store.loadActiveOrder(v);
       final lastAttemptMs = await _store.loadLastStartAttemptMs(v);
+      if (!mounted) return;
+      // 若 init 期间该厂商已发生登录/退出操作，保留最新会话态，禁止旧磁盘快照回滚
+      if (_genOf(v) != startGen[v]) {
+        final liveState = state.stateFor(v);
+        nextVendors[v] = liveState;
+        if (liveState.loggedIn) firstLoggedInVendor ??= v;
+        continue;
+      }
       final remainingSec = _remainingCooldownSec(lastAttemptMs);
       final isLoggedIn = creds != null && creds.isValid;
 
@@ -498,6 +515,8 @@ class WaterController extends StateNotifier<WaterState> {
     );
     try {
       final creds = await action();
+      if (!mounted) return false;
+      _bumpGen(vendor);
       _creds[vendor] = creds;
       await _store.saveCredentials(creds);
       if (!state.hasChosenVendor) {
@@ -542,6 +561,7 @@ class WaterController extends StateNotifier<WaterState> {
       return false;
     }
     if (state.stateFor(vendor).isBusy) return false;
+    final gen = _genOf(vendor);
     _updateVendor(
       vendor,
       (s) => s.copyWith(isBusy: true, clearMessage: true, isError: false),
@@ -549,9 +569,18 @@ class WaterController extends StateNotifier<WaterState> {
     try {
       final device = await clientOf(vendor).resolveDevice(creds, rawInput);
       final balance = await clientOf(vendor).fetchBalance(creds);
+      if (!mounted || _genOf(vendor) != gen) return false;
       final merged = balance != null ? device.copyWith(balance: balance) : device;
-      await _store.saveBoundIdentifier(vendor, merged.imeiOrSn);
+      final normalizedInput = vendor == WaterVendor.quzhi
+          ? QuzhiWaterClient.normalizeDeviceInput(rawInput)
+          : '';
+      final boundIdToSave = vendor == WaterVendor.quzhi &&
+              QuzhiWaterClient.isFormattedMac(normalizedInput)
+          ? normalizedInput
+          : merged.imeiOrSn;
+      await _store.saveBoundIdentifier(vendor, boundIdToSave);
       await _store.saveCachedDevice(merged);
+      if (!mounted || _genOf(vendor) != gen) return false;
       _updateVendor(
         vendor,
         (s) => s.copyWith(
@@ -564,17 +593,21 @@ class WaterController extends StateNotifier<WaterState> {
       );
       return true;
     } on WaterSessionExpiredException catch (e) {
-      await _handleSessionExpired(vendor, e.message);
+      if (_genOf(vendor) == gen) {
+        await _handleSessionExpired(vendor, e.message);
+      }
       return false;
     } catch (e) {
-      _updateVendor(
-        vendor,
-        (s) => s.copyWith(
-          isBusy: false,
-          message: _friendlyError(e),
-          isError: true,
-        ),
-      );
+      if (_genOf(vendor) == gen) {
+        _updateVendor(
+          vendor,
+          (s) => s.copyWith(
+            isBusy: false,
+            message: _friendlyError(e),
+            isError: true,
+          ),
+        );
+      }
       return false;
     }
   }
@@ -586,6 +619,7 @@ class WaterController extends StateNotifier<WaterState> {
     if (state.stateFor(vendor).isRefreshing || _opLocks.contains(vendor)) {
       return;
     }
+    final gen = _genOf(vendor);
 
     _updateVendor(
       vendor,
@@ -597,19 +631,33 @@ class WaterController extends StateNotifier<WaterState> {
 
     try {
       final boundId = await _store.loadBoundIdentifier(vendor);
-      final device = await clientOf(vendor).fetchDeviceStatus(
+      var device = await clientOf(vendor).fetchDeviceStatus(
         creds,
         boundIdentifier: boundId,
       );
+      if (!mounted || _genOf(vendor) != gen) return;
+      if (device == null && state.stateFor(vendor).device != null) {
+        try {
+          final latestBal = await clientOf(vendor).fetchBalance(creds);
+          if (!mounted || _genOf(vendor) != gen) return;
+          if (latestBal != null) {
+            device = state.stateFor(vendor).device!.copyWith(balance: latestBal);
+          }
+        } on WaterSessionExpiredException {
+          rethrow;
+        } catch (_) {}
+      }
       if (device != null && device.imeiOrSn.isNotEmpty) {
         await _store.saveCachedDevice(device);
       }
+      if (!mounted || _genOf(vendor) != gen) return;
 
       // 同步服务端进行中订单（覆盖杀后台、跨微信开水、超时恢复等场景）
       var activeOrder = await clientOf(vendor).queryActiveOrder(
         creds,
         device: device ?? state.stateFor(vendor).device,
       );
+      if (!mounted || _genOf(vendor) != gen) return;
 
       // 若 queryActiveOrder 返回空，但本地记录着未结束订单，则用 queryOrderStatus 复核一次
       final localOrder = state.stateFor(vendor).activeOrder;
@@ -619,6 +667,7 @@ class WaterController extends StateNotifier<WaterState> {
             creds,
             localOrder,
           );
+          if (!mounted || _genOf(vendor) != gen) return;
           if (checked.isActive) {
             activeOrder = checked;
           }
@@ -627,7 +676,8 @@ class WaterController extends StateNotifier<WaterState> {
         }
       }
 
-      // 若刷新期间用户触发了开阀/停水操作，则不覆盖正在变更的订单态
+      // 若刷新期间用户退出登录或触发了开阀/停水操作，则不覆盖最新状态
+      if (!mounted || _genOf(vendor) != gen) return;
       if (_opLocks.contains(vendor)) {
         _updateVendor(vendor, (s) => s.copyWith(isRefreshing: false));
         return;
@@ -638,6 +688,7 @@ class WaterController extends StateNotifier<WaterState> {
       } else {
         await _store.clearActiveOrder(vendor);
       }
+      if (!mounted || _genOf(vendor) != gen) return;
 
       _updateVendor(
         vendor,
@@ -658,16 +709,20 @@ class WaterController extends StateNotifier<WaterState> {
         _stopOrderPollingIfIdle();
       }
     } on WaterSessionExpiredException catch (e) {
-      await _handleSessionExpired(vendor, e.message);
+      if (_genOf(vendor) == gen) {
+        await _handleSessionExpired(vendor, e.message);
+      }
     } catch (e) {
-      _updateVendor(
-        vendor,
-        (s) => s.copyWith(
-          isRefreshing: false,
-          message: silent ? s.message : _friendlyError(e),
-          isError: silent ? s.isError : true,
-        ),
-      );
+      if (_genOf(vendor) == gen) {
+        _updateVendor(
+          vendor,
+          (s) => s.copyWith(
+            isRefreshing: false,
+            message: silent ? s.message : _friendlyError(e),
+            isError: silent ? s.isError : true,
+          ),
+        );
+      }
     }
   }
 
@@ -686,10 +741,12 @@ class WaterController extends StateNotifier<WaterState> {
       return false;
     }
 
+    final gen = _genOf(vendor);
     _opLocks.add(vendor);
     try {
       // 检查持久化冷却锁（以真实时钟为准，避免后台暂停 Timer 导致假冷却）
       final lastAttemptMs = await _store.loadLastStartAttemptMs(vendor);
+      if (!mounted || _genOf(vendor) != gen) return false;
       final remainSec = _remainingCooldownSec(lastAttemptMs);
       if (remainSec > 0) {
         _startCooldownTicker(vendor, remainSec);
@@ -711,6 +768,7 @@ class WaterController extends StateNotifier<WaterState> {
       // 发请求前先持久化冷却时间戳，防止超时或切后台连点导致重复扣费
       final nowMs = _clock().millisecondsSinceEpoch;
       await _store.saveLastStartAttemptMs(vendor, nowMs);
+      if (!mounted || _genOf(vendor) != gen) return false;
       _startCooldownTicker(vendor, startCooldownMs ~/ 1000);
 
       _updateVendor(
@@ -719,7 +777,9 @@ class WaterController extends StateNotifier<WaterState> {
       );
 
       final order = await clientOf(vendor).startWater(creds, device);
+      if (!mounted || _genOf(vendor) != gen) return false;
       await _store.saveActiveOrder(order);
+      if (!mounted || _genOf(vendor) != gen) return false;
       _updateVendor(
         vendor,
         (s) => s.copyWith(
@@ -733,18 +793,22 @@ class WaterController extends StateNotifier<WaterState> {
       _ensureOrderPolling();
       return true;
     } on WaterSessionExpiredException catch (e) {
-      await _handleSessionExpired(vendor, e.message);
+      if (_genOf(vendor) == gen) {
+        await _handleSessionExpired(vendor, e.message);
+      }
       return false;
     } on WaterApiException catch (e) {
+      if (!mounted || _genOf(vendor) != gen) return false;
       if (e.isTimeout) {
         final device = state.stateFor(vendor).device;
         if (device != null) {
           // 超时不直接判失败：立刻查服务端进行中订单，防止已开阀却漏显停水按钮
           final recovered =
-              await _tryRecoverOrderAfterTimeout(vendor, creds, device);
+              await _tryRecoverOrderAfterTimeout(vendor, creds, device, gen);
           if (recovered) return true;
         }
       }
+      if (!mounted || _genOf(vendor) != gen) return false;
       _updateVendor(
         vendor,
         (s) => s.copyWith(
@@ -755,14 +819,16 @@ class WaterController extends StateNotifier<WaterState> {
       );
       return false;
     } catch (e) {
-      _updateVendor(
-        vendor,
-        (s) => s.copyWith(
-          isBusy: false,
-          message: _friendlyError(e),
-          isError: true,
-        ),
-      );
+      if (_genOf(vendor) == gen) {
+        _updateVendor(
+          vendor,
+          (s) => s.copyWith(
+            isBusy: false,
+            message: _friendlyError(e),
+            isError: true,
+          ),
+        );
+      }
       return false;
     } finally {
       _opLocks.remove(vendor);
@@ -773,14 +839,17 @@ class WaterController extends StateNotifier<WaterState> {
     WaterVendor vendor,
     WaterCredentials creds,
     WaterDevice device,
+    int gen,
   ) async {
     try {
       final active = await clientOf(vendor).queryActiveOrder(
         creds,
         device: device,
       );
+      if (!mounted || _genOf(vendor) != gen) return false;
       if (active != null) {
         await _store.saveActiveOrder(active);
+        if (!mounted || _genOf(vendor) != gen) return false;
         _updateVendor(
           vendor,
           (s) => s.copyWith(
@@ -807,6 +876,7 @@ class WaterController extends StateNotifier<WaterState> {
     if (creds == null || !creds.isValid || order == null) return false;
     if (cur.isBusy) return false;
 
+    final gen = _genOf(vendor);
     _opLocks.add(vendor);
     _updateVendor(
       vendor,
@@ -815,13 +885,16 @@ class WaterController extends StateNotifier<WaterState> {
 
     try {
       await clientOf(vendor).stopWater(creds, order);
+      if (!mounted || _genOf(vendor) != gen) return false;
       await _store.clearActiveOrder(vendor);
+      if (!mounted || _genOf(vendor) != gen) return false;
 
       // 关阀后刷新余额与最终消费信息
       double? newBalance;
       try {
         newBalance = await clientOf(vendor).fetchBalance(creds);
       } catch (_) {}
+      if (!mounted || _genOf(vendor) != gen) return false;
 
       final nextDevice = (newBalance != null && cur.device != null)
           ? cur.device!.copyWith(balance: newBalance)
@@ -829,6 +902,7 @@ class WaterController extends StateNotifier<WaterState> {
       if (nextDevice != null && nextDevice.imeiOrSn.isNotEmpty) {
         await _store.saveCachedDevice(nextDevice);
       }
+      if (!mounted || _genOf(vendor) != gen) return false;
 
       _updateVendor(
         vendor,
@@ -846,18 +920,22 @@ class WaterController extends StateNotifier<WaterState> {
       _stopOrderPollingIfIdle();
       return true;
     } on WaterSessionExpiredException catch (e) {
-      await _handleSessionExpired(vendor, e.message);
+      if (_genOf(vendor) == gen) {
+        await _handleSessionExpired(vendor, e.message);
+      }
       return false;
     } catch (e) {
       // 保留 activeOrder，让用户随时可以再次点停止
-      _updateVendor(
-        vendor,
-        (s) => s.copyWith(
-          isBusy: false,
-          message: '停水请求失败（${_friendlyError(e)}），请再试一次',
-          isError: true,
-        ),
-      );
+      if (_genOf(vendor) == gen) {
+        _updateVendor(
+          vendor,
+          (s) => s.copyWith(
+            isBusy: false,
+            message: '停水请求失败（${_friendlyError(e)}），请再试一次',
+            isError: true,
+          ),
+        );
+      }
       return false;
     } finally {
       _opLocks.remove(vendor);
@@ -866,6 +944,7 @@ class WaterController extends StateNotifier<WaterState> {
 
   /// 退出单个厂商账号（不影响另一个厂商）
   Future<void> logout(WaterVendor vendor) async {
+    _bumpGen(vendor);
     _creds.remove(vendor);
     await _store.clearCredentials(vendor);
     await _store.clearCachedDevice(vendor);
@@ -893,22 +972,25 @@ class WaterController extends StateNotifier<WaterState> {
         final order = cur.activeOrder;
         final creds = _creds[vendor];
         if (order == null || creds == null || cur.isBusy) continue;
+        final gen = _genOf(vendor);
 
         try {
           final updated = await clientOf(vendor).queryOrderStatus(creds, order);
-          if (!mounted) return;
+          if (!mounted || _genOf(vendor) != gen) continue;
           if (!updated.isActive) {
             await _store.clearActiveOrder(vendor);
             double? balance;
             try {
               balance = await clientOf(vendor).fetchBalance(creds);
             } catch (_) {}
+            if (!mounted || _genOf(vendor) != gen) continue;
             final nextDev = (balance != null && cur.device != null)
                 ? cur.device!.copyWith(balance: balance)
                 : cur.device;
             if (nextDev != null && nextDev.imeiOrSn.isNotEmpty) {
               await _store.saveCachedDevice(nextDev);
             }
+            if (!mounted || _genOf(vendor) != gen) continue;
             final feeText = updated.monetary != null
                 ? '，本次消费 ¥${updated.monetary!.toStringAsFixed(2)}'
                 : '';
@@ -929,7 +1011,9 @@ class WaterController extends StateNotifier<WaterState> {
             );
           }
         } on WaterSessionExpiredException catch (e) {
-          await _handleSessionExpired(vendor, e.message);
+          if (_genOf(vendor) == gen) {
+            await _handleSessionExpired(vendor, e.message);
+          }
         } catch (_) {
           // 轮询偶发网络抖动静默忽略，等待下次轮询
         }
@@ -995,6 +1079,7 @@ class WaterController extends StateNotifier<WaterState> {
   }
 
   Future<void> _handleSessionExpired(WaterVendor vendor, String msg) async {
+    _bumpGen(vendor);
     _creds.remove(vendor);
     await _store.clearCredentials(vendor);
     await _store.clearActiveOrder(vendor);

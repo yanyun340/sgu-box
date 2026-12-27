@@ -40,10 +40,10 @@ class ExcelTimetableParser {
     // 1. OOXML .xlsx (ZIP magic: PK\x03\x04)
     if (_startsWith(bytes, const [0x50, 0x4B, 0x03, 0x04])) {
       try {
-        final rows = _XlsxReader.readFirstSheet(bytes);
-        if (rows.isNotEmpty) return rows;
+        return _XlsxReader.readFirstSheet(bytes);
       } catch (_) {
-        // 损坏或非标准 xlsx 时继续尝试其他格式
+        // 明确为二进制 ZIP 容器，解析失败时不回退到 CSV 文本解析，避免输出乱码行
+        return const [];
       }
     }
 
@@ -53,10 +53,10 @@ class ExcelTimetableParser {
       const [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1],
     )) {
       try {
-        final rows = _Biff8XlsReader.readFirstSheet(bytes);
-        if (rows.isNotEmpty) return rows;
+        return _Biff8XlsReader.readFirstSheet(bytes);
       } catch (_) {
-        // 忽略并尝试后续兜底
+        // 明确为 OLE2 二进制容器，解析失败时不回退到 CSV 文本解析
+        return const [];
       }
     }
 
@@ -291,7 +291,7 @@ class ExcelTimetableParser {
       name: _truncate(name, 40),
       teacher: _truncate(teacher, 24),
       location: _truncate(location, 40),
-      weekText: weekText.isNotEmpty ? weekText : contentLines.join(' '),
+      weekText: weekText.isNotEmpty ? weekText : contentLines.skip(1).join(' '),
     );
   }
 
@@ -686,6 +686,21 @@ class ExcelTimetableParser {
     return null;
   }
 
+  /// 仅在明确的周次单双周标记中识别单/双周，避免误伤《单片机》《双语》等课程名
+  static WeekParity? _detectWeekParity(String text) {
+    if (RegExp(
+      r'单周|[（(\[]\s*单\s*[）)\]]|(?:\d|周)\s*单(?:\s*周)?(?=$|[\s,，、)）\]])',
+    ).hasMatch(text)) {
+      return WeekParity.odd;
+    }
+    if (RegExp(
+      r'双周|[（(\[]\s*双\s*[）)\]]|(?:\d|周)\s*双(?:\s*周)?(?=$|[\s,，、)）\]])',
+    ).hasMatch(text)) {
+      return WeekParity.even;
+    }
+    return null;
+  }
+
   static List<_WeekSegment> _parseWeekSegments(
     String rawText, {
     WeekParity? overrideParity,
@@ -701,60 +716,111 @@ class ExcelTimetableParser {
       ];
     }
 
-    var parity = overrideParity ?? WeekParity.all;
-    if (overrideParity == null) {
-      if (raw.contains('单')) {
-        parity = WeekParity.odd;
-      } else if (raw.contains('双')) {
-        parity = WeekParity.even;
-      }
-    }
-
     // 仅剔除节次括号标注如 [01-02节]，保留 [周] / [单周] / [双周]
     final weekPart = raw.replaceAll(RegExp(r'\[\s*\d+[^\]]*节\s*\]'), ' ');
 
-    final blockMatch = RegExp(
-      r'(\d+(?:\s*[-~至—]\s*\d+)?(?:\s*[,，、]\s*\d+(?:\s*[-~至—]\s*\d+)?)*)\s*[\[(（]?\s*[单双]?周',
-    ).firstMatch(weekPart);
-    final expr = blockMatch != null ? blockMatch.group(1)! : weekPart;
+    // 前置共享单双周（如 "单周 1-8,10-16"）
+    WeekParity? leadingSharedParity;
+    if (overrideParity == null) {
+      final leadMatch = RegExp(r'^\s*(单|双)周').firstMatch(weekPart);
+      if (leadMatch != null) {
+        leadingSharedParity =
+            leadMatch.group(1) == '单' ? WeekParity.odd : WeekParity.even;
+      }
+    }
 
-    final segs = <_WeekSegment>[];
-    for (final part in expr.split(RegExp(r'[,，、]'))) {
-      final p = part.trim();
-      if (p.isEmpty) continue;
+    final rawParts = weekPart
+        .split(RegExp(r'[,，、]'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
 
-      final rangeMatch = RegExp(r'^(\d{1,2})\s*[-~至—]\s*(\d{1,2})$').firstMatch(p);
+    final parsedChunks =
+        <({int start, int end, WeekParity? parity, bool hasWeekSuffix})>[];
+    for (final p in rawParts) {
+      final chunkParity = overrideParity ?? _detectWeekParity(p);
+      final hasWeekSuffix = p.contains('周');
+
+      final rangeMatch =
+          RegExp(r'(\d{1,2})\s*[-~至—]\s*(\d{1,2})').firstMatch(p);
       if (rangeMatch != null) {
         final s = int.parse(rangeMatch.group(1)!);
         final e = int.parse(rangeMatch.group(2)!);
         if (s >= 1 && s <= 25 && e >= s && e <= 25) {
-          segs.add(_WeekSegment(startWeek: s, endWeek: e, parity: parity));
+          parsedChunks.add((
+            start: s,
+            end: e,
+            parity: chunkParity,
+            hasWeekSuffix: hasWeekSuffix,
+          ));
         }
         continue;
       }
 
-      final singleMatch = RegExp(r'^(\d{1,2})$').firstMatch(p);
+      // 单个周次需与纯数字/周次标记相符，避免误取教室号如 "302"
+      final singleMatch = RegExp(
+        r'^(?:第\s*)?(\d{1,2})(?:\s*(?:[\[(（]?\s*[单双]?周\s*[\])）]?|[\[(（]\s*[单双]\s*[\])）]|[单双]))?$',
+      ).firstMatch(p);
       if (singleMatch != null) {
         final w = int.parse(singleMatch.group(1)!);
         if (w >= 1 && w <= 25) {
-          segs.add(_WeekSegment(startWeek: w, endWeek: w, parity: parity));
+          parsedChunks.add((
+            start: w,
+            end: w,
+            parity: chunkParity,
+            hasWeekSuffix: hasWeekSuffix,
+          ));
         }
       }
     }
 
+    // 处理形如 "1-8,10-16[单周]" 的组尾共享单双周：
+    // 仅当最后一段带有单/双周标记且前面所有段均未自带单双周或独立「周」字后缀时共享给整组
+    WeekParity? trailingSharedParity;
+    if (overrideParity == null && parsedChunks.length > 1) {
+      final lastParity = parsedChunks.last.parity;
+      final earlierHaveExplicitMarker = parsedChunks
+          .take(parsedChunks.length - 1)
+          .any((c) => c.parity != null || c.hasWeekSuffix);
+      if (lastParity != null && !earlierHaveExplicitMarker) {
+        trailingSharedParity = lastParity;
+      }
+    }
+
+    final segs = <_WeekSegment>[
+      for (final c in parsedChunks)
+        _WeekSegment(
+          startWeek: c.start,
+          endWeek: c.end,
+          parity: overrideParity ??
+              c.parity ??
+              trailingSharedParity ??
+              leadingSharedParity ??
+              WeekParity.all,
+        ),
+    ];
+
     if (segs.isEmpty) {
-      final fbRange = RegExp(r'(\d{1,2})\s*[-~至—]\s*(\d{1,2})').firstMatch(raw);
+      final fallbackParity =
+          overrideParity ?? _detectWeekParity(weekPart) ?? WeekParity.all;
+      final fbRange =
+          RegExp(r'(\d{1,2})\s*[-~至—]\s*(\d{1,2})').firstMatch(weekPart);
       if (fbRange != null) {
         final s = int.parse(fbRange.group(1)!).clamp(1, 25);
         final e = int.parse(fbRange.group(2)!).clamp(s, 25);
-        segs.add(_WeekSegment(startWeek: s, endWeek: e, parity: parity));
+        segs.add(_WeekSegment(startWeek: s, endWeek: e, parity: fallbackParity));
       } else {
-        final fbSingle = RegExp(r'(\d{1,2})\s*[\[(（]?\s*[单双]?周').firstMatch(raw);
+        final fbSingle =
+            RegExp(r'(\d{1,2})\s*[\[(（]?\s*[单双]?周').firstMatch(weekPart);
         if (fbSingle != null) {
           final w = int.parse(fbSingle.group(1)!).clamp(1, 25);
-          segs.add(_WeekSegment(startWeek: w, endWeek: w, parity: parity));
+          segs.add(
+            _WeekSegment(startWeek: w, endWeek: w, parity: fallbackParity),
+          );
         } else {
-          segs.add(_WeekSegment(startWeek: 1, endWeek: 16, parity: parity));
+          segs.add(
+            _WeekSegment(startWeek: 1, endWeek: 16, parity: fallbackParity),
+          );
         }
       }
     }
@@ -826,6 +892,18 @@ class _WeekSegment {
 // =============================================================================
 
 class _XlsxReader {
+  static const int _maxGridRows = 2000;
+  static const int _maxGridCols = 100;
+  static const int _maxXmlBytes = 20 * 1024 * 1024;
+
+  static String? _safeDecodeXml(ArchiveFile? file) {
+    if (file == null) return null;
+    if (file.size > _maxXmlBytes) return null;
+    final raw = file.content as List<int>;
+    if (raw.length > _maxXmlBytes) return null;
+    return utf8.decode(raw, allowMalformed: true);
+  }
+
   static List<List<String>> readFirstSheet(Uint8List bytes) {
     final archive = ZipDecoder().decodeBytes(bytes);
     final entries = <String, ArchiveFile>{};
@@ -837,18 +915,17 @@ class _XlsxReader {
 
     final sharedStrings = _parseSharedStrings(entries['xl/sharedstrings.xml']);
     final sheetFile = _findFirstWorksheet(entries);
-    if (sheetFile == null) return const [];
-
-    final sheetXml = utf8.decode(sheetFile.content as List<int>, allowMalformed: true);
+    final sheetXml = _safeDecodeXml(sheetFile);
+    if (sheetXml == null || sheetXml.isEmpty) return const [];
     return _parseWorksheetXml(sheetXml, sharedStrings);
   }
 
   static ArchiveFile? _findFirstWorksheet(Map<String, ArchiveFile> entries) {
     final workbookFile = entries['xl/workbook.xml'];
     final relsFile = entries['xl/_rels/workbook.xml.rels'];
-    if (workbookFile != null && relsFile != null) {
-      final wbXml = utf8.decode(workbookFile.content as List<int>, allowMalformed: true);
-      final relsXml = utf8.decode(relsFile.content as List<int>, allowMalformed: true);
+    final wbXml = _safeDecodeXml(workbookFile);
+    final relsXml = _safeDecodeXml(relsFile);
+    if (wbXml != null && relsXml != null) {
 
       final sheetMatch = RegExp(
         r'<(?:\w+:)?sheet\b[^>]*\b(?:\w+:)?id="([^"]+)"',
@@ -893,8 +970,8 @@ class _XlsxReader {
   }
 
   static List<String> _parseSharedStrings(ArchiveFile? file) {
-    if (file == null) return const [];
-    final xml = utf8.decode(file.content as List<int>, allowMalformed: true);
+    final xml = _safeDecodeXml(file);
+    if (xml == null || xml.isEmpty) return const [];
     final result = <String>[];
     final siRegex = RegExp(
       r'<(?:\w+:)?si\b[^>]*>([\s\S]*?)</(?:\w+:)?si>',
@@ -942,6 +1019,7 @@ class _XlsxReader {
       final rAttr = int.tryParse(_readXmlAttr(rowAttrs, 'r') ?? '');
       final rowIdx = rAttr != null && rAttr > 0 ? rAttr - 1 : nextRowIdx;
       nextRowIdx = rowIdx + 1;
+      if (rowIdx < 0 || rowIdx >= _maxGridRows) continue;
 
       var nextColIdx = 0;
       for (final cellMatch in cellRegex.allMatches(rowBody)) {
@@ -950,6 +1028,7 @@ class _XlsxReader {
         final ref = _readXmlAttr(cellAttrs, 'r');
         final colIdx = ref != null ? _colRefToIndex(ref) : nextColIdx;
         nextColIdx = colIdx + 1;
+        if (colIdx < 0 || colIdx >= _maxGridCols) continue;
 
         if (cellBody.isEmpty) continue;
         final type = (_readXmlAttr(cellAttrs, 't') ?? '').toLowerCase();
@@ -1038,11 +1117,19 @@ class _XlsxReader {
     if (!input.contains('&') && !input.contains('_x')) return input;
     var out = input.replaceAllMapped(
       RegExp(r'&#x([0-9A-Fa-f]+);'),
-      (m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)),
+      (m) {
+        final code = int.tryParse(m.group(1)!, radix: 16);
+        if (code == null || code <= 0 || code > 0x10FFFF) return m.group(0)!;
+        return String.fromCharCode(code);
+      },
     );
     out = out.replaceAllMapped(
       RegExp(r'&#(\d+);'),
-      (m) => String.fromCharCode(int.parse(m.group(1)!)),
+      (m) {
+        final code = int.tryParse(m.group(1)!);
+        if (code == null || code <= 0 || code > 0x10FFFF) return m.group(0)!;
+        return String.fromCharCode(code);
+      },
     );
     out = out
         .replaceAll('&lt;', '<')
@@ -1063,6 +1150,10 @@ class _XlsxReader {
 class _Biff8XlsReader {
   static const int _endOfChain = -2; // 0xFFFFFFFE
   static const int _freeSect = -1; // 0xFFFFFFFF
+  static const int _maxGridRows = 2000;
+  static const int _maxGridCols = 100;
+  static const int _maxStreamBytes = 20 * 1024 * 1024;
+  static const int _maxFatSectors = 4096;
 
   static List<List<String>> readFirstSheet(Uint8List bytes) {
     final workbookStream = _extractWorkbookStream(bytes);
@@ -1077,6 +1168,11 @@ class _Biff8XlsReader {
     final sectorShift = bd.getUint16(30, Endian.little);
     final miniSectorShift = bd.getUint16(32, Endian.little);
     if (sectorShift < 9 || sectorShift > 12) return null;
+    if (miniSectorShift < 3 ||
+        miniSectorShift > 12 ||
+        miniSectorShift >= sectorShift) {
+      return null;
+    }
 
     final sectorSize = 1 << sectorShift;
     final miniSectorSize = 1 << miniSectorShift;
@@ -1086,22 +1182,35 @@ class _Biff8XlsReader {
     var difatSector = bd.getInt32(68, Endian.little);
     final difatSectorCount = bd.getUint32(72, Endian.little);
 
-    // 1. 收集所有 FAT 扇区编号（先读头部 109 个 DIFAT 槽，再沿 DIFAT 链表读取）
+    // 1. 收集所有 FAT 扇区编号（先读头部 109 个 DIFAT 槽，再沿 DIFAT 链表读取，带环路检测与扇区硬上限）
+    final fileSectorCount = bytes.length ~/ sectorSize;
+    final maxFatSectors =
+        fileSectorCount < _maxFatSectors ? fileSectorCount : _maxFatSectors;
+    final rawDifatCap = difatSectorCount + 4;
+    final maxDifatHops =
+        rawDifatCap < maxFatSectors ? rawDifatCap : maxFatSectors;
+
     final fatSectors = <int>[];
-    for (var i = 0; i < 109; i++) {
+    for (var i = 0; i < 109 && fatSectors.length < maxFatSectors; i++) {
       final sec = bd.getInt32(76 + i * 4, Endian.little);
-      if (sec >= 0) fatSectors.add(sec);
+      if (sec >= 0 && sec < fileSectorCount) fatSectors.add(sec);
     }
 
+    final visitedDifat = <int>{};
     var difatGuard = 0;
-    while (difatSector >= 0 && difatGuard < difatSectorCount + 4) {
+    while (difatSector >= 0 &&
+        difatGuard < maxDifatHops &&
+        fatSectors.length < maxFatSectors &&
+        visitedDifat.add(difatSector)) {
       difatGuard++;
       final base = (difatSector + 1) * sectorSize;
-      if (base + sectorSize > bytes.length) break;
+      if (base < 0 || base + sectorSize > bytes.length) break;
       final entriesPerSec = (sectorSize ~/ 4) - 1;
-      for (var i = 0; i < entriesPerSec; i++) {
+      for (var i = 0;
+          i < entriesPerSec && fatSectors.length < maxFatSectors;
+          i++) {
         final sec = bd.getInt32(base + i * 4, Endian.little);
-        if (sec >= 0) fatSectors.add(sec);
+        if (sec >= 0 && sec < fileSectorCount) fatSectors.add(sec);
       }
       difatSector = bd.getInt32(base + entriesPerSec * 4, Endian.little);
     }
@@ -1118,6 +1227,9 @@ class _Biff8XlsReader {
 
     Uint8List readChain(int startSector, int? expectedSize) {
       final out = BytesBuilder(copy: false);
+      final limit = expectedSize != null && expectedSize < _maxStreamBytes
+          ? expectedSize
+          : _maxStreamBytes;
       var sec = startSector;
       final visited = <int>{};
       while (sec >= 0 && sec < fat.length && visited.add(sec)) {
@@ -1125,13 +1237,13 @@ class _Biff8XlsReader {
         if (base >= bytes.length) break;
         final end = (base + sectorSize).clamp(0, bytes.length);
         out.add(Uint8List.sublistView(bytes, base, end));
-        if (expectedSize != null && out.length >= expectedSize) break;
+        if (out.length >= limit) break;
         sec = fat[sec];
         if (sec == _endOfChain || sec == _freeSect) break;
       }
       final raw = out.takeBytes();
-      if (expectedSize != null && raw.length > expectedSize) {
-        return Uint8List.sublistView(raw, 0, expectedSize);
+      if (raw.length > limit) {
+        return Uint8List.sublistView(raw, 0, limit);
       }
       return raw;
     }
@@ -1172,7 +1284,9 @@ class _Biff8XlsReader {
       }
     }
 
-    if (wbStart == null || wbSize == null || wbSize <= 0) return null;
+    if (wbStart == null || wbSize == null || wbSize <= 0 || wbSize > _maxStreamBytes) {
+      return null;
+    }
 
     if (wbSize >= miniStreamCutoff || firstMiniFatSector < 0 || rootStart < 0) {
       return readChain(wbStart, wbSize);
@@ -1217,6 +1331,9 @@ class _Biff8XlsReader {
 
     void putCell(int row, int col, String value) {
       if (value.isEmpty) return;
+      if (row < 0 || row >= _maxGridRows || col < 0 || col >= _maxGridCols) {
+        return;
+      }
       (cellMap[row] ??= <int, String>{})[col] = value;
       if (row > maxRow) maxRow = row;
       if (col > maxCol) maxCol = col;

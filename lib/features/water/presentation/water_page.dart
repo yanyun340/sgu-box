@@ -3,11 +3,11 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import '../../../core/services/launch_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tactile_card.dart';
 import '../domain/water_models.dart';
-import 'quzhi_qr_scan_page.dart';
 import 'water_controller.dart';
 
 class WaterPage extends ConsumerStatefulWidget {
@@ -845,11 +845,7 @@ class _WaterPageState extends ConsumerState<WaterPage>
 
   Future<void> _openQuzhiScanner(WaterController notifier) async {
     FocusScope.of(context).unfocus();
-    final scannedMac = await Navigator.of(context).push<String>(
-      MaterialPageRoute<String>(
-        builder: (_) => const QuzhiQrScanPage(),
-      ),
-    );
+    final scannedMac = await context.push<String>('/quzhi-scan');
     if (!mounted || scannedMac == null || scannedMac.isEmpty) return;
     final ok = await notifier.bindDevice(WaterVendor.quzhi, scannedMac);
     if (ok && mounted) {
