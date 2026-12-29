@@ -248,6 +248,15 @@ class WaterController extends StateNotifier<WaterState> {
   int _bumpGen(WaterVendor vendor) =>
       _sessionGen[vendor] = (_sessionGen[vendor] ?? 0) + 1;
 
+  // 开关阀、换表和主动刷新都使早先的查询失效，即使登录账号没有变化。
+  int _beginOperation(WaterVendor vendor) {
+    final gen = _bumpGen(vendor);
+    if (state.stateFor(vendor).isRefreshing) {
+      _updateVendor(vendor, (s) => s.copyWith(isRefreshing: false));
+    }
+    return gen;
+  }
+
   WaterProviderClient clientOf(WaterVendor vendor) => _clients[vendor]!;
 
   /// 确保本地偏好与凭据已完成首次加载（避免冷启动 50-300ms 窗口期误弹选择菜单）
@@ -560,8 +569,12 @@ class WaterController extends StateNotifier<WaterState> {
       _setMessage(vendor, '请先登录${vendor.displayName}', isError: true);
       return false;
     }
-    if (state.stateFor(vendor).isBusy) return false;
-    final gen = _genOf(vendor);
+    if (state.stateFor(vendor).isBusy || _opLocks.contains(vendor)) return false;
+    if (state.stateFor(vendor).isInUse) {
+      _setMessage(vendor, '请先停止用水，再切换水表', isError: true);
+      return false;
+    }
+    final gen = _beginOperation(vendor);
     _updateVendor(
       vendor,
       (s) => s.copyWith(isBusy: true, clearMessage: true, isError: false),
@@ -616,10 +629,11 @@ class WaterController extends StateNotifier<WaterState> {
   Future<void> refreshVendor(WaterVendor vendor, {bool silent = false}) async {
     final creds = _creds[vendor];
     if (creds == null || !creds.isValid) return;
-    if (state.stateFor(vendor).isRefreshing || _opLocks.contains(vendor)) {
+    final current = state.stateFor(vendor);
+    if (current.isRefreshing || current.isBusy || _opLocks.contains(vendor)) {
       return;
     }
-    final gen = _genOf(vendor);
+    final gen = _bumpGen(vendor);
 
     _updateVendor(
       vendor,
@@ -662,18 +676,10 @@ class WaterController extends StateNotifier<WaterState> {
       // 若 queryActiveOrder 返回空，但本地记录着未结束订单，则用 queryOrderStatus 复核一次
       final localOrder = state.stateFor(vendor).activeOrder;
       if (activeOrder == null && localOrder != null) {
-        try {
-          final checked = await clientOf(vendor).queryOrderStatus(
-            creds,
-            localOrder,
-          );
-          if (!mounted || _genOf(vendor) != gen) return;
-          if (checked.isActive) {
-            activeOrder = checked;
-          }
-        } catch (_) {
-          // 复核失败时以服务端 queryActiveOrder 为准
-        }
+        // 复核超时交给外层错误处理，保留本地停水入口直到明确结束。
+        final checked = await clientOf(vendor).queryOrderStatus(creds, localOrder);
+        if (!mounted || _genOf(vendor) != gen) return;
+        if (checked.isActive) activeOrder = checked;
       }
 
       // 若刷新期间用户退出登录或触发了开阀/停水操作，则不覆盖最新状态
@@ -741,8 +747,8 @@ class WaterController extends StateNotifier<WaterState> {
       return false;
     }
 
-    final gen = _genOf(vendor);
     _opLocks.add(vendor);
+    final gen = _beginOperation(vendor);
     try {
       // 检查持久化冷却锁（以真实时钟为准，避免后台暂停 Timer 导致假冷却）
       final lastAttemptMs = await _store.loadLastStartAttemptMs(vendor);
@@ -876,8 +882,8 @@ class WaterController extends StateNotifier<WaterState> {
     if (creds == null || !creds.isValid || order == null) return false;
     if (cur.isBusy) return false;
 
-    final gen = _genOf(vendor);
     _opLocks.add(vendor);
+    final gen = _beginOperation(vendor);
     _updateVendor(
       vendor,
       (s) => s.copyWith(isBusy: true, clearMessage: true, isError: false),
@@ -944,6 +950,11 @@ class WaterController extends StateNotifier<WaterState> {
 
   /// 退出单个厂商账号（不影响另一个厂商）
   Future<void> logout(WaterVendor vendor) async {
+    final current = state.stateFor(vendor);
+    if (current.isInUse || current.isBusy || _opLocks.contains(vendor)) {
+      _setMessage(vendor, '请等待操作完成并确认停止用水后再退出', isError: true);
+      return;
+    }
     _bumpGen(vendor);
     _creds.remove(vendor);
     await _store.clearCredentials(vendor);
@@ -971,7 +982,13 @@ class WaterController extends StateNotifier<WaterState> {
         final cur = state.stateFor(vendor);
         final order = cur.activeOrder;
         final creds = _creds[vendor];
-        if (order == null || creds == null || cur.isBusy) continue;
+        if (order == null ||
+            creds == null ||
+            cur.isBusy ||
+            cur.isRefreshing ||
+            _opLocks.contains(vendor)) {
+          continue;
+        }
         final gen = _genOf(vendor);
 
         try {
@@ -979,6 +996,7 @@ class WaterController extends StateNotifier<WaterState> {
           if (!mounted || _genOf(vendor) != gen) continue;
           if (!updated.isActive) {
             await _store.clearActiveOrder(vendor);
+            if (!mounted || _genOf(vendor) != gen) continue;
             double? balance;
             try {
               balance = await clientOf(vendor).fetchBalance(creds);

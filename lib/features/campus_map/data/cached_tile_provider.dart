@@ -56,6 +56,8 @@ TileUpdateTransformer createThrottledTileUpdateTransformer([
               }
             },
             onDone: () {
+              // 上游已结束，关闭下游时不必再次等待已完成的订阅取消。
+              sub = null;
               timer?.cancel();
               timer = null;
               final tail = pendingEvent;

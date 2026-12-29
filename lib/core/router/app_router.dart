@@ -14,6 +14,7 @@ import '../../features/identity_code/presentation/cainiao_code_webview_page.dart
 import '../../features/identity_code/presentation/identity_code_page.dart';
 import '../../features/identity_code/presentation/pdd_code_webview_page.dart';
 import '../../features/identity_code/presentation/pdd_login_webview_page.dart';
+import '../../features/laundry/domain/laundry_machine.dart';
 import '../../features/laundry/presentation/laundry_page.dart';
 import '../../features/shuttle/presentation/shuttle_page.dart';
 import '../../features/timetable/presentation/import_hub_page.dart';
@@ -129,6 +130,9 @@ final appRouter = GoRouter(
       builder: (context, state) => LaundryPage(
         highlightMachineSn:
             int.tryParse(state.uri.queryParameters['highlightSn'] ?? ''),
+        highlightKind: LaundryMachineKind.values
+            .where((kind) => kind.name == state.uri.queryParameters['kind'])
+            .firstOrNull,
       ),
     ),
     GoRoute(

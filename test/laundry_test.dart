@@ -332,6 +332,57 @@ void main() {
       expect(repo.saveBuildingCalls, savedBefore);
     });
 
+    testWidgets('同号跨机型通知定位正确，连续打开时能切换且不覆盖偏好', (tester) async {
+      final machines = [
+        for (final kind in [
+          LaundryMachineKind.washer,
+          LaundryMachineKind.dryer
+        ])
+          LaundryMachine(
+            machineSn: 202,
+            placeId: kind.name,
+            buildingName: kind == LaundryMachineKind.washer ? '香樟苑' : '紫竹苑',
+            floorName: '2栋',
+            roomName: '1楼',
+            address: '2栋1楼',
+            kind: kind,
+            status: LaundryStatus.running,
+            statusDesc: '运行中',
+            remainderMins: 15,
+            distance: 100,
+          ),
+      ];
+      final repo = _FakeLaundryRepository({
+        LaundryCampus.main: Completer<List<LaundryMachine>>()
+          ..complete(machines),
+      });
+      final container = ProviderContainer(overrides: [
+        laundryRepositoryProvider.overrideWithValue(repo),
+      ]);
+      addTearDown(container.dispose);
+      final ctrl = container.read(laundryProvider.notifier);
+      await tester.pump();
+      await ctrl.selectBuilding('香樟苑');
+      final savedBefore = repo.saveBuildingCalls;
+
+      Future<void> open(LaundryMachineKind kind) async {
+        await tester.pumpWidget(UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: LaundryPage(highlightMachineSn: 202, highlightKind: kind),
+          ),
+        ));
+        await tester.pumpAndSettle();
+      }
+
+      await open(LaundryMachineKind.dryer);
+      expect(container.read(laundryProvider).selectedBuilding, '紫竹苑');
+      await open(LaundryMachineKind.washer);
+      expect(container.read(laundryProvider).selectedBuilding, '香樟苑');
+      expect(repo.saveBuildingCalls, savedBefore);
+    });
+
     testWidgets('手动定时弹窗输入文字并带退场动画关闭不触发 TextEditingController 释放崩溃',
         (tester) async {
       final completer = Completer<List<LaundryMachine>>()..complete(const []);
