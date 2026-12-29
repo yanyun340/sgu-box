@@ -165,18 +165,13 @@ class ClassAutomationController extends StateNotifier<ClassAutomationState> {
     final results = <ScheduledClassEvent>[];
     final todayBase = DateTime(now.year, now.month, now.day);
 
-    final startDay = DateTime.utc(
-        semesterStart.year, semesterStart.month, semesterStart.day);
     final realCourses =
         courses.where((c) => !TimetableRepository.isSample(c)).toList();
     for (var d = 0; d < days; d++) {
       final dayDate =
           DateTime(todayBase.year, todayBase.month, todayBase.day + d);
-      final offset = DateTime.utc(dayDate.year, dayDate.month, dayDate.day)
-          .difference(startDay)
-          .inDays;
-      if (offset < 0 || offset >= 25 * 7) continue;
-      final week = offset ~/ 7 + 1;
+      final week = SemesterCalendar.weekForDate(semesterStart, dayDate);
+      if (week < 1 || week > 25) continue;
       final weekday = dayDate.weekday;
 
       for (final course in realCourses) {

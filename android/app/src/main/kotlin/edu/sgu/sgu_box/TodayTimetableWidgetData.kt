@@ -179,12 +179,14 @@ internal object TodayTimetableWidgetData {
     }
 
     /** 使用 UTC 日历计算整天数差，彻底避免夏令时偏移。 */
-    fun computeWeekNumber(semesterStart: WidgetDate, targetDate: WidgetDate): Int {
+    fun computeWeekNumber(semesterStart: WidgetDate, targetDate: WidgetDate): Int =
+        weekForDate(semesterStart, targetDate).coerceIn(1, 25)
+
+    private fun weekForDate(semesterStart: WidgetDate, targetDate: WidgetDate): Int {
         val startMs = utcCalendar(semesterStart.year, semesterStart.month, semesterStart.day).timeInMillis
         val targetMs = utcCalendar(targetDate.year, targetDate.month, targetDate.day).timeInMillis
         val diffDays = ((targetMs - startMs) / 86_400_000L).toInt()
-        if (diffDays < 0) return 1
-        return (diffDays / 7 + 1).coerceIn(1, 25)
+        return if (diffDays < 0) 0 else diffDays / 7 + 1
     }
 
     fun calendarDayToIsoWeekday(calendarDayOfWeek: Int): Int =
@@ -206,12 +208,13 @@ internal object TodayTimetableWidgetData {
         maxItems: Int = 3,
     ): TodayTimetableSnapshot {
         val semesterStart = parseSemesterStartDate(semesterStartRaw) ?: defaultSemesterStart(nowDate)
-        val weekNumber = computeWeekNumber(semesterStart, nowDate)
+        val week = weekForDate(semesterStart, nowDate)
+        val weekNumber = week.coerceIn(1, 25)
         val safeWeekday = nowIsoWeekday.coerceIn(1, 7)
         val dayLabel = WEEKDAY_LABELS[safeWeekday]
 
         val todayCourses = courses
-            .filter { it.weekday == safeWeekday && it.isActiveInWeek(weekNumber) }
+            .filter { week in 1..25 && it.weekday == safeWeekday && it.isActiveInWeek(week) }
             .sortedWith(compareBy<WidgetCourse> { it.startSection }.thenBy { it.endSection })
 
         val remaining = todayCourses.filter { course ->
@@ -242,7 +245,11 @@ internal object TodayTimetableWidgetData {
             )
         }
 
-        val baseSubtitle = "第 $weekNumber 周 · $dayLabel"
+        val baseSubtitle = when {
+            week < 1 -> "尚未开学 · $dayLabel"
+            week > 25 -> "学期已结束 · $dayLabel"
+            else -> "第 $weekNumber 周 · $dayLabel"
+        }
         val headerSubtitle = if (remaining.size > displayed.size) {
             "$baseSubtitle · 余${remaining.size}节"
         } else {

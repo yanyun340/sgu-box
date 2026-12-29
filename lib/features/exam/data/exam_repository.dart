@@ -171,18 +171,16 @@ class ExamRepository {
       startHour = sh;
       startMinute = sm;
       final diff = (eh * 60 + em) - (sh * 60 + sm);
-      if (diff >= 15 && diff <= 480) {
-        durationMinutes = diff;
-      }
+      if (diff < 15 || diff > 480) return null;
+      durationMinutes = diff;
     } else {
       timeMatch = _singleTimeRegex.firstMatch(line);
       if (timeMatch != null) {
         final sh = int.tryParse(timeMatch.group(1)!);
         final sm = int.tryParse(timeMatch.group(2)!);
-        if (sh != null && sm != null && sh <= 23 && sm <= 59) {
-          startHour = sh;
-          startMinute = sm;
-        }
+        if (sh == null || sm == null || sh > 23 || sm > 59) return null;
+        startHour = sh;
+        startMinute = sm;
       }
     }
 
@@ -378,11 +376,12 @@ class ExamState {
 
 class ExamNotifier extends Notifier<ExamState> {
   final ExamRepository _repo = const ExamRepository();
+  late Future<void> _initialLoad;
   int _mutationSeq = 0;
 
   @override
   ExamState build() {
-    _loadInitial();
+    _initialLoad = _loadInitial();
     return const ExamState(isLoading: true);
   }
 
@@ -395,6 +394,7 @@ class ExamNotifier extends Notifier<ExamState> {
   }
 
   Future<void> reload() async {
+    await _initialLoad;
     final seq = ++_mutationSeq;
     state = state.copyWith(isLoading: true);
     final loaded = await _repo.loadExams();
@@ -403,6 +403,7 @@ class ExamNotifier extends Notifier<ExamState> {
   }
 
   Future<void> addOrUpdateExam(ExamEntry entry) async {
+    await _initialLoad;
     _mutationSeq++;
     final exists = state.exams.any((e) => e.id == entry.id);
     final updated = exists
@@ -415,7 +416,7 @@ class ExamNotifier extends Notifier<ExamState> {
   /// 批量导入考试，按「课程名 + 开考时间戳」去重，返回实际新增条数
   Future<int> addBatchExams(List<ExamEntry> entries) async {
     if (entries.isEmpty) return 0;
-    _mutationSeq++;
+    await _initialLoad;
     final existingKeys = state.exams
         .map(
           (e) =>
@@ -423,16 +424,18 @@ class ExamNotifier extends Notifier<ExamState> {
         )
         .toSet();
 
+    final ids = state.exams.map((e) => e.id).toSet();
     final toAdd = <ExamEntry>[];
     for (final item in entries) {
       final key =
           '${item.courseName.trim().toLowerCase()}|${item.startTime.millisecondsSinceEpoch}';
       if (existingKeys.add(key)) {
-        toAdd.add(item);
+        toAdd.add(item.withUniqueId(ids));
       }
     }
     if (toAdd.isEmpty) return 0;
 
+    _mutationSeq++;
     final updated = [...state.exams, ...toAdd];
     state = state.copyWith(exams: updated, isLoading: false);
     await _repo.saveExams(updated);
@@ -440,6 +443,7 @@ class ExamNotifier extends Notifier<ExamState> {
   }
 
   Future<void> deleteExam(String id) async {
+    await _initialLoad;
     _mutationSeq++;
     final updated = state.exams.where((e) => e.id != id).toList();
     state = state.copyWith(exams: updated, isLoading: false);
@@ -447,6 +451,7 @@ class ExamNotifier extends Notifier<ExamState> {
   }
 
   Future<void> clearEndedExams({DateTime? now}) async {
+    await _initialLoad;
     _mutationSeq++;
     final current = now ?? DateTime.now();
     final updated = state.exams.where((e) => !e.isEnded(now: current)).toList();

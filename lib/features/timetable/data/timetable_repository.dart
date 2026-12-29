@@ -6,7 +6,7 @@ class TimetableRepository {
   static const _semesterStartKey = 'sgu_box_semester_start_v1';
   static const _jwUrlKey = 'sgu_box_jw_url_v1';
 
-  static const String defaultJwUrl = 'http://jwc.sgu.edu.cn/jsxsd/';
+  static const String defaultJwUrl = 'https://jwc.sgu.edu.cn/jsxsd/';
 
   Future<List<Course>> loadCourses() async {
     final prefs = await SharedPreferences.getInstance();
@@ -47,8 +47,7 @@ class TimetableRepository {
     if (saved == null ||
         saved.isEmpty ||
         saved.contains('jwxt.sgu.edu.cn') ||
-        saved.contains('webvpn.sgu.edu.cn') ||
-        saved == 'https://jwc.sgu.edu.cn/jsxsd/') {
+        saved.contains('webvpn.sgu.edu.cn')) {
       return defaultJwUrl;
     }
     return saved;
