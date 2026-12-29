@@ -1535,16 +1535,17 @@ class _CodeRenderBox extends StatelessWidget {
 }
 
 /// 沉浸式大码亮码页（保持竖屏界面不翻转整机，仅高亮并支持单独旋转码区）
-class _FullScreenCodePage extends StatefulWidget {
+class _FullScreenCodePage extends ConsumerStatefulWidget {
   const _FullScreenCodePage({required this.entry});
 
   final IdentityCodeEntry entry;
 
   @override
-  State<_FullScreenCodePage> createState() => _FullScreenCodePageState();
+  ConsumerState<_FullScreenCodePage> createState() => _FullScreenCodePageState();
 }
 
-class _FullScreenCodePageState extends State<_FullScreenCodePage> {
+class _FullScreenCodePageState extends ConsumerState<_FullScreenCodePage> {
+  Timer? _refreshTimer;
   late CodeFormat _format;
   bool _rotateCodeOnly = false;
 
@@ -1553,10 +1554,19 @@ class _FullScreenCodePageState extends State<_FullScreenCodePage> {
     super.initState();
     _format = widget.entry.format;
     _boostBrightness();
+    _refreshTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      final platform = widget.entry.platform;
+      final token = ref.read(identityCodeProvider).tokenFor(platform);
+      if (token == null || !token.shouldRefresh(leadSeconds: 8)) return;
+      ref.read(identityCodeProvider.notifier).refreshDynamicCode(platform, isAuto: true);
+      if (token.isExpired()) setState(() {});
+    });
   }
 
   @override
   void dispose() {
+    _refreshTimer?.cancel();
     _restoreBrightness();
     super.dispose();
   }
@@ -1575,8 +1585,11 @@ class _FullScreenCodePageState extends State<_FullScreenCodePage> {
 
   @override
   Widget build(BuildContext context) {
-    final displayEntry = widget.entry.copyWith(format: _format);
-    final codeBox = ConstrainedBox(
+    final displayEntry = ref.watch(identityCodeProvider)
+        .effectiveEntry(widget.entry).copyWith(format: _format);
+    final codeBox = !displayEntry.hasValue
+        ? const Text('身份码不可用，请返回刷新或重新绑定', style: TextStyle(color: Colors.black))
+        : ConstrainedBox(
       constraints: BoxConstraints(
         maxWidth: _rotateCodeOnly ? 560 : 460,
       ),

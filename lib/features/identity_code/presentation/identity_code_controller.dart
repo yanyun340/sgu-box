@@ -58,7 +58,8 @@ class IdentityCodeState {
   /// 返回实际用于渲染的条目：仅使用实时动态令牌码值
   IdentityCodeEntry effectiveEntry(IdentityCodeEntry entry) {
     final token = dynamicTokens[entry.platform];
-    if (token != null && token.codeValue.isNotEmpty) {
+    if (isConfiguredFor(entry.platform) && token != null &&
+        !token.isExpired() && token.codeValue.isNotEmpty) {
       return entry.copyWith(codeValue: token.codeValue);
     }
     return entry.copyWith(codeValue: '');
@@ -111,6 +112,21 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
 
   final Map<CodePlatform, DateTime> _nextAutoRefreshAllowedAt = {};
   final Set<CodePlatform> _authExpiredBlocked = {};
+  final Map<CodePlatform, int> _versions = {};
+
+  int _version(CodePlatform platform) => _versions[platform] ?? 0;
+
+  void _invalidateToken(CodePlatform platform) {
+    _versions[platform] = _version(platform) + 1;
+    _authExpiredBlocked.remove(platform);
+    _nextAutoRefreshAllowedAt.remove(platform);
+    state = state.copyWith(
+      dynamicTokens: {...state.dynamicTokens}..remove(platform),
+      dynamicLoading: {...state.dynamicLoading}..remove(platform),
+      dynamicErrors: {...state.dynamicErrors}..remove(platform),
+      pddMobileDesc: platform == CodePlatform.pinduoduo ? '' : null,
+    );
+  }
   bool _disposed = false;
 
   @override
@@ -163,6 +179,8 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
   }
 
   Future<void> _loadDynamicStatus() async {
+    final pddVersion = _version(CodePlatform.pinduoduo);
+    final tuxiVersion = _version(CodePlatform.tuxi);
     final pddProvider = ref.read(pddDynamicCodeProvider);
     final tuxiProvider = ref.read(tuxiDynamicCodeProvider);
 
@@ -170,17 +188,23 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
     final tuxiCreds = await tuxiProvider.readCredentials();
     if (_disposed) return;
 
-    state = state.copyWith(
-      pddConfigured: pddCreds.isValid,
-      pddMaskedToken: pddCreds.isValid ? pddCreds.maskedToken : '',
-      tuxiConfigured: tuxiCreds.isValid,
-      tuxiMaskedUnionId: tuxiCreds.isValid ? tuxiCreds.maskedUnionId : '',
-    );
+    if (pddVersion == _version(CodePlatform.pinduoduo)) {
+      state = state.copyWith(
+        pddConfigured: pddCreds.isValid,
+        pddMaskedToken: pddCreds.isValid ? pddCreds.maskedToken : '',
+      );
+    }
+    if (tuxiVersion == _version(CodePlatform.tuxi)) {
+      state = state.copyWith(
+        tuxiConfigured: tuxiCreds.isValid,
+        tuxiMaskedUnionId: tuxiCreds.isValid ? tuxiCreds.maskedUnionId : '',
+      );
+    }
 
-    if (pddCreds.isValid) {
+    if (pddCreds.isValid && pddVersion == _version(CodePlatform.pinduoduo)) {
       await refreshDynamicCode(CodePlatform.pinduoduo, isAuto: true);
     }
-    if (tuxiCreds.isValid) {
+    if (!_disposed && tuxiCreds.isValid && tuxiVersion == _version(CodePlatform.tuxi)) {
       await refreshDynamicCode(CodePlatform.tuxi, isAuto: true);
     }
   }
@@ -244,6 +268,7 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
       return const IdentityCodeRefreshResult(ok: false, codeChanged: false);
     }
 
+    final version = _version(platform);
     final previousCode = state.tokenFor(platform)?.codeValue ?? '';
 
     final nextLoading = Map<CodePlatform, bool>.from(state.dynamicLoading)
@@ -259,7 +284,7 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
       if (platform == CodePlatform.pinduoduo) {
         final pddProvider = ref.read(pddDynamicCodeProvider);
         final res = await pddProvider.fetchCodeWithMeta();
-        if (_disposed) {
+        if (_disposed || version != _version(platform)) {
           return const IdentityCodeRefreshResult(ok: false, codeChanged: false);
         }
         _authExpiredBlocked.remove(platform);
@@ -289,7 +314,7 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
       } else if (platform == CodePlatform.tuxi) {
         final tuxiProvider = ref.read(tuxiDynamicCodeProvider);
         final token = await tuxiProvider.fetchToken(forceRefresh: force);
-        if (_disposed) {
+        if (_disposed || version != _version(platform)) {
           return const IdentityCodeRefreshResult(ok: false, codeChanged: false);
         }
         _authExpiredBlocked.remove(platform);
@@ -313,6 +338,9 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
       }
       return const IdentityCodeRefreshResult(ok: true, codeChanged: false);
     } catch (e) {
+      if (_disposed || version != _version(platform)) {
+        return const IdentityCodeRefreshResult(ok: false, codeChanged: false);
+      }
       if (e is PddCodeException && e.isAuthExpired) {
         _authExpiredBlocked.add(platform);
       } else {
@@ -351,8 +379,8 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
 
     final pddProvider = ref.read(pddDynamicCodeProvider);
     await pddProvider.saveCredentials(parsed);
-    _authExpiredBlocked.remove(CodePlatform.pinduoduo);
-    _nextAutoRefreshAllowedAt.remove(CodePlatform.pinduoduo);
+    if (_disposed) return (ok: false, message: '页面已关闭');
+    _invalidateToken(CodePlatform.pinduoduo);
     state = state.copyWith(
       pddConfigured: true,
       pddMaskedToken: parsed.maskedToken,
@@ -369,16 +397,9 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
   Future<void> clearPddCredentials() async {
     final pddProvider = ref.read(pddDynamicCodeProvider);
     await pddProvider.clearCredentials();
-    _authExpiredBlocked.remove(CodePlatform.pinduoduo);
-    _nextAutoRefreshAllowedAt.remove(CodePlatform.pinduoduo);
-    final nextTokens =
-        Map<CodePlatform, DynamicCodeToken>.from(state.dynamicTokens)
-          ..remove(CodePlatform.pinduoduo);
-    final nextErrors = Map<CodePlatform, String>.from(state.dynamicErrors)
-      ..remove(CodePlatform.pinduoduo);
+    if (_disposed) return;
+    _invalidateToken(CodePlatform.pinduoduo);
     state = state.copyWith(
-      dynamicTokens: nextTokens,
-      dynamicErrors: nextErrors,
       pddConfigured: false,
       pddMaskedToken: '',
       pddMobileDesc: '',
@@ -399,8 +420,8 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
 
     final tuxiProvider = ref.read(tuxiDynamicCodeProvider);
     await tuxiProvider.saveCredentials(parsed);
-    _authExpiredBlocked.remove(CodePlatform.tuxi);
-    _nextAutoRefreshAllowedAt.remove(CodePlatform.tuxi);
+    if (_disposed) return (ok: false, message: '页面已关闭');
+    _invalidateToken(CodePlatform.tuxi);
     state = state.copyWith(
       tuxiConfigured: true,
       tuxiMaskedUnionId: parsed.maskedUnionId,
@@ -417,16 +438,9 @@ class IdentityCodeNotifier extends Notifier<IdentityCodeState> {
   Future<void> clearTuxiCredentials() async {
     final tuxiProvider = ref.read(tuxiDynamicCodeProvider);
     await tuxiProvider.clearCredentials();
-    _authExpiredBlocked.remove(CodePlatform.tuxi);
-    _nextAutoRefreshAllowedAt.remove(CodePlatform.tuxi);
-    final nextTokens =
-        Map<CodePlatform, DynamicCodeToken>.from(state.dynamicTokens)
-          ..remove(CodePlatform.tuxi);
-    final nextErrors = Map<CodePlatform, String>.from(state.dynamicErrors)
-      ..remove(CodePlatform.tuxi);
+    if (_disposed) return;
+    _invalidateToken(CodePlatform.tuxi);
     state = state.copyWith(
-      dynamicTokens: nextTokens,
-      dynamicErrors: nextErrors,
       tuxiConfigured: false,
       tuxiMaskedUnionId: '',
     );

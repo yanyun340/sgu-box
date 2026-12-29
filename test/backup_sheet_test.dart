@@ -9,9 +9,59 @@ import 'package:sgu_box/features/backup/presentation/backup_sheet.dart';
 import 'package:sgu_box/features/campus_guide/presentation/campus_guide_page.dart';
 import 'package:sgu_box/features/exam/data/exam_repository.dart';
 import 'package:sgu_box/features/exam/domain/exam_model.dart';
+import 'package:sgu_box/features/identity_code/data/pickup_code_extractor.dart';
+import 'package:sgu_box/features/timetable/data/timetable_repository.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('超限应在导出前明确报错，旧备份恢复应列出跳过项', () async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('sgu_box_theme_mode_v1', 'dark');
+    const repo = ExamRepository();
+    await repo.saveExams(
+      List.generate(
+        501,
+        (i) => ExamEntry(
+          id: 'e$i',
+          courseName: '科目$i',
+          startTime: DateTime(2027, 1, 1),
+        ),
+      ),
+    );
+    await expectLater(BackupService.exportToJson(), throwsFormatException);
+    final raw = jsonEncode({
+      'app': BackupService.magicMarker,
+      'schemaVersion': 1,
+      'data': {ExamRepository.storageKey: prefs.getString(ExamRepository.storageKey), 'sgu_box_theme_mode_v1': 'dark'},
+    });
+    final result = await BackupService.importFromJson(raw);
+    expect(result.skippedKeys, [ExamRepository.storageKey]);
+    expect(result.restoredKeys, 1);
+  });
+
+  test('默认复制内容应移除取件原文和教务临时参数', () async {
+    final box = ProviderContainer();
+    addTearDown(box.dispose);
+    await box
+        .read(pickupRecordsProvider.notifier)
+        .importFromText('【菜鸟驿站】包裹取件码1234 收件人ReviewOnly');
+    await TimetableRepository().saveJwUrl(
+      'https://jwc.sgu.edu.cn/jsxsd/?ticket=ReviewTicket',
+    );
+    final backup = await BackupService.exportToJson();
+    expect(
+      [
+        backup.jsonString.contains('ReviewOnly'),
+        backup.jsonString.contains('ReviewTicket'),
+      ],
+      [false, false],
+    );
+    expect(backup.jsonString, isNot(contains('sgu_box_pickup_records_v1')));
+    final included = await BackupService.exportToJson(includePickupCodes: true);
+    expect(included.jsonString, isNot(contains('ReviewOnly')));
+    expect(included.jsonString, contains('1234'));
+  });
 
   testWidgets('备份恢复考试后立即失效并刷新 examProvider，后续新增不会覆写丢失已恢复考试',
       (tester) async {

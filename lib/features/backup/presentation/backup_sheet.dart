@@ -30,6 +30,7 @@ class _BackupRestoreContent extends ConsumerStatefulWidget {
 class _BackupRestoreContentState extends ConsumerState<_BackupRestoreContent> {
   final _pasteCtrl = TextEditingController();
   bool _busy = false;
+  bool _includePickupCodes = false;
   String? _statusMsg;
   bool _isError = false;
 
@@ -57,13 +58,13 @@ class _BackupRestoreContentState extends ConsumerState<_BackupRestoreContent> {
       _isError = false;
     });
     try {
-      final result = await BackupService.exportToJson();
+      final result = await BackupService.exportToJson(includePickupCodes: _includePickupCodes);
       await Clipboard.setData(ClipboardData(text: result.jsonString));
       if (!mounted) return;
       setState(() {
         _busy = false;
         _statusMsg =
-            '已复制离线备份到剪贴板（含 ${result.courseCount} 门课程、${result.taskCount} 条待办及常用配置），可直接发到文件传输助手保存。';
+            '已复制离线备份到剪贴板（含 ${result.courseCount} 门课程、${result.taskCount} 条待办及常用配置），请妥善保管并及时清除剪贴板。';
       });
     } catch (e) {
       if (!mounted) return;
@@ -108,9 +109,10 @@ class _BackupRestoreContentState extends ConsumerState<_BackupRestoreContent> {
       ref.invalidate(themeModeProvider);
       setState(() {
         _busy = false;
-        _isError = false;
-        _statusMsg =
-            '恢复成功！已还原 ${result.courseCount} 门课程、${result.taskCount} 条待办与 ${result.restoredKeys} 项本地配置。';
+        _isError = result.skippedKeys.isNotEmpty;
+        _statusMsg = _isError
+            ? '已恢复 ${result.restoredKeys} 项。以下项目格式异常或超限，未恢复：${result.skippedKeys.join('、')}'
+            : '恢复成功！已还原 ${result.courseCount} 门课程、${result.taskCount} 条待办与 ${result.restoredKeys} 项本地配置。';
       });
     } catch (e) {
       if (!mounted) return;
@@ -142,7 +144,7 @@ class _BackupRestoreContentState extends ConsumerState<_BackupRestoreContent> {
           ),
           const SizedBox(height: 6),
           Text(
-            '纯离线 JSON 备份课表、学期日期、考试倒计时、学习通待办、洗衣常用楼层与主题设置；严格不含教务/学习通 Cookie 或任何私密凭证。',
+            '备份含课表、考试、学习通待办、常用电话和偏好设置。JSON 为明文，请勿公开分享。',
             style: TextStyle(
               fontSize: 12.5,
               height: 1.45,
@@ -155,6 +157,14 @@ class _BackupRestoreContentState extends ConsumerState<_BackupRestoreContent> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('包含取件码和驿站（不含短信原文）'),
+            value: _includePickupCodes,
+            onChanged: _busy ? null : (value) {
+              setState(() => _includePickupCodes = value ?? false);
+            },
+          ),
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(

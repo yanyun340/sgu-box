@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -55,6 +57,10 @@ class ChaoxingCookieStore {
 
   final Future<String?> Function(String url) _webViewCookieReader;
   final Map<String, String> _cookies = <String, String>{};
+  int _generation = 0;
+  bool _syncSucceeded = false;
+
+  bool get syncSucceeded => _syncSucceeded;
 
   bool get hasAuthCookies =>
       (_cookies['UID']?.isNotEmpty ?? false) ||
@@ -66,24 +72,40 @@ class ChaoxingCookieStore {
 
   Map<String, String> get snapshot => Map.unmodifiable(_cookies);
 
+  // 优先使用稳定的用户标识。只有会话 Cookie 时，续期会保守地使快照失效。
+  String? get cacheOwner {
+    for (final key in const ['UID', '_uid', 'vc3', 'uf']) {
+      final value = _cookies[key];
+      if (value != null && value.isNotEmpty) {
+        final field = key == '_uid' ? 'UID' : key;
+        return sha256.convert(utf8.encode('$field=$value')).toString();
+      }
+    }
+    return null;
+  }
+
   /// 从 WebView CookieManager 同步最新学习通 Cookie（全量替换，避免退出或切换账号后旧态残留）
   Future<bool> syncFromWebView() async {
     final fresh = <String, String>{};
-    var readSucceeded = false;
+    var readFailed = false;
     for (final url in _cookieSeedUrls) {
       try {
         final raw = await _webViewCookieReader(url);
-        readSucceeded = true;
         if (raw != null && raw.trim().isNotEmpty) {
           _absorbCookieHeaderInto(raw, fresh);
         }
-      } catch (_) {}
+      } catch (_) {
+        readFailed = true;
+      }
     }
-    if (readSucceeded) {
-      _cookies
-        ..clear()
-        ..addAll(fresh);
-    }
+    // 读取异常不能当作用户主动退出，也不能拼接不完整的多域会话。
+    _syncSucceeded = !readFailed;
+    if (readFailed) return false;
+    final previous = cacheOwner;
+    _cookies
+      ..clear()
+      ..addAll(fresh);
+    if (previous != cacheOwner) _generation++;
     return hasAuthCookies;
   }
 
@@ -142,7 +164,10 @@ class ChaoxingCookieStore {
     return _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
   }
 
-  void clear() => _cookies.clear();
+  void clear() {
+    _generation++;
+    _cookies.clear();
+  }
 
   static Future<String?> _defaultAndroidCookieReader(String url) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
@@ -186,6 +211,7 @@ class ChaoxingHomeworkSession {
   }) async {
     var currentUrl = url;
     var currentReferer = referer;
+    final generation = cookieStore._generation;
 
     try {
       for (var hop = 0; hop <= maxRedirects; hop++) {
@@ -222,6 +248,12 @@ class ChaoxingHomeworkSession {
           ),
         );
 
+        if (generation != cookieStore._generation) {
+          throw const ChaoxingHomeworkException(
+            '学习通账号已更换',
+            kind: ChaoxingHomeworkError.needLogin,
+          );
+        }
         if (isTrustedChaoxing) {
           cookieStore
               .absorbSetCookies(resp.headers[HttpHeaders.setCookieHeader]);
@@ -281,6 +313,7 @@ class ChaoxingHomeworkSession {
   }) async {
     var currentUrl = url;
     var currentReferer = referer;
+    final generation = cookieStore._generation;
     try {
       for (var hop = 0; hop <= maxRedirects; hop++) {
         final currentUri = Uri.tryParse(currentUrl);
@@ -310,6 +343,7 @@ class ChaoxingHomeworkSession {
             validateStatus: (status) => status != null && status < 400,
           ),
         );
+        if (generation != cookieStore._generation) return Uint8List(0);
         if (isTrustedChaoxing) {
           cookieStore
               .absorbSetCookies(resp.headers[HttpHeaders.setCookieHeader]);

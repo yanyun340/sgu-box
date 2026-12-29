@@ -562,7 +562,7 @@ class _PastePickupSmsSheetState extends ConsumerState<_PastePickupSmsSheet> {
                     final added = await ref
                         .read(pickupRecordsProvider.notifier)
                         .importFromText(_ctrl.text);
-                    if (!mounted) return;
+                    if (!context.mounted) return;
                     Navigator.pop(context, added);
                   },
                   child: const Text('立即识别'),

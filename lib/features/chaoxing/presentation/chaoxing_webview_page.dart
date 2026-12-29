@@ -192,7 +192,14 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
 
             await _injectWebViewCompat();
 
+            final page = Uri.tryParse(url);
+            if (!mounted || page == null || !isChaoxingHost(page)) return;
+            final homework = ref.read(chaoxingHomeworkProvider.notifier);
+            if (await homework.repository.syncAccount()) _nativeSyncedOnce = false;
+            if (!mounted) return;
+
             final isNotFoundPage = await _detectNotFoundContent();
+            if (!mounted) return;
             if (isNotFoundPage) {
               if (!mounted) return;
               setState(() {

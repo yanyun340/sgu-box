@@ -22,6 +22,8 @@ class PickupRecord {
   final DateTime createdAt;
   final bool isPickedUp;
 
+  (String, String) get parcelKey => (station.trim(), code.trim().toUpperCase());
+
   PickupRecord copyWith({
     String? id,
     String? station,
@@ -69,10 +71,21 @@ class PickupRecord {
 
   static List<PickupRecord> decodeList(String raw) {
     final decoded = jsonDecode(raw) as List<dynamic>;
+    final ids = <String>{};
     return decoded
         .whereType<Map<String, dynamic>>()
         .map(PickupRecord.fromMap)
+        .map((r) => r.withUniqueId(ids))
         .toList();
+  }
+
+  PickupRecord withUniqueId(Set<String> ids) {
+    if (ids.add(id)) return this;
+    var suffix = 1;
+    while (!ids.add('${id}_$suffix')) {
+      suffix++;
+    }
+    return copyWith(id: '${id}_$suffix');
   }
 
   @override
@@ -318,13 +331,14 @@ class PickupRecordsNotifier extends Notifier<List<PickupRecord>> {
 
     final existingActiveCodes = state
         .where((r) => !r.isPickedUp)
-        .map((r) => r.code.toUpperCase())
+        .map((r) => r.parcelKey)
         .toSet();
 
+    final ids = state.map((r) => r.id).toSet();
     final toAdd = <PickupRecord>[];
     for (final record in extracted) {
-      if (existingActiveCodes.add(record.code.toUpperCase())) {
-        toAdd.add(record);
+      if (existingActiveCodes.add(record.parcelKey)) {
+        toAdd.add(record.withUniqueId(ids));
       }
     }
 
@@ -352,7 +366,7 @@ class PickupRecordsNotifier extends Notifier<List<PickupRecord>> {
   }
 
   /// 合并已捕获的短信/通知取件码：
-  /// 仅与当前「未取件」记录按码去重，并跳过同一条历史已取短信（同码且时间差 <= 5 分钟），
+  /// 按驿站和取件码去重，并跳过同一条历史已取短信（同站同码且时间差 <= 5 分钟），
   /// 允许后续新包裹复用已取走的历史货架号/柜格取件码。
   @visibleForTesting
   Future<int> importCapturedMessages(List<CapturedPickupMessage> msgs) async {
@@ -360,8 +374,9 @@ class PickupRecordsNotifier extends Notifier<List<PickupRecord>> {
     if (_disposed) return 0;
     final activeCodes = state
         .where((r) => !r.isPickedUp)
-        .map((r) => r.code.toUpperCase())
+        .map((r) => r.parcelKey)
         .toSet();
+    final ids = state.map((r) => r.id).toSet();
     final pickedRecords = state.where((r) => r.isPickedUp).toList();
     final toAdd = <PickupRecord>[];
     for (final msg in msgs) {
@@ -371,17 +386,17 @@ class PickupRecordsNotifier extends Notifier<List<PickupRecord>> {
         fallbackStation: msg.source,
       );
       for (final rec in extracted) {
-        final upperCode = rec.code.toUpperCase();
-        if (activeCodes.contains(upperCode)) continue;
+        final key = rec.parcelKey;
+        if (activeCodes.contains(key)) continue;
         final isSamePickedHistory = pickedRecords.any(
           (old) =>
-              old.code.toUpperCase() == upperCode &&
+              old.parcelKey == key &&
               old.createdAt.difference(rec.createdAt).abs() <=
                   const Duration(minutes: 5),
         );
         if (isSamePickedHistory) continue;
-        activeCodes.add(upperCode);
-        toAdd.add(rec);
+        activeCodes.add(key);
+        toAdd.add(rec.withUniqueId(ids));
       }
     }
     if (toAdd.isEmpty) return 0;
@@ -398,7 +413,7 @@ class PickupRecordsNotifier extends Notifier<List<PickupRecord>> {
     await _ensureLoaded();
     if (_disposed) return;
     _mutationEpoch++;
-    final next = [record, ...state];
+    final next = [record.withUniqueId(state.map((r) => r.id).toSet()), ...state];
     state = next;
     await _persist(next);
   }
