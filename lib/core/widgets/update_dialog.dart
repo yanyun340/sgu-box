@@ -58,7 +58,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
       release: widget.release,
       cancelToken: token,
       onProgress: (received, total) {
-        if (!mounted) return;
+        if (!mounted || token.isCancelled || _cancelToken != token) return;
         final totalBytes = total > 0 ? total : widget.release.apkSizeBytes;
         final ratio =
             totalBytes > 0 ? (received / totalBytes).clamp(0.0, 1.0) : 0.0;
@@ -73,7 +73,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
       },
     );
 
-    if (!mounted) return;
+    if (!mounted || token.isCancelled || _cancelToken != token) return;
     if (error == null) {
       Navigator.of(context).pop();
     } else {
@@ -85,10 +85,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
   }
 
   void _openInBrowser() {
-    final target = widget.release.apkUrl.isNotEmpty
-        ? widget.release.apkUrl
-        : widget.release.htmlUrl;
-    if (target.isNotEmpty) {
+    final target = widget.release.browserUrl;
+    if (target != null) {
       LaunchService.openExternalUrl(context, target);
     }
   }
@@ -106,101 +104,112 @@ class _UpdateDialogState extends State<UpdateDialog> {
 
     return LiquidGlassDialog(
       child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: p.primarySoft,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(
-                    Icons.system_update_rounded,
-                    color: p.primary,
-                    size: 21,
-                  ),
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: p.primarySoft,
+                  borderRadius: BorderRadius.circular(12),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '发现新版本 ${widget.release.tagName}',
-                        style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          color: p.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'v${widget.currentVersion} → v${widget.release.version}${widget.release.sizeLabel.isNotEmpty ? " · ${widget.release.sizeLabel}" : ""}',
-                        style: TextStyle(fontSize: 12, color: p.textSecondary),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Container(
-              width: double.infinity,
-              constraints: const BoxConstraints(maxHeight: 170),
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: p.surfaceMuted,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: SingleChildScrollView(
-                child: Text(
-                  widget.release.changelog.replaceAll('`', ''),
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    height: 1.5,
-                    color: p.textPrimary,
-                  ),
-                ),
-              ),
-            ),
-            if (_downloading) ...[
-              const SizedBox(height: 14),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(99),
-                child: LinearProgressIndicator(
-                  value: _progress > 0 ? _progress : null,
-                  minHeight: 6,
-                  backgroundColor: p.surfaceMuted,
+                child: Icon(
+                  Icons.system_update_rounded,
                   color: p.primary,
+                  size: 21,
                 ),
               ),
-              const SizedBox(height: 6),
-              Text(
-                _progressText,
-                style: TextStyle(fontSize: 12, color: p.textSecondary),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '发现新版本 ${widget.release.tagName}',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: p.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'v${widget.currentVersion} → v${widget.release.version}${widget.release.sizeLabel.isNotEmpty ? " · ${widget.release.sizeLabel}" : ""}',
+                      style: TextStyle(fontSize: 12, color: p.textSecondary),
+                    ),
+                  ],
+                ),
               ),
             ],
-            if (_errorText != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                _errorText!,
-                style: const TextStyle(fontSize: 12, color: AppColors.danger),
+          ),
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            constraints: const BoxConstraints(maxHeight: 170),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: p.surfaceMuted,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: SingleChildScrollView(
+              child: Text(
+                widget.release.changelog.replaceAll('`', ''),
+                style: TextStyle(
+                  fontSize: 13.5,
+                  height: 1.5,
+                  color: p.textPrimary,
+                ),
               ),
-            ],
-            const SizedBox(height: 16),
-            if (_downloading)
-              OutlinedButton(
-                onPressed: () {
-                  _cancelToken?.cancel();
-                  setState(() => _downloading = false);
-                },
-                child: const Text('取消下载'),
-              )
-            else ...[
+            ),
+          ),
+          if (_downloading) ...[
+            const SizedBox(height: 14),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(99),
+              child: LinearProgressIndicator(
+                value: _progress > 0 ? _progress : null,
+                minHeight: 6,
+                backgroundColor: p.surfaceMuted,
+                color: p.primary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              _progressText,
+              style: TextStyle(fontSize: 12, color: p.textSecondary),
+            ),
+          ],
+          if (_errorText != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              _errorText!,
+              style: const TextStyle(fontSize: 12, color: AppColors.danger),
+            ),
+          ],
+          const SizedBox(height: 16),
+          if (_downloading)
+            OutlinedButton(
+              onPressed: () {
+                _cancelToken?.cancel();
+                setState(() => _downloading = false);
+              },
+              child: const Text('取消下载'),
+            )
+          else ...[
+            if (!widget.release.canInstallInApp) ...[
+              Text(
+                '未获取到安装包校验信息，请到官方发布页查看。',
+                style: TextStyle(fontSize: 13, color: p.textSecondary),
+              ),
+              const SizedBox(height: 8),
+              FilledButton(
+                onPressed: _openInBrowser,
+                child: const Text('前往官方发布页'),
+              ),
+            ] else
               Row(
                 children: [
                   Expanded(
@@ -218,17 +227,17 @@ class _UpdateDialogState extends State<UpdateDialog> {
                   ),
                 ],
               ),
-              const SizedBox(height: 4),
-              TextButton(
-                onPressed: () async {
-                  await UpdateService.ignoreTag(widget.release.tagName);
-                  if (context.mounted) Navigator.of(context).pop();
-                },
-                child: Text('暂不更新', style: TextStyle(color: p.textSecondary)),
-              ),
-            ],
+            const SizedBox(height: 4),
+            TextButton(
+              onPressed: () async {
+                await UpdateService.ignoreTag(widget.release.tagName);
+                if (context.mounted) Navigator.of(context).pop();
+              },
+              child: Text('暂不更新', style: TextStyle(color: p.textSecondary)),
+            ),
           ],
-        ),
+        ],
+      ),
     );
   }
 }

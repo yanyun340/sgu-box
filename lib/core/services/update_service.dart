@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
@@ -32,6 +33,17 @@ class ReleaseInfo {
 
   /// 由 latest.json 远程下发的优先下载加速前缀列表（可免发版热切换可用代理）
   final List<String> mirrorPrefixes;
+
+  bool get canInstallInApp =>
+      UpdateService._sha256HexReg.hasMatch(sha256) && apkUrl.isNotEmpty;
+
+  String? get browserUrl {
+    final url = canInstallInApp ? apkUrl : htmlUrl;
+    return UpdateService.isTrustedRepoUrl(url,
+            requireDownloadPath: canInstallInApp)
+        ? url
+        : null;
+  }
 
   String get sizeLabel {
     if (apkSizeBytes <= 0) return '';
@@ -73,11 +85,14 @@ class UpdateService {
   /// 语义化版本号对比：remote > local 返回正数，相等返回 0，否则返回负数
   static int compareVersions(String remote, String local) {
     List<int> parse(String raw) {
-      final clean = raw.trim().replaceFirst(RegExp(r'^[vV]'), '').split('+').first.split('-').first;
-      return clean
-          .split('.')
-          .map((part) => int.tryParse(part) ?? 0)
-          .toList();
+      final clean = raw
+          .trim()
+          .replaceFirst(RegExp(r'^[vV]'), '')
+          .split('+')
+          .first
+          .split('-')
+          .first;
+      return clean.split('.').map((part) => int.tryParse(part) ?? 0).toList();
     }
 
     final a = parse(remote);
@@ -108,7 +123,8 @@ class UpdateService {
   }
 
   /// 解析单个 Release JSON 对象，提取版本号、说明和最佳 APK 附件链接
-  static ReleaseInfo? _parseReleaseMap(
+  @visibleForTesting
+  static ReleaseInfo? parseGitHubRelease(
     Map<String, dynamic> data, {
     required String fallbackHtmlUrl,
   }) {
@@ -116,8 +132,7 @@ class UpdateService {
     if (tagName.isEmpty || !_validTagReg.hasMatch(tagName)) return null;
 
     final body = (data['body'] as String? ?? '修复已知问题并优化使用体验').trim();
-    final htmlUrl =
-        (data['html_url'] as String? ?? fallbackHtmlUrl).trim();
+    final htmlUrl = (data['html_url'] as String? ?? fallbackHtmlUrl).trim();
     final assets = (data['assets'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
         .toList();
@@ -137,6 +152,13 @@ class UpdateService {
 
     final apkUrl = (apkAsset?['browser_download_url'] as String? ?? '').trim();
     final apkSize = (apkAsset?['size'] as num?)?.toInt() ?? 0;
+    final digest = (apkAsset?['digest'] as String? ?? '').trim().toLowerCase();
+    final hash = digest.startsWith('sha256:') ? digest.substring(7) : '';
+    if (apkSize < 0 ||
+        (apkUrl.isNotEmpty && !_matchesRelease(apkUrl, tagName)) ||
+        !isTrustedRepoUrl(htmlUrl)) {
+      return null;
+    }
 
     return ReleaseInfo(
       version: tagName.replaceFirst(RegExp(r'^[vV]'), ''),
@@ -145,6 +167,7 @@ class UpdateService {
       apkUrl: apkUrl,
       htmlUrl: htmlUrl,
       apkSizeBytes: apkSize,
+      sha256: _sha256HexReg.hasMatch(hash) ? hash : '',
     );
   }
 
@@ -223,9 +246,8 @@ class UpdateService {
 
     final normalizedPath = uri.normalizePath().path.toLowerCase();
     final repoLower = repo.trim().toLowerCase();
-    final expectedPrefix = requireDownloadPath
-        ? '/$repoLower/releases/download/'
-        : '/$repoLower/';
+    final expectedPrefix =
+        requireDownloadPath ? '/$repoLower/releases/download/' : '/$repoLower/';
     if (!normalizedPath.startsWith(expectedPrefix)) return false;
 
     if (requireDownloadPath) {
@@ -241,6 +263,14 @@ class UpdateService {
     }
     return true;
   }
+
+  static bool _matchesRelease(
+    String url,
+    String tag, {
+    String repo = AppConfig.githubRepo,
+  }) =>
+      isTrustedRepoUrl(url, repo: repo, requireDownloadPath: true) &&
+      Uri.parse(url).pathSegments[4] == tag;
 
   /// 对本地 APK 临时文件名做白名单字符清洗，杜绝版本串中的路径穿越字符
   @visibleForTesting
@@ -285,11 +315,12 @@ class UpdateService {
           : 'v$version';
     }
     if (tagName.isEmpty || !_validTagReg.hasMatch(tagName)) return null;
-    if (version.isEmpty) {
-      version = tagName.replaceFirst(RegExp(r'^[vV]'), '');
-    } else if (!_validTagReg.hasMatch(version)) {
+    final tagVersion = tagName.replaceFirst(RegExp(r'^[vV]'), '');
+    if (version.isNotEmpty &&
+        version.replaceFirst(RegExp(r'^[vV]'), '') != tagVersion) {
       return null;
     }
+    version = tagVersion;
 
     final rawApkName = (map['apkName'] as String? ?? '').trim();
     final String safeMetaApkName;
@@ -306,7 +337,7 @@ class UpdateService {
     final apkUrl = rawApkUrl.isNotEmpty
         ? rawApkUrl
         : 'https://github.com/$repo/releases/download/$tagName/$safeMetaApkName';
-    if (!isTrustedRepoUrl(apkUrl, repo: repo, requireDownloadPath: true)) {
+    if (!_matchesRelease(apkUrl, tagName, repo: repo)) {
       return null;
     }
 
@@ -321,7 +352,10 @@ class UpdateService {
     final apkSizeBytes = (map['apkSizeBytes'] as num?)?.toInt() ?? 0;
 
     final rawSha = (map['sha256'] as String? ?? '').trim().toLowerCase();
-    final sha256 = _sha256HexReg.hasMatch(rawSha) ? rawSha : '';
+    if (apkSizeBytes < 0 ||
+        (rawSha.isNotEmpty && !_sha256HexReg.hasMatch(rawSha))) {
+      return null;
+    }
 
     final rawMirrors = map['downloadMirrorPrefixes'];
     final mirrorPrefixes = rawMirrors is List
@@ -339,7 +373,7 @@ class UpdateService {
       apkUrl: apkUrl,
       htmlUrl: htmlUrl,
       apkSizeBytes: apkSizeBytes,
-      sha256: sha256,
+      sha256: rawSha,
       mirrorPrefixes: mirrorPrefixes,
     );
   }
@@ -401,15 +435,21 @@ class UpdateService {
     ];
   }
 
-  /// 校验已下载的 APK 文件完整性：验证 ZIP/APK 魔数（拦截代理返回的假 200 HTML 报错页）及可选 SHA-256
+  /// 先校验 ZIP 文件头、已知文件长度和摘要，再交由 Android 核对包名、版本和签名。
   @visibleForTesting
   static Future<bool> verifyDownloadedApk(
     File file, {
-    String expectedSha256 = '',
+    required String expectedSha256,
+    int expectedSizeBytes = 0,
   }) async {
-    if (!await file.exists()) return false;
+    final targetHash = expectedSha256.trim().toLowerCase();
+    if (!_sha256HexReg.hasMatch(targetHash) || !await file.exists()) {
+      return false;
+    }
     final len = await file.length();
-    if (len < 4) return false;
+    if (len < 4 || (expectedSizeBytes != 0 && len != expectedSizeBytes)) {
+      return false;
+    }
 
     final header = await file.openRead(0, 4).fold<List<int>>(
       <int>[],
@@ -418,19 +458,9 @@ class UpdateService {
         return acc;
       },
     );
-    // APK 本质是 ZIP 包，前两字节必为 0x50 0x4B ('PK')
-    if (header.length < 2 || header[0] != 0x50 || header[1] != 0x4B) {
-      return false;
-    }
-
-    final targetHash = expectedSha256.trim().toLowerCase();
-    if (_sha256HexReg.hasMatch(targetHash)) {
-      final digest = await sha256.bind(file.openRead()).first;
-      if (digest.toString().toLowerCase() != targetHash) {
-        return false;
-      }
-    }
-    return true;
+    if (!listEquals(header, const [0x50, 0x4B, 0x03, 0x04])) return false;
+    final digest = await sha256.bind(file.openRead()).first;
+    return digest.toString() == targetHash;
   }
 
   /// 并发竞速执行多源请求，首个返回非空结果即取消其余在途请求，避免离线时串行等待数十秒
@@ -524,7 +554,7 @@ class UpdateService {
     );
   }
 
-  /// 第二级：免 API 探测 `/releases/latest` 的 302 Location 提取最新 tag（并发竞速，不消耗 API 配额）
+  /// 第三级：免 API 探测 `/releases/latest` 的 302 Location 提取最新 tag（并发竞速，不消耗 API 配额）
   static Future<ReleaseInfo?> _fetchLatestFromRedirectProbe() {
     return _raceSources(
       [
@@ -552,24 +582,25 @@ class UpdateService {
             final apkUrl =
                 'https://github.com/$repo/releases/download/$tag/sgu-box-$tag-arm64.apk';
             final htmlUrl = 'https://github.com/$repo/releases/tag/$tag';
-            if (!isTrustedRepoUrl(apkUrl, repo: repo, requireDownloadPath: true) ||
+            if (!isTrustedRepoUrl(apkUrl,
+                    repo: repo, requireDownloadPath: true) ||
                 !isTrustedRepoUrl(htmlUrl, repo: repo)) {
               return null;
             }
             return ReleaseInfo(
               version: tag.replaceFirst(RegExp(r'^[vV]'), ''),
               tagName: tag,
-              changelog: '发现新版本 $tag，可点击「立即更新」下载安装或前往发布页查看详细日志',
+              changelog: '发现新版本 $tag，请前往官方发布页查看更新内容和安装包。',
               apkUrl: apkUrl,
               htmlUrl: htmlUrl,
             );
           },
       ],
-      stageTimeout: const Duration(seconds: 4),
+      stageTimeout: const Duration(seconds: 3),
     );
   }
 
-  /// 第三级：从 GitHub Releases API 获取最新正式 Release（含代理并发兜底）
+  /// 第二级：从 GitHub Releases API 获取最新正式 Release（含代理并发兜底）
   static Future<ReleaseInfo?> _fetchLatestFromGitHub() {
     final endpoints = [
       'https://api.github.com/repos/${AppConfig.githubRepo}/releases/latest',
@@ -590,28 +621,20 @@ class UpdateService {
             );
             final data = response.data;
             if (data == null) return null;
-            final parsed = _parseReleaseMap(
+            return parseGitHubRelease(
               data,
               fallbackHtmlUrl:
                   'https://github.com/${AppConfig.githubRepo}/releases',
             );
-            if (parsed == null) return null;
-            if (parsed.apkUrl.isNotEmpty &&
-                !isTrustedRepoUrl(parsed.apkUrl, requireDownloadPath: true)) {
-              return null;
-            }
-            if (parsed.htmlUrl.isNotEmpty && !isTrustedRepoUrl(parsed.htmlUrl)) {
-              return null;
-            }
-            return parsed;
           },
       ],
       stageTimeout: const Duration(seconds: 4),
     );
   }
 
-  /// 检查最新版本（三级瀑布兜底 + 12 秒总时长预算：静态 latest.json -> 免 API 302 探测 -> GitHub API）
-  static Future<UpdateCheckResult> checkForUpdate({bool ignoreSkipped = false}) async {
+  /// 检查最新版本（先取静态元数据，再取带摘要的 GitHub API，最后才探测跳转）
+  static Future<UpdateCheckResult> checkForUpdate(
+      {bool ignoreSkipped = false}) async {
     final currentVersion = await getCurrentVersion();
 
     if (!AppConfig.isUpdateRepoConfigured) {
@@ -632,21 +655,23 @@ class UpdateService {
       lastError = e;
     }
 
-    // 2. 降级免 API 的 /releases/latest 302 跳转探测（绕开 60次/小时 匿名限流）
-    if (latest == null && DateTime.now().isBefore(deadline)) {
+    // 优先选有摘要的发布记录，缺少摘要时仍允许打开官方发布页。
+    if (latest?.canInstallInApp != true && DateTime.now().isBefore(deadline)) {
       try {
-        latest = await _fetchLatestFromRedirectProbe();
-        if (latest != null) lastError = null;
+        final apiRelease = await _fetchLatestFromGitHub();
+        if (apiRelease != null &&
+            (latest == null ||
+                compareVersions(apiRelease.tagName, latest.tagName) >= 0)) {
+          latest = apiRelease;
+        }
       } catch (e) {
         lastError ??= e;
       }
     }
 
-    // 3. 最终兜底 GitHub Releases API
     if (latest == null && DateTime.now().isBefore(deadline)) {
       try {
-        latest = await _fetchLatestFromGitHub();
-        if (latest != null) lastError = null;
+        latest = await _fetchLatestFromRedirectProbe();
       } catch (e) {
         lastError ??= e;
       }
@@ -654,19 +679,18 @@ class UpdateService {
 
     if (latest == null) {
       if (lastError is DioException) {
-        final isTimeout = lastError.type == DioExceptionType.connectionTimeout ||
-            lastError.type == DioExceptionType.receiveTimeout ||
-            lastError.type == DioExceptionType.sendTimeout;
+        final isTimeout =
+            lastError.type == DioExceptionType.connectionTimeout ||
+                lastError.type == DioExceptionType.receiveTimeout ||
+                lastError.type == DioExceptionType.sendTimeout;
         return UpdateCheckResult(
           currentVersion: currentVersion,
-          message: isTimeout
-              ? '连接更新服务超时，请稍后重试或切换网络'
-              : '暂时无法连接更新服务，请检查网络后重试',
+          message: isTimeout ? '连接更新服务超时，请稍后重试或切换网络' : '暂时无法连接更新服务，请检查网络后重试',
         );
       }
       return UpdateCheckResult(
         currentVersion: currentVersion,
-        message: '当前已是最新版本（v$currentVersion）',
+        message: '暂时无法确认最新版本，请稍后重试',
       );
     }
 
@@ -702,13 +726,12 @@ class UpdateService {
     if (release.apkUrl.isEmpty) {
       return '该版本未附带 Android APK 文件，请前往发布页查看';
     }
-    if (!isTrustedRepoUrl(release.apkUrl, requireDownloadPath: true)) {
+    if (!release.canInstallInApp) {
+      return '缺少更新包校验信息，请前往官方发布页查看';
+    }
+    if (!_matchesRelease(release.apkUrl, release.tagName)) {
       return '更新包链接未通过安全校验，请前往官方发布页手动下载';
     }
-
-    final dir = await getTemporaryDirectory();
-    final filePath =
-        '${dir.path}${Platform.pathSeparator}${safeApkFileName(release.version)}';
 
     final candidateUrls = buildDownloadCandidateUrls(
       apkUrl: release.apkUrl,
@@ -718,58 +741,96 @@ class UpdateService {
       return '更新包链接未通过安全校验，请前往官方发布页手动下载';
     }
 
+    // 取消后立即重试时，旧请求不得删除或替换新请求的文件。
+    final Directory dir;
+    try {
+      dir = await (await getTemporaryDirectory()).createTemp('sgu-update-');
+    } on Exception {
+      return '无法创建临时下载目录，请检查剩余空间';
+    }
+    final filePath =
+        '${dir.path}${Platform.pathSeparator}${safeApkFileName(release.version)}';
     final apkFile = File(filePath);
-    Object? lastError;
-    var sawNotFound = false;
-    for (final url in candidateUrls) {
-      if (cancelToken.isCancelled) return '已取消下载';
-      try {
-        await _dio.download(
-          url,
-          filePath,
-          cancelToken: cancelToken,
-          onReceiveProgress: onProgress,
-          options: Options(
-            sendTimeout: const Duration(seconds: 6),
-            receiveTimeout: const Duration(minutes: 5),
-            followRedirects: true,
-          ),
-        );
+    var handedToInstaller = false;
+    try {
+      Object? lastError;
+      var sawNotFound = false;
+      for (final url in candidateUrls) {
+        if (cancelToken.isCancelled) return '已取消下载';
+        try {
+          await _dio.download(
+            url,
+            filePath,
+            cancelToken: cancelToken,
+            onReceiveProgress: onProgress,
+            options: Options(
+              sendTimeout: const Duration(seconds: 6),
+              receiveTimeout: const Duration(minutes: 5),
+              followRedirects: true,
+            ),
+          );
 
-        final valid = await verifyDownloadedApk(
-          apkFile,
-          expectedSha256: release.sha256,
-        );
-        if (!valid) {
-          if (await apkFile.exists()) {
-            await apkFile.delete();
+          final valid = await verifyDownloadedApk(
+            apkFile,
+            expectedSha256: release.sha256,
+            expectedSizeBytes: release.apkSizeBytes,
+          );
+          if (!valid) {
+            if (await apkFile.exists()) {
+              await apkFile.delete();
+            }
+            lastError = '下载文件校验未通过，正在尝试下一个镜像节点';
+            continue;
           }
-          lastError = '下载文件校验未通过，正在尝试下一个镜像节点';
-          continue;
-        }
 
-        final openResult = await OpenFilex.open(
-          filePath,
-          type: 'application/vnd.android.package-archive',
-        );
-        if (openResult.type != ResultType.done) {
-          return '下载完成，但未能自动打开安装器：${openResult.message}';
+          if (cancelToken.isCancelled) return '已取消下载';
+          final bool? matches;
+          try {
+            matches = await const MethodChannel('sgu_box/app_launcher')
+                .invokeMethod<bool>('verifyUpdatePackage', {
+              'path': filePath,
+              'version': release.version,
+            }).timeout(const Duration(seconds: 30));
+          } on Exception {
+            return '无法核对安装包，请前往官方发布页查看';
+          }
+          if (matches != true) {
+            return '安装包的应用、版本或签名与本机不匹配，已停止安装';
+          }
+          if (cancelToken.isCancelled) return '已取消下载';
+          final openResult = await OpenFilex.open(
+            filePath,
+            type: 'application/vnd.android.package-archive',
+          );
+          if (openResult.type != ResultType.done) {
+            return '下载完成，但未能自动打开安装器：${openResult.message}';
+          }
+          handedToInstaller = true;
+          return null;
+        } on DioException catch (e) {
+          if (cancelToken.isCancelled) return '已取消下载';
+          if (e.response?.statusCode == 404) {
+            sawNotFound = true;
+          }
+          lastError = e;
+        } catch (e) {
+          if (cancelToken.isCancelled) return '已取消下载';
+          lastError = e;
         }
-        return null;
-      } on DioException catch (e) {
-        if (cancelToken.isCancelled) return '已取消下载';
-        if (e.response?.statusCode == 404) {
-          sawNotFound = true;
+      }
+      if (sawNotFound) {
+        return '新版本安装包正在构建中，请稍后再试或点击「浏览器下载」';
+      }
+      return '下载失败，请尝试「浏览器下载」（$lastError）';
+    } finally {
+      if (!handedToInstaller) {
+        try {
+          if (await apkFile.exists()) await apkFile.delete();
+          await dir.delete();
+        } on FileSystemException {
+          // 系统稍后可回收临时目录。
         }
-        lastError = e;
-      } catch (e) {
-        if (cancelToken.isCancelled) return '已取消下载';
-        lastError = e;
       }
     }
-    if (sawNotFound) {
-      return '新版本安装包正在构建中，请稍后再试或点击「浏览器下载」';
-    }
-    return '下载失败，请尝试「浏览器下载」（$lastError）';
   }
 }
