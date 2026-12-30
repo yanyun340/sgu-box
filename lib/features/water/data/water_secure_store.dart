@@ -126,10 +126,11 @@ class DefaultWaterStore implements WaterStore {
   @override
   Future<void> saveCachedDevice(WaterDevice device) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
+    final saved = await prefs.setString(
       _deviceKey(device.vendor),
       jsonEncode(device.toCacheJson()),
     );
+    if (!saved) throw const WaterApiException('设备缓存写入失败');
   }
 
   @override
@@ -146,7 +147,8 @@ class DefaultWaterStore implements WaterStore {
   }
 
   @override
-  Future<void> saveBoundIdentifier(WaterVendor vendor, String identifier) async {
+  Future<void> saveBoundIdentifier(
+      WaterVendor vendor, String identifier) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_boundIdKey(vendor), identifier.trim());
   }
@@ -176,16 +178,19 @@ class DefaultWaterStore implements WaterStore {
   @override
   Future<void> saveActiveOrder(WaterActiveOrder order) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
+    final saved = await prefs.setString(
       _orderKey(order.vendor),
       jsonEncode(order.toCacheJson()),
     );
+    if (!saved) throw const WaterApiException('订单缓存写入失败');
   }
 
   @override
   Future<void> clearActiveOrder(WaterVendor vendor) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_orderKey(vendor));
+    if (!await prefs.remove(_orderKey(vendor))) {
+      throw const WaterApiException('订单缓存清理失败');
+    }
   }
 
   @override
@@ -195,8 +200,11 @@ class DefaultWaterStore implements WaterStore {
   }
 
   @override
-  Future<void> saveLastStartAttemptMs(WaterVendor vendor, int timestampMs) async {
+  Future<void> saveLastStartAttemptMs(
+      WaterVendor vendor, int timestampMs) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_cooldownKey(vendor), timestampMs);
+    if (!await prefs.setInt(_cooldownKey(vendor), timestampMs)) {
+      throw const WaterApiException('无法保存防重复开水记录，本次未发送开水请求');
+    }
   }
 }
