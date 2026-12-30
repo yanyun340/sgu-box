@@ -22,6 +22,7 @@ class TimetableState {
 
   List<Course> coursesForDay(int weekday, {int? week}) {
     final targetWeek = week ?? currentWeek;
+    if (targetWeek < 1 || targetWeek > 25) return const [];
     final list = courses
         .where((c) => c.weekday == weekday && c.isActiveInWeek(targetWeek))
         .toList()

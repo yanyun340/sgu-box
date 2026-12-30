@@ -96,17 +96,14 @@ internal fun computeProgressPercent(now: Long, startMs: Long, endMs: Long): Int 
     return (((now - startMs) * 100L) / (endMs - startMs)).toInt().coerceIn(0, 100)
 }
 
+// 旧通知仅带机号，更新后仍可点击。
+private val laundryRoute = Regex("""/laundry\?highlightSn=[0-9]{1,12}(?:&kind=(?:washer|dryer|shoeWasher))?""")
+
 /** 校验通知深链路由白名单（拒绝非 ASCII 数字、超长机号及未知路径）。 */
 internal fun sanitizeNotificationRoute(raw: String?): String? {
     val trimmed = raw?.trim().orEmpty()
     if (trimmed == "/timetable" || trimmed == "/laundry") return trimmed
-    if (trimmed.startsWith("/laundry?highlightSn=")) {
-        val snPart = trimmed.removePrefix("/laundry?highlightSn=")
-        if (snPart.length in 1..12 && snPart.all { it in '0'..'9' }) {
-            return trimmed
-        }
-    }
-    return null
+    return trimmed.takeIf { laundryRoute.matches(it) }
 }
 
 /** 输入按开始时间排序。每次按真实时间计算，迟到的广播不会补做已经过期的动作。 */

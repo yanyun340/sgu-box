@@ -22,6 +22,12 @@ internal data class LaundryTrackedTask(
 ) {
     fun isReady(now: Long): Boolean = now >= endMs
 
+    fun notificationRoute(): String {
+        if (machineSn <= 0) return "/laundry"
+        val route = "/laundry?highlightSn=$machineSn&kind=$kind"
+        return sanitizeNotificationRoute(route) ?: "/laundry"
+    }
+
     fun toMap(now: Long): Map<String, Any> = mapOf(
         "id" to id,
         "machineSn" to machineSn,

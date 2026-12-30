@@ -193,6 +193,18 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "openWeChatScan" -> result.success(openWeChatScan())
+                    "verifyUpdatePackage" -> {
+                        val path = call.argument<String>("path").orEmpty()
+                        val version = call.argument<String>("version").orEmpty()
+                        ioExecutor.execute {
+                            val valid = try {
+                                applicationContext.verifyUpdatePackage(path, version)
+                            } catch (_: Exception) {
+                                false
+                            }
+                            runOnActiveUi { result.success(valid) }
+                        }
+                    }
                     "openTaobaoIdentityCode" -> {
                         val url = call.argument<String>("url") ?: ""
                         result.success(openTaobaoIdentityCode(url))
@@ -204,12 +216,11 @@ class MainActivity : FlutterActivity() {
                     }
                     "getWebViewCookies" -> {
                         val url = call.argument<String>("url") ?: ""
-                        val cookies = try {
-                            CookieManager.getInstance().getCookie(url)
+                        try {
+                            result.success(CookieManager.getInstance().getCookie(url))
                         } catch (_: Exception) {
-                            null
+                            result.error("COOKIE_READ", "暂时无法读取登录状态", null)
                         }
-                        result.success(cookies)
                     }
                     "syncPddCookies" -> {
                         @Suppress("UNCHECKED_CAST")

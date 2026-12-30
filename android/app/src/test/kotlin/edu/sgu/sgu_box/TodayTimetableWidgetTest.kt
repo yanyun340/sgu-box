@@ -6,6 +6,18 @@ import java.util.Calendar
 
 class TodayTimetableWidgetTest {
     @Test
+    fun semesterBreakDoesNotRepeatFirstOrLastWeek() {
+        val course = WidgetCourse("1", "数学", "", 1, 1, 2, 1, 25)
+        for (day in listOf(WidgetDate(2027, 2, 22), WidgetDate(2027, 8, 30))) {
+            val snap = TodayTimetableWidgetData.buildSnapshot(
+                listOf(course), true, "2027-03-01", day, 1, 7 * 60,
+            )
+            assertTrue(snap.displayedCourses.isEmpty())
+            assertEquals(0, snap.totalTodayCount)
+        }
+    }
+
+    @Test
     fun semesterCalendarAndWeekComputationMatchesFlutterRules() {
         // 2026 年 9 月第 1 个周一为 2026-09-07
         assertEquals(WidgetDate(2026, 9, 7), TodayTimetableWidgetData.defaultSemesterStart(WidgetDate(2026, 12, 26)))

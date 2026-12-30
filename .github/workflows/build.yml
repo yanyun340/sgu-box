@@ -11,7 +11,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-android:
@@ -35,15 +35,19 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "$INPUT_VERSION" ]; then
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="$GITHUB_REF_NAME"
+            BUILD_NAME="${TAG#v}"
+          elif [ -n "$INPUT_VERSION" ]; then
             BUILD_NAME="${INPUT_VERSION#v}"
             TAG="v${BUILD_NAME}"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-            BUILD_NAME="${GITHUB_REF_NAME#v}"
           else
-            TAG="${GITHUB_REF_NAME:-dev}"
+            TAG="dev"
             BUILD_NAME=""
+          fi
+          if [[ "$TAG" != dev && ! "$BUILD_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9a-zA-Z.]+)?$ ]]; then
+            echo "::error::Invalid release version"
+            exit 1
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "build_name=${BUILD_NAME}" >> "$GITHUB_OUTPUT"
@@ -55,7 +59,12 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
+          if [[ "$GITHUB_REF" == refs/tags/v* || -n "$KEYSTORE_B64" ]]; then
+            : "${KEYSTORE_B64:?Missing ANDROID_KEYSTORE_BASE64}"
+            : "${KEY_ALIAS:?Missing ANDROID_KEY_ALIAS}"
+            : "${KEY_PASSWORD:?Missing ANDROID_KEY_PASSWORD}"
+            : "${STORE_PASSWORD:?Missing ANDROID_STORE_PASSWORD}"
+            umask 077
             echo "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "${GITHUB_WORKSPACE}/android/sgu_box.jks"
             cat <<EOF > android/key.properties
           storePassword=$STORE_PASSWORD
@@ -69,11 +78,30 @@ jobs:
         env:
           BUILD_NAME: ${{ steps.version.outputs.build_name }}
         run: |
-          BUILD_ARGS=(--release --split-per-abi)
+          BUILD_ARGS=(--release --split-per-abi --target-platform android-arm64)
           if [ -n "$BUILD_NAME" ]; then
             BUILD_ARGS+=(--build-name="$BUILD_NAME")
           fi
           flutter build apk "${BUILD_ARGS[@]}"
+
+      - name: Run Android unit tests
+        working-directory: android
+        run: bash gradlew :app:testDebugUnitTest -Ptarget-platform=android-arm64
+
+      - name: Verify release signing certificate
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          apk="build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          certs="$("$signer" verify --print-certs "$apk")"
+          # 主仓库的公开签名指纹，取自已发布的 v2.1.1 和 v2.2.0。
+          if [[ "$GITHUB_REPOSITORY" == "yanyun340/sgu-box" ]]; then
+            actual="$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' <<< "$certs")"
+            if [[ "$actual" != "9ca43a29b362d97e7ad560dbbafd9ac3a0518b626f15ba4e4b57dbcda5cceab5" ]]; then
+              echo "::error::Release signing certificate does not match previous releases"
+              exit 1
+            fi
+          fi
 
       - name: Prepare release APK filename
         env:
@@ -88,6 +116,8 @@ jobs:
 
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     needs: [ build-android ]
     runs-on: ubuntu-latest
     steps:

@@ -65,7 +65,8 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
   double _progress = 0;
   bool _syncing = false;
   bool _extractingTimetable = false;
-  bool _nativeSyncedOnce = false;
+  int _navigationId = 0;
+  String? _lastSyncedOwner;
   bool _mobileReflowEnabled = true;
   String? _pageErrorTitle;
   String? _pageErrorSubtitle;
@@ -136,6 +137,7 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
           },
           onPageStarted: (_) {
             if (!mounted) return;
+            _navigationId++;
             setState(() {
               _progress = 0.08;
               _pageErrorTitle = null;
@@ -188,13 +190,24 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
           },
           onPageFinished: (url) async {
             if (!mounted) return;
+            final id = ++_navigationId;
+            bool isCurrent() => mounted && id == _navigationId;
             setState(() => _progress = 1.0);
 
             await _injectWebViewCompat();
 
+            final page = Uri.tryParse(url);
+            if (!isCurrent() || page == null || !isChaoxingHost(page)) return;
+            final homework = ref.read(chaoxingHomeworkProvider.notifier);
+            final changed = await homework.repository.syncAccount();
+            if (!isCurrent()) return;
+            final cookies = homework.repository.session.cookieStore;
+            final owner = cookies.syncSucceeded ? cookies.cacheOwner : null;
+            if (changed || owner == null) _lastSyncedOwner = null;
+
             final isNotFoundPage = await _detectNotFoundContent();
+            if (!isCurrent()) return;
             if (isNotFoundPage) {
-              if (!mounted) return;
               setState(() {
                 _pageErrorTitle = '作业页地址已失效，请返回主页重试';
                 _pageErrorSubtitle = '检测到页面不存在（404），可先返回学习通主页进入具体课程查看作业。';
@@ -202,29 +215,33 @@ class _ChaoxingWebViewPageState extends ConsumerState<ChaoxingWebViewPage> {
               return;
             }
 
-            final isWorkListPage =
-                url.contains('mooc1-api.chaoxing.com/work') ||
-                    url.contains('mooc1-api.chaoxing.com/mooc-ans/work') ||
-                    url.contains('mooc2-ans.chaoxing.com/mooc2-ans/work');
-            final isLoggedInArea = url.contains('i.chaoxing.com/base') ||
-                isWorkListPage ||
-                url.contains('mooc2-ans.chaoxing.com') ||
-                url.contains('mooc1.chaoxing.com/mooc-ans');
-            if (url.contains('i.chaoxing.com') &&
-                !url.contains('passport2.chaoxing.com')) {
+            final isLoggedInArea = switch (page.host) {
+              'i.chaoxing.com' => page.path.startsWith('/base'),
+              'mooc1-api.chaoxing.com' => page.path.startsWith('/work') ||
+                  page.path.startsWith('/mooc-ans/work'),
+              'mooc2-ans.chaoxing.com' => true,
+              'mooc1.chaoxing.com' => page.path.startsWith('/mooc-ans'),
+              _ => false,
+            };
+            if (page.host == 'i.chaoxing.com') {
               await _polishMobileHomeLayout();
             }
-            if (isLoggedInArea) {
-              await ref
-                  .read(chaoxingDashboardProvider.notifier)
-                  .markConnectedAndClearDemo();
-              if (!_nativeSyncedOnce) {
-                _nativeSyncedOnce = true;
-                // 静默复用 WebView 登录态 Cookie 刷新原生作业列表（不再混入旧版 DOM 抓取条目）
-                ref
-                    .read(chaoxingHomeworkProvider.notifier)
-                    .refresh(force: true);
-              }
+            if (!isCurrent() ||
+                !isLoggedInArea ||
+                owner == null ||
+                cookies.cacheOwner != owner ||
+                !cookies.syncSucceeded) {
+              return;
+            }
+            await ref
+                .read(chaoxingDashboardProvider.notifier)
+                .markConnectedAndClearDemo();
+            if (!isCurrent() || _lastSyncedOwner == owner) return;
+            _lastSyncedOwner = owner;
+            final snapshot = await homework.refresh(force: true);
+            if (isCurrent() &&
+                snapshot.error == ChaoxingHomeworkError.needLogin) {
+              _lastSyncedOwner = null;
             }
           },
         ),

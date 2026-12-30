@@ -190,6 +190,11 @@ class SemesterCalendar {
   /// 根据开学第一天日期直接按 7 天一周期计算所属教学周（最小为 1，最大 25）
   /// 不再强行对齐到周一，避免周日开学时将前一个自然周计为第 1 周导致全局偏大 1 周。
   static int computeWeekNumber(DateTime semesterStart, DateTime targetDate) {
+    return weekForDate(semesterStart, targetDate).clamp(1, 25);
+  }
+
+  /// 首页和提醒需要识别学期外日期，只有周选择器应将周次限制在 1..25。
+  static int weekForDate(DateTime semesterStart, DateTime targetDate) {
     final startDay = DateTime.utc(
       semesterStart.year,
       semesterStart.month,
@@ -201,7 +206,6 @@ class SemesterCalendar {
       targetDate.day,
     );
     final diffDays = targetDay.difference(startDay).inDays;
-    if (diffDays < 0) return 1;
-    return (diffDays ~/ 7 + 1).clamp(1, 25);
+    return diffDays < 0 ? 0 : diffDays ~/ 7 + 1;
   }
 }

@@ -14,9 +14,14 @@ import 'laundry_controller.dart';
 
 /// 洗衣机 / 烘干机实时状态看板（数据源：C+服务端公开设备列表）
 class LaundryPage extends ConsumerStatefulWidget {
-  const LaundryPage({super.key, this.highlightMachineSn});
+  const LaundryPage({super.key, this.highlightMachineSn, this.highlightKind});
 
   final int? highlightMachineSn;
+  final LaundryMachineKind? highlightKind;
+
+  bool _matchesHighlight(LaundryMachine machine) =>
+      machine.machineSn == highlightMachineSn &&
+      (highlightKind == null || machine.kind == highlightKind);
 
   @override
   ConsumerState<LaundryPage> createState() => _LaundryPageState();
@@ -50,7 +55,8 @@ class _LaundryPageState extends ConsumerState<LaundryPage> {
   @override
   void didUpdateWidget(covariant LaundryPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.highlightMachineSn != oldWidget.highlightMachineSn) {
+    if (widget.highlightMachineSn != oldWidget.highlightMachineSn ||
+        widget.highlightKind != oldWidget.highlightKind) {
       _appliedHighlightSn = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _focusHighlightedIfNeeded(ref.read(laundryProvider));
@@ -72,7 +78,7 @@ class _LaundryPageState extends ConsumerState<LaundryPage> {
 
     LaundryMachine? target;
     for (final m in state.machines) {
-      if (m.machineSn == sn) {
+      if (widget._matchesHighlight(m)) {
         target = m;
         break;
       }
@@ -228,7 +234,7 @@ class _LaundryPageState extends ConsumerState<LaundryPage> {
                 machines: entry.value,
                 isDark: isDark,
                 trackedKeys: trackedKeys,
-                highlightMachineSn: widget.highlightMachineSn,
+                matchesHighlight: widget._matchesHighlight,
                 onTapRunningMachine: (m) => _showMachineTrackSheet(context, m),
               ),
             );
@@ -1371,7 +1377,7 @@ class _RoomMachineCard extends StatelessWidget {
     required this.machines,
     required this.isDark,
     required this.trackedKeys,
-    required this.highlightMachineSn,
+    required this.matchesHighlight,
     required this.onTapRunningMachine,
   });
 
@@ -1379,7 +1385,7 @@ class _RoomMachineCard extends StatelessWidget {
   final List<LaundryMachine> machines;
   final bool isDark;
   final Set<(LaundryMachineKind, int)> trackedKeys;
-  final int? highlightMachineSn;
+  final bool Function(LaundryMachine) matchesHighlight;
   final ValueChanged<LaundryMachine> onTapRunningMachine;
 
   @override
@@ -1448,8 +1454,7 @@ class _RoomMachineCard extends StatelessWidget {
                           machine: m,
                           isDark: isDark,
                           isTracked: trackedKeys.contains((m.kind, m.machineSn)),
-                          isHighlighted: highlightMachineSn != null &&
-                              highlightMachineSn == m.machineSn,
+                          isHighlighted: matchesHighlight(m),
                           onTapRunning: () => onTapRunningMachine(m),
                         ),
                       ),

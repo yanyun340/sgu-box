@@ -506,18 +506,19 @@ void main() {
           ),
         );
 
-    test('createThrottledTileUpdateTransformer 过滤 tap、节流补发尾事件并在 onDone/onCancel 清理', () async {
+    testWidgets('createThrottledTileUpdateTransformer 过滤 tap、节流补发尾事件并在 onDone/onCancel 清理', (tester) async {
       // 1. 过滤 tap + 节流窗口合并 + 尾事件补发
       final ctrl = StreamController<TileUpdateEvent>();
       final received = <TileUpdateEvent>[];
-      final sub = ctrl.stream
+      var done = false;
+      ctrl.stream
           .transform(
             createThrottledTileUpdateTransformer(const Duration(milliseconds: 40)),
           )
-          .listen(received.add);
+          .listen(received.add, onDone: () => done = true);
 
       ctrl.add(tapEvent());
-      await Future<void>.delayed(Duration.zero);
+      await tester.pump();
       expect(received, isEmpty);
 
       final e1 = moveEvent(15.0);
@@ -527,11 +528,12 @@ void main() {
         ..add(e1)
         ..add(e2)
         ..add(e3);
-      await Future<void>.delayed(Duration.zero);
+      await tester.pump();
       expect(received, [e1]);
 
-      await Future<void>.delayed(const Duration(milliseconds: 95));
+      await tester.pump(const Duration(milliseconds: 40));
       expect(received, [e1, e3]);
+      await tester.pump(const Duration(milliseconds: 40));
 
       // 2. onDone 时补发窗口内最后一个尾事件
       final e4 = moveEvent(15.6);
@@ -539,8 +541,9 @@ void main() {
       ctrl
         ..add(e4)
         ..add(e5);
-      await ctrl.close();
-      await sub.asFuture<void>();
+      unawaited(ctrl.close());
+      await tester.pump();
+      expect(done, isTrue);
       expect(received, [e1, e3, e4, e5]);
 
       // 3. onCancel 立即停止后续尾事件推送
@@ -554,11 +557,12 @@ void main() {
       ctrl2
         ..add(moveEvent(15.0))
         ..add(moveEvent(15.5));
-      await Future<void>.delayed(Duration.zero);
-      await sub2.cancel();
-      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await tester.pump();
+      unawaited(sub2.cancel());
+      await tester.pump(const Duration(milliseconds: 60));
       expect(received2.length, 1);
-      await ctrl2.close();
+      unawaited(ctrl2.close());
+      await tester.pump();
     });
 
     test('CachedDiskTileProvider 在途取消触发 CancelToken、驱逐缓存，且共享监听不断流、脏数据不落盘', () async {

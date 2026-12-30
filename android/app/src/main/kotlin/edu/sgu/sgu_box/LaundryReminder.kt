@@ -54,11 +54,7 @@ internal class LaundryReminder(private val context: Context) {
     }
 
     private fun openLaundryIntent(task: LaundryTrackedTask): PendingIntent {
-        val route = if (task.machineSn > 0) {
-            "/laundry?highlightSn=${task.machineSn}"
-        } else {
-            "/laundry"
-        }
+        val route = task.notificationRoute()
         val intent = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra(MainActivity.EXTRA_ROUTE, route)
@@ -124,7 +120,7 @@ internal class LaundryReminder(private val context: Context) {
         val clock = SimpleDateFormat("HH:mm", Locale.CHINA)
         val headline = taskHeadline(task)
         val locPart = task.location.ifBlank { "校园洗衣房" }
-        val route = if (task.machineSn > 0) "/laundry?highlightSn=${task.machineSn}" else "/laundry"
+        val route = task.notificationRoute()
         val chip = formatLaundryChip(task, now, multiRunning = multiRunning, multiActive = multiActive)
         val progress = if (ready) 100 else computeProgressPercent(now, task.startMs, task.endMs)
         return IslandItem(

@@ -748,13 +748,18 @@ void main() {
           fetchedAtMs: DateTime.now().millisecondsSinceEpoch,
           fromCache: true,
         );
-        SharedPreferences.setMockInitialValues({
-          'sgu_box_chaoxing_hw_snapshot_v1': snapshot.encodeJson(),
-        });
+        SharedPreferences.setMockInitialValues({});
+        final repo = ChaoxingHomeworkRepository(session: ChaoxingHomeworkSession(
+          cookieStore: ChaoxingCookieStore(webViewCookieReader: (_) async => 'UID=999'),
+        ));
+        await repo.syncAccount();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('sgu_box_chaoxing_hw_snapshot_v1', snapshot.encodeJson());
 
         await tester.pumpWidget(
-          const ProviderScope(
-            child: MaterialApp(home: ChaoxingHomeworkPage()),
+          ProviderScope(
+            overrides: [chaoxingHomeworkRepositoryProvider.overrideWithValue(repo)],
+            child: const MaterialApp(home: ChaoxingHomeworkPage()),
           ),
         );
         await tester.pumpAndSettle();

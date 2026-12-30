@@ -301,7 +301,7 @@ class HomePage extends ConsumerWidget {
     final now = ref.watch(_nowMinuteProvider);
     final today = DateUtils.dateOnly(now);
     final week =
-        SemesterCalendar.computeWeekNumber(timetable.semesterStart, today);
+        SemesterCalendar.weekForDate(timetable.semesterStart, today);
     final todayCourses = timetable.coursesForDay(today.weekday, week: week);
     final dateStr = DateFormat('M月d日').format(today);
     final weekdayStr = _weekDayNames[today.weekday - 1];
@@ -309,7 +309,7 @@ class HomePage extends ConsumerWidget {
     // 明日早八检测（仅在今日无课或已全部下课时展示暖心条）
     final tomorrow = today.add(const Duration(days: 1));
     final tomorrowWeek =
-        SemesterCalendar.computeWeekNumber(timetable.semesterStart, tomorrow);
+        SemesterCalendar.weekForDate(timetable.semesterStart, tomorrow);
     final tomorrowCourses =
         timetable.coursesForDay(tomorrow.weekday, week: tomorrowWeek);
     Course? tomorrowEarlyEight;
@@ -361,7 +361,7 @@ class HomePage extends ConsumerWidget {
                 LiquidGlassPill(
                   onTap: () => context.go('/timetable'),
                   child: Text(
-                    '第 $week 教学周',
+                    week == 0 ? '尚未开学' : week > 25 ? '学期已结束' : '第 $week 教学周',
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,

@@ -300,6 +300,28 @@ class ChaoxingDashboardNotifier extends Notifier<ChaoxingDashboardState> {
     await _persist();
   }
 
+  /// 换号或退出时仅移除服务端同步内容，保留用户手动录入的日程。
+  Future<void> clearSyncedContent() async {
+    await _ensureLoaded();
+    if (_disposed) return;
+    _mutationEpoch++;
+    final tasks = state.tasks.where((t) =>
+        !t.id.startsWith('cx_hw_') && !_isLegacyWebViewSyncedTask(t)).toList();
+    final manualIds = tasks.map((t) => t.id).toSet();
+    state = ChaoxingDashboardState(
+      tasks: tasks,
+      notices: state.notices.where((n) => !n.id.startsWith('cxn_sync_')).toList(),
+      manualStatusOverrides: {
+        for (final e in state.manualStatusOverrides.entries)
+          if (manualIds.contains(e.key)) e.key: e.value,
+      },
+      isLoaded: true,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_syncedAtKey);
+    if (!_disposed) await _persist();
+  }
+
   /// 手动新增一条作业 / 考试 DDL（同时彻底清除任何遗留示例任务与示例通知）
   Future<void> addTask(ChaoxingTask task) async {
     await _ensureLoaded();

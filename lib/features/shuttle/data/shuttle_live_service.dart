@@ -367,6 +367,7 @@ class ShuttleLiveService {
   WebSocket? _socket;
   StreamSubscription<dynamic>? _socketSub;
   Timer? _pingTimer;
+  Timer? _handshakeTimer;
   Timer? _pruneTimer;
   Timer? _reconnectTimer;
 
@@ -423,10 +424,18 @@ class ShuttleLiveService {
     );
 
     try {
-      final ws = await _socketConnector(
+      final connection = _socketConnector(
         endpoint,
         protocols: const ['mqtt'],
-      ).timeout(const Duration(seconds: 8));
+      );
+      const timeout = Duration(seconds: 8);
+      final ws = await connection.timeout(timeout, onTimeout: () {
+        // Future.timeout 不会取消底层连接，迟到的 socket 仍需主动关闭。
+        connection.then<void>((lateSocket) async {
+          await lateSocket.close();
+        }).ignore();
+        throw TimeoutException('实时通道连接超时');
+      });
 
       // 若在握手期间发生 stop()/重新 start()/dispose()，立刻关闭过期连接防止孤儿 Socket 泄漏
       if (_disposed || !_running || gen != _connectGen) {
@@ -455,6 +464,9 @@ class ShuttleLiveService {
 
       final clientId =
           'sgu_box_${DateTime.now().millisecondsSinceEpoch}_${_random.nextInt(9999)}';
+      _handshakeTimer = Timer(timeout, () {
+        _handleDisconnect('实时通道握手超时，重连中…', gen);
+      });
       ws.add(MqttPacketCodec.buildConnectPacket(clientId, keepAliveSec: 30));
     } catch (_) {
       if (gen != _connectGen) return;
@@ -488,6 +500,8 @@ class ShuttleLiveService {
       if (packet.type == MqttPacketCodec.typeConnAck) {
         final returnCode = packet.body.length >= 2 ? packet.body[1] : -1;
         if (returnCode == 0) {
+          _handshakeTimer?.cancel();
+          _handshakeTimer = null;
           _reconnectAttempt = 0;
           _socket?.add(MqttPacketCodec.buildSubscribePacket(1, topic));
           _startPingTimer(gen);
@@ -568,6 +582,8 @@ class ShuttleLiveService {
   }
 
   void _closeSocket({required bool sendDisconnect}) {
+    _handshakeTimer?.cancel();
+    _handshakeTimer = null;
     _socketSub?.cancel();
     _socketSub = null;
     final ws = _socket;

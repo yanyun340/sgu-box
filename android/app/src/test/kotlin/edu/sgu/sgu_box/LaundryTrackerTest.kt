@@ -29,6 +29,17 @@ class LaundryTrackerTest {
         notificationId = notifId,
     )
 
+    @Test fun notificationRoutesPreserveKindAndSerialNumber() {
+        for (kind in listOf("washer", "dryer", "shoeWasher")) {
+            val route = task(kind = kind).notificationRoute()
+            assertEquals("/laundry?highlightSn=113257&kind=$kind", route)
+            assertEquals(route, sanitizeNotificationRoute(route))
+        }
+        assertEquals("/laundry", task(sn = 0).notificationRoute())
+        assertNull(sanitizeNotificationRoute("/laundry?highlightSn=7&kind=unknown"))
+        assertNull(sanitizeNotificationRoute("/laundry?highlightSn=7&kind=dryer&kind=washer"))
+    }
+
     @Test fun singleAndMultiChipFormatting() {
         val t = task(sn = 113257, endMin = 40)
         // 单机运行返回极短 3-4 字文案，防止系统超级岛回退抓取长标题截断

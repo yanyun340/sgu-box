@@ -580,12 +580,14 @@ class _InfoChip extends StatelessWidget {
         children: [
           Icon(icon, size: 13.5, color: p.textSecondary),
           const SizedBox(width: 4),
-          Text(
-            text,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: p.textPrimary,
+          Flexible(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: p.textPrimary,
+              ),
             ),
           ),
         ],

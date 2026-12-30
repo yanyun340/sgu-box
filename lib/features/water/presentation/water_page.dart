@@ -87,6 +87,13 @@ class _WaterPageState extends ConsumerState<WaterPage>
   }
 
   Future<void> _confirmLogout(WaterVendor vendor) async {
+    final current = ref.read(waterProvider).stateFor(vendor);
+    if (current.isInUse || current.isBusy) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请等待操作完成并确认停止用水后再退出')),
+      );
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(

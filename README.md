@@ -92,6 +92,10 @@ git push origin v1.1.0
 
 推送 `v*` 标签后，GitHub Actions 将自动构建签名版 `arm64` APK，生成 `SHA256SUMS.txt`，并创建 GitHub Release 自动附带全部产物。
 
+标签发布需要配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 和 `ANDROID_STORE_PASSWORD` 四项 Actions Secrets。主仓库还会核对已发布版本的签名证书指纹。计划轮换签名密钥时，需先调整流水线和客户端的签名检查并测试旧版本升级。无密钥的本地构建和普通分支手动构建仅供测试。
+
+应用内安装会检查 APK 文件头、已知大小、SHA-256、包名、版本号和签名。获取不到摘要时，应用只提供官方发布页入口。
+
 > 如需手动触发构建测试，也可在 GitHub 仓库的 **Actions -> 构建与发布 Android 正式版 -> Run workflow** 中填写可选参数 `version`（例如 `1.1.0`）执行构建。
 
 ---

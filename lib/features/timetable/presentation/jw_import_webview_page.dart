@@ -29,7 +29,7 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
   String? _errorDetail;
 
   static const _sguScheduleUrl =
-      'http://jwc.sgu.edu.cn/jsxsd/xskb/xskb_list.do';
+      'https://jwc.sgu.edu.cn/jsxsd/xskb/xskb_list.do';
   static const _loadTimeout = Duration(seconds: 8);
 
   /// 教务课表 DOM 解析脚本（适配韶关学院强智教务 `#kbtable` 及通用课表表格）
@@ -582,7 +582,10 @@ class _JwImportWebViewPageState extends ConsumerState<JwImportWebViewPage> {
         title: const Text('教务课表导入'),
         actions: [
           TextButton(
-            onPressed: () => _navigateTo(_sguScheduleUrl, persist: false),
+            onPressed: () => _navigateTo(
+              isHttps ? _sguScheduleUrl : _sguScheduleUrl.replaceFirst('https:', 'http:'),
+              persist: false,
+            ),
             child: const Text('直达课表页'),
           ),
           IconButton(

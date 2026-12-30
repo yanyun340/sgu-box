@@ -29,6 +29,9 @@ class _MemoryWaterStore implements WaterStore {
   final Map<WaterVendor, String> boundIds = {};
   final Map<WaterVendor, WaterActiveOrder> orders = {};
   final Map<WaterVendor, int> cooldowns = {};
+  bool failOrderWrites = false;
+  bool failDeviceWrites = false;
+  bool failCooldownWrites = false;
 
   @override
   Future<WaterVendor?> loadSavedPreferredVendor() async => savedPreferred;
@@ -57,8 +60,10 @@ class _MemoryWaterStore implements WaterStore {
       devices[vendor];
 
   @override
-  Future<void> saveCachedDevice(WaterDevice device) async =>
-      devices[device.vendor] = device;
+  Future<void> saveCachedDevice(WaterDevice device) async {
+    if (failDeviceWrites) throw const WaterApiException('设备缓存不可写');
+    devices[device.vendor] = device;
+  }
 
   @override
   Future<void> clearCachedDevice(WaterVendor vendor) async =>
@@ -84,12 +89,16 @@ class _MemoryWaterStore implements WaterStore {
       orders[vendor];
 
   @override
-  Future<void> saveActiveOrder(WaterActiveOrder order) async =>
-      orders[order.vendor] = order;
+  Future<void> saveActiveOrder(WaterActiveOrder order) async {
+    if (failOrderWrites) throw StateError('订单缓存不可写');
+    orders[order.vendor] = order;
+  }
 
   @override
-  Future<void> clearActiveOrder(WaterVendor vendor) async =>
-      orders.remove(vendor);
+  Future<void> clearActiveOrder(WaterVendor vendor) async {
+    if (failOrderWrites) throw const WaterApiException('订单缓存不可删除');
+    orders.remove(vendor);
+  }
 
   @override
   Future<int> loadLastStartAttemptMs(WaterVendor vendor) async =>
@@ -99,8 +108,24 @@ class _MemoryWaterStore implements WaterStore {
   Future<void> saveLastStartAttemptMs(
     WaterVendor vendor,
     int timestampMs,
-  ) async =>
-      cooldowns[vendor] = timestampMs;
+  ) async {
+    if (failCooldownWrites) throw const WaterApiException('无法保存防重复开水记录');
+    cooldowns[vendor] = timestampMs;
+  }
+}
+
+class _PausedInitStore extends _MemoryWaterStore {
+  final entered = Completer<void>();
+  final resume = Completer<void>();
+
+  @override
+  Future<WaterCredentials?> loadCredentials(WaterVendor vendor) async {
+    if (vendor == WaterVendor.values.last) {
+      entered.complete();
+      await resume.future;
+    }
+    return super.loadCredentials(vendor);
+  }
 }
 
 class _FakeWaterClient implements WaterProviderClient {
@@ -215,7 +240,98 @@ class _FakeWaterClient implements WaterProviderClient {
       balanceAfterStop;
 }
 
+class _DelayedOrderClient extends _FakeWaterClient {
+  _DelayedOrderClient() : super(WaterVendor.tanei);
+  final entered = Completer<void>();
+  final pending = Completer<WaterActiveOrder>();
+  @override
+  Future<WaterActiveOrder> queryOrderStatus(
+    WaterCredentials creds,
+    WaterActiveOrder order,
+  ) {
+    entered.complete();
+    return pending.future;
+  }
+}
+
 void main() {
+  group('水控订单并发与退出保护', () {
+    const v = WaterVendor.tanei;
+    Future<WaterController> withOrder(_DelayedOrderClient client) async {
+      final store = _MemoryWaterStore(savedPreferred: v);
+      await store.saveCredentials(
+        const WaterCredentials(vendor: v, phone: 'test', token: 'mock'),
+      );
+      client.device = const WaterDevice(
+        vendor: v,
+        deviceId: 'd',
+        imeiOrSn: 'demo',
+        displayName: 'test',
+        balance: 20,
+      );
+      final c = WaterController(
+        store: store,
+        clients: {
+          v: client,
+          WaterVendor.quzhi: _FakeWaterClient(WaterVendor.quzhi),
+        },
+        autoInit: false,
+        pollInterval: const Duration(hours: 1),
+      );
+      addTearDown(c.dispose);
+      await c.init();
+      expect(await c.startWater(v), true);
+      return c;
+    }
+
+    test('上一订单的结束回包不得清掉刷新刚发现的新订单', () async {
+      final client = _DelayedOrderClient();
+      final c = await withOrder(client);
+      final old = client.serverActiveOrder!;
+      final poll = c.pollActiveOrdersOnce();
+      await client.entered.future;
+      client.serverActiveOrder = WaterActiveOrder(
+        vendor: v,
+        orderNo: 'ORD_002',
+        imeiOrSn: old.imeiOrSn,
+        startedAt: DateTime.now(),
+      );
+      await c.refreshVendor(v);
+      expect(c.state.stateFor(v).activeOrder?.orderNo, 'ORD_002');
+      client.pending.complete(old.copyWith(isActive: false));
+      await poll;
+      expect(c.state.stateFor(v).activeOrder?.orderNo, 'ORD_002');
+    });
+    test('成功停水后旧轮询不得复活订单', () async {
+      final client = _DelayedOrderClient();
+      final c = await withOrder(client);
+      final old = client.serverActiveOrder!;
+      final poll = c.pollActiveOrdersOnce();
+      await client.entered.future;
+      expect(await c.stopWater(v), true);
+      expect(c.state.isAnyWaterActive, false);
+      client.pending.complete(old);
+      await poll;
+      expect(c.state.isAnyWaterActive, false);
+    });
+    test('活动订单未确认结束前保留停止入口', () async {
+      final client = _DelayedOrderClient();
+      final c = await withOrder(client);
+      await c.logout(v);
+      expect(client.serverActiveOrder, isNotNull);
+      expect(c.state.isAnyWaterActive, true);
+    });
+    test('刷新复核超时时保留未确认结束的订单', () async {
+      final client = _DelayedOrderClient();
+      final c = await withOrder(client);
+      client.serverActiveOrder = null;
+      final refresh = c.refreshVendor(v);
+      await client.entered.future;
+      client.pending.completeError(TimeoutException('mock'));
+      await refresh;
+      expect(c.state.isAnyWaterActive, true);
+    });
+  });
   group('TaneiWaterClient JSON 解析', () {
     test('parseAccountWcm & mergeWcmConfig 正确解析宿舍水表、供水时段与预扣配置', () {
       final wcmResp = {
@@ -263,7 +379,8 @@ void main() {
       expect(merged.supplyTimes, hasLength(2));
     });
 
-    test('parsePersonalBalance 正确解析 getAccountInfo 嵌套的 accountInfo.balance', () {
+    test('parsePersonalBalance 正确解析 getAccountInfo 嵌套的 accountInfo.balance',
+        () {
       final balance = TaneiWaterClient.parsePersonalBalance({
         'code': 0,
         'msg': '执行成功',
@@ -486,6 +603,89 @@ void main() {
 
     tearDown(() => controller.dispose());
 
+    test('初始化读取第二家厂商期间退出第一家，不得回滚为已登录', () async {
+      final first = WaterVendor.values.first;
+      final paused = _PausedInitStore();
+      await paused.saveCredentials(
+        WaterCredentials(vendor: first, phone: '13800138000', token: 'test'),
+      );
+      final ctrl = WaterController(
+        store: paused,
+        clients: {WaterVendor.tanei: tanei, WaterVendor.quzhi: quzhi},
+        autoInit: false,
+      );
+      addTearDown(ctrl.dispose);
+      final init = ctrl.init();
+      await paused.entered.future;
+      await ctrl.logout(first);
+      paused.resume.complete();
+      await init;
+      expect(ctrl.state.stateFor(first).loggedIn, isFalse);
+      expect(ctrl.state.stateFor(first).phone, isEmpty);
+      expect(ctrl.state.hasChosenVendor, isFalse);
+    });
+
+    test('无法持久化冷却锁时不发送开水请求，恢复后可尝试一次', () async {
+      store.failCooldownWrites = true;
+      expect(await controller.startWater(WaterVendor.tanei), isFalse);
+      expect(tanei.startCalls, 0);
+      store.failCooldownWrites = false;
+      expect(await controller.startWater(WaterVendor.tanei), isTrue);
+      expect(tanei.startCalls, 1);
+    });
+
+    test('自动停水已确认但缓存无法更新时仍回到空闲状态', () async {
+      expect(await controller.startWater(WaterVendor.tanei), isTrue);
+      store.failOrderWrites = true;
+      store.failDeviceWrites = true;
+      tanei.pollResult = tanei.serverActiveOrder!.copyWith(isActive: false);
+      await controller.pollActiveOrdersOnce();
+      expect(controller.state.isAnyWaterActive, isFalse);
+      expect(tanei.stopCalls, 0);
+    });
+
+    test('订单缓存写入失败仍展示已确认的开水订单并允许停止', () async {
+      store.failOrderWrites = true;
+      expect(await controller.startWater(WaterVendor.tanei), isTrue);
+      expect(controller.state.isAnyWaterActive, isTrue);
+      expect(
+          controller.state.stateFor(WaterVendor.tanei).message, contains('缓存'));
+      expect(await controller.stopWater(WaterVendor.tanei), isTrue);
+      expect(controller.state.isAnyWaterActive, isFalse);
+      expect(tanei.stopCalls, 1);
+    });
+
+    test('超时后查到正在用水，即使订单缓存不可写也保留停水入口', () async {
+      store.failOrderWrites = true;
+      tanei.throwTimeoutOnStart = true;
+      tanei.serverActiveOrder = WaterActiveOrder(
+        vendor: WaterVendor.tanei,
+        orderNo: 'remote',
+        imeiOrSn: sampleDevice().imeiOrSn,
+        startedAt: fakeNow,
+      );
+      expect(await controller.startWater(WaterVendor.tanei), isTrue);
+      expect(controller.state.stateFor(WaterVendor.tanei).activeOrder?.orderNo,
+          'remote');
+    });
+
+    test('设备缓存不可写仍能发现远端订单，停水成功后不会提示重复关阀', () async {
+      store.failDeviceWrites = true;
+      tanei.serverActiveOrder = WaterActiveOrder(
+        vendor: WaterVendor.tanei,
+        orderNo: 'outside-app',
+        imeiOrSn: sampleDevice().imeiOrSn,
+        startedAt: fakeNow,
+      );
+      await controller.refreshVendor(WaterVendor.tanei);
+      expect(controller.state.isAnyWaterActive, isTrue);
+      expect(await controller.stopWater(WaterVendor.tanei), isTrue);
+      expect(controller.state.isAnyWaterActive, isFalse);
+      expect(controller.state.stateFor(WaterVendor.tanei).message,
+          isNot(contains('再试一次')));
+      expect(tanei.stopCalls, 1);
+    });
+
     test('开水后进入用水中，8 秒内禁止重复开水，但停止按钮不受冷却限制', () async {
       final started = await controller.startWater(WaterVendor.tanei);
       expect(started, isTrue);
@@ -497,7 +697,8 @@ void main() {
       final stopped = await controller.stopWater(WaterVendor.tanei);
       expect(stopped, isTrue);
       expect(controller.state.isAnyWaterActive, isFalse);
-      expect(controller.state.stateFor(WaterVendor.tanei).device?.balance, 18.5);
+      expect(
+          controller.state.stateFor(WaterVendor.tanei).device?.balance, 18.5);
 
       // 仍在 8 秒冷却期内，再次开水应被拦截
       fakeNow = fakeNow.add(const Duration(seconds: 3));
@@ -568,7 +769,8 @@ void main() {
       // 恰好等于 2.00 元应允许开水
       tanei.device = sampleDevice(balance: 2.00);
       await controller.refreshVendor(WaterVendor.tanei);
-      expect(controller.state.stateFor(WaterVendor.tanei).canStartWater, isTrue);
+      expect(
+          controller.state.stateFor(WaterVendor.tanei).canStartWater, isTrue);
 
       // 低于 2.00 元拦截并提示 ¥2.00 预扣
       tanei.device = sampleDevice(balance: 1.99);
@@ -639,7 +841,8 @@ void main() {
       // 非供水 + 在线 + 余额 3.94（旧缓存 withholdFee: 5.0）
       tanei.device = sampleDevice(balance: 3.94).copyWith(isSupplyOpen: false);
       await controller.refreshVendor(WaterVendor.tanei);
-      expect(controller.state.stateFor(WaterVendor.tanei).canStartWater, isTrue);
+      expect(
+          controller.state.stateFor(WaterVendor.tanei).canStartWater, isTrue);
       expect(
         controller.state.stateFor(WaterVendor.tanei).startBlockedReason,
         isNull,
@@ -770,7 +973,8 @@ void main() {
       expect(find.textContaining('本次已开启'), findsNothing);
     });
 
-    testWidgets('未选定服务商进入 WaterPage 展示选择引导，选定后进入单一界面且支持右上角切换与退出保留选择', (tester) async {
+    testWidgets('未选定服务商进入 WaterPage 展示选择引导，选定后进入单一界面且支持右上角切换与退出保留选择',
+        (tester) async {
       final store = _MemoryWaterStore();
       final tanei = _FakeWaterClient(WaterVendor.tanei);
       final quzhi = _FakeWaterClient(WaterVendor.quzhi);
@@ -904,8 +1108,7 @@ void main() {
       expect(tanei.startCalls, 1);
     });
 
-    testWidgets('WaterPage 点击塔内生活充值入口改为复制名称并拉起微信，不再走明文 Scheme',
-        (tester) async {
+    testWidgets('WaterPage 点击塔内生活充值入口改为复制名称并拉起微信，不再走明文 Scheme', (tester) async {
       final harness = _mockLaunchChannels();
       final ctrl = WaterController(
         store: _MemoryWaterStore(savedPreferred: WaterVendor.tanei),

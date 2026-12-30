@@ -198,6 +198,16 @@ class ExamEntry {
     return jsonEncode(entries.map((e) => e.toMap()).toList(growable: false));
   }
 
+  // 改期后再次导入原始行会复用解析器生成的 ID。旧存档也需要消除冲突。
+  ExamEntry withUniqueId(Set<String> ids) {
+    if (ids.add(id)) return this;
+    var suffix = 1;
+    while (!ids.add('${id}_$suffix')) {
+      suffix++;
+    }
+    return copyWith(id: '${id}_$suffix');
+  }
+
   static List<ExamEntry> decodeList(String raw) {
     final dynamic decoded;
     try {
@@ -207,11 +217,12 @@ class ExamEntry {
     }
     if (decoded is! List) return const [];
     final out = <ExamEntry>[];
+    final ids = <String>{};
     for (final item in decoded) {
       try {
         if (item is Map<String, dynamic>) {
           final parsed = tryFromMap(item);
-          if (parsed != null) out.add(parsed);
+          if (parsed != null) out.add(parsed.withUniqueId(ids));
         } else if (item is Map) {
           final mapped = <String, dynamic>{};
           var allStringKeys = true;
@@ -224,7 +235,7 @@ class ExamEntry {
           }
           if (allStringKeys) {
             final parsed = tryFromMap(mapped);
-            if (parsed != null) out.add(parsed);
+            if (parsed != null) out.add(parsed.withUniqueId(ids));
           }
         }
       } catch (_) {
