@@ -1,7 +1,11 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sgu_box/core/router/app_router.dart';
+import 'package:sgu_box/core/services/native_navigation_service.dart';
 import 'package:sgu_box/core/theme/app_theme.dart';
 import 'package:sgu_box/features/laundry/data/laundry_repository.dart';
 import 'package:sgu_box/features/laundry/data/laundry_tracker_service.dart';
@@ -330,6 +334,58 @@ void main() {
       expect(ctrl.state.idleOnly, isFalse);
       expect(ctrl.state.selectedKind, isNull);
       expect(repo.saveBuildingCalls, savedBefore);
+    });
+
+    testWidgets('冷启动旧版通知后连续点击同机号不同类型通知，返回一次即到原页面', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 840);
+      addTearDown(tester.view.reset);
+      final repo = _FakeLaundryRepository({
+        LaundryCampus.main: Completer<List<LaundryMachine>>()
+          ..complete(const []),
+      });
+      const channel = MethodChannel('sgu_box/navigation');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'consumeInitialRoute');
+        return '/laundry?highlightSn=202';
+      });
+      addTearDown(() {
+        channel.setMethodCallHandler(null);
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      appRouter.go('/toolbox');
+      await tester.pumpWidget(ProviderScope(
+        overrides: [laundryRepositoryProvider.overrideWithValue(repo)],
+        child:
+            MaterialApp.router(theme: AppTheme.dark(), routerConfig: appRouter),
+      ));
+      await tester.pumpAndSettle();
+      await NativeNavigationService.init();
+      await tester.pumpAndSettle();
+      LaundryPage current() =>
+          tester.widget<LaundryPage>(find.byType(LaundryPage));
+      expect(current().highlightMachineSn, 202);
+      expect(current().highlightKind, isNull);
+
+      for (final kind in LaundryMachineKind.values) {
+        await messenger.handlePlatformMessage(
+          channel.name,
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall(
+                'navigate', '/laundry?highlightSn=202&kind=${kind.name}'),
+          ),
+          null,
+        );
+        await tester.pumpAndSettle();
+        expect(current().highlightKind, kind);
+        expect(find.byType(LaundryPage, skipOffstage: false), findsOneWidget);
+      }
+      appRouter.pop();
+      await tester.pumpAndSettle();
+      expect(appRouter.state.uri.path, '/toolbox');
+      expect(find.byType(LaundryPage), findsNothing);
     });
 
     testWidgets('同号跨机型通知定位正确，连续打开时能切换且不覆盖偏好', (tester) async {

@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -968,7 +969,11 @@ void main() {
     });
 
     test('LaundryTrackerController 拦截 machineSn <= 0 且按 kind+sn 隔离查找', () async {
-      final container = ProviderContainer();
+      final container = ProviderContainer(overrides: [
+        laundryRepositoryProvider.overrideWithValue(
+          _PartialFailureLaundryRepo(machines: const [], failedKinds: const []),
+        ),
+      ]);
       addTearDown(container.dispose);
       final ctrl = container.read(laundryTrackerProvider.notifier);
 
@@ -988,6 +993,24 @@ void main() {
         ),
       );
       expect(res, LaundryTrackStartResult.failed);
+
+      const codec = StandardMethodCodec();
+      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .handlePlatformMessage(
+        'sgu_box/laundry_tracker',
+        codec.encodeMethodCall(const MethodCall('tasksChanged', [
+          {'id': 'washer1', 'kind': 'washer', 'machineSn': 12},
+          {'id': 'dryer1', 'kind': 'dryer', 'machineSn': 12},
+        ])),
+        null,
+      );
+      expect(ctrl.findByMachineSn(12, kind: LaundryMachineKind.washer)?.id,
+          'washer1');
+      expect(ctrl.findByMachineSn(12, kind: LaundryMachineKind.dryer)?.id,
+          'dryer1');
+      expect(ctrl.findByMachineSn(12, kind: LaundryMachineKind.shoeWasher),
+          isNull);
+      expect(ctrl.findByMachineSn(0), isNull);
     });
 
     testWidgets('LaundryPage 在 360dp 窄屏与 1.25x 字号下无 RenderFlex 溢出',

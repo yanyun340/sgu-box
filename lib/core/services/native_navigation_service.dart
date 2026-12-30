@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../router/app_router.dart';
@@ -9,7 +8,11 @@ class NativeNavigationService {
   static bool _initialized = false;
 
   static Future<void> init() async {
-    if (_initialized || kIsWeb || !Platform.isAndroid) return;
+    if (_initialized ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
     _initialized = true;
 
     _channel.setMethodCallHandler((call) async {
@@ -19,7 +22,8 @@ class NativeNavigationService {
     });
 
     try {
-      final initial = await _channel.invokeMethod<String>('consumeInitialRoute');
+      final initial =
+          await _channel.invokeMethod<String>('consumeInitialRoute');
       if (initial != null && initial.isNotEmpty) {
         _dispatchRoute(initial);
       }
@@ -35,8 +39,9 @@ class NativeNavigationService {
       return;
     }
     if (route == '/laundry' || route.startsWith('/laundry?highlightSn=')) {
-      final current = appRouter.routerDelegate.currentConfiguration.uri.path;
-      if (current == '/laundry') {
+      // push 后 currentConfiguration.uri 仍指向底层页面，需要查看栈顶路由。
+      if (appRouter.routerDelegate.currentConfiguration.isNotEmpty &&
+          appRouter.state.uri.path == '/laundry') {
         appRouter.replace(route);
       } else {
         appRouter.push(route);
