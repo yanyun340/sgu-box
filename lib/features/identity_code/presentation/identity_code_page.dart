@@ -1495,13 +1495,23 @@ class _CodeRenderBox extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          BarcodeWidget(
-            barcode: isQr ? Barcode.qrCode() : Barcode.code128(),
-            data: entry.codeValue,
-            width: isQr ? qrSize : double.infinity,
-            height: isQr ? qrSize : barHeight,
-            drawText: false,
-            color: Colors.black,
+          // 先给码下文字和留白分配空间，旋转后按实际剩余高度保持二维码为正方形。
+          Flexible(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final edge = qrSize.clamp(0.0, constraints.biggest.shortestSide);
+                return BarcodeWidget(
+                  barcode: isQr ? Barcode.qrCode() : Barcode.code128(),
+                  data: entry.codeValue,
+                  width: isQr ? edge : constraints.maxWidth,
+                  height: isQr
+                      ? edge
+                      : barHeight.clamp(0.0, constraints.maxHeight),
+                  drawText: false,
+                  color: Colors.black,
+                );
+              },
+            ),
           ),
           const SizedBox(height: 12),
           GestureDetector(
