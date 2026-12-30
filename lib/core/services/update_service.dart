@@ -723,6 +723,28 @@ class UpdateService {
     if (kIsWeb || !Platform.isAndroid) {
       return '当前平台不支持应用内直接安装 APK，请使用浏览器下载';
     }
+    return downloadAndroidUpdate(
+      release: release,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+      client: _dio,
+      cacheDirectory: getTemporaryDirectory,
+      openInstaller: (path) => OpenFilex.open(
+        path,
+        type: 'application/vnd.android.package-archive',
+      ),
+    );
+  }
+
+  @visibleForTesting
+  static Future<String?> downloadAndroidUpdate({
+    required ReleaseInfo release,
+    required ProgressCallback onProgress,
+    required CancelToken cancelToken,
+    required Dio client,
+    required Future<Directory> Function() cacheDirectory,
+    required Future<OpenResult> Function(String path) openInstaller,
+  }) async {
     if (release.apkUrl.isEmpty) {
       return '该版本未附带 Android APK 文件，请前往发布页查看';
     }
@@ -744,7 +766,7 @@ class UpdateService {
     // 取消后立即重试时，旧请求不得删除或替换新请求的文件。
     final Directory dir;
     try {
-      dir = await (await getTemporaryDirectory()).createTemp('sgu-update-');
+      dir = await (await cacheDirectory()).createTemp('sgu-update-');
     } on Exception {
       return '无法创建临时下载目录，请检查剩余空间';
     }
@@ -753,12 +775,13 @@ class UpdateService {
     final apkFile = File(filePath);
     var handedToInstaller = false;
     try {
-      Object? lastError;
-      var sawNotFound = false;
+      var downloaded = false;
+      var allMissing = true;
+      var invalidFile = false;
       for (final url in candidateUrls) {
         if (cancelToken.isCancelled) return '已取消下载';
         try {
-          await _dio.download(
+          await client.download(
             url,
             filePath,
             cancelToken: cancelToken,
@@ -769,59 +792,56 @@ class UpdateService {
               followRedirects: true,
             ),
           );
-
-          final valid = await verifyDownloadedApk(
+          allMissing = false;
+          if (cancelToken.isCancelled) return '已取消下载';
+          downloaded = await verifyDownloadedApk(
             apkFile,
             expectedSha256: release.sha256,
             expectedSizeBytes: release.apkSizeBytes,
           );
-          if (!valid) {
-            if (await apkFile.exists()) {
-              await apkFile.delete();
-            }
-            lastError = '下载文件校验未通过，正在尝试下一个镜像节点';
-            continue;
-          }
-
-          if (cancelToken.isCancelled) return '已取消下载';
-          final bool? matches;
-          try {
-            matches = await const MethodChannel('sgu_box/app_launcher')
-                .invokeMethod<bool>('verifyUpdatePackage', {
-              'path': filePath,
-              'version': release.version,
-            }).timeout(const Duration(seconds: 30));
-          } on Exception {
-            return '无法核对安装包，请前往官方发布页查看';
-          }
-          if (matches != true) {
-            return '安装包的应用、版本或签名与本机不匹配，已停止安装';
-          }
-          if (cancelToken.isCancelled) return '已取消下载';
-          final openResult = await OpenFilex.open(
-            filePath,
-            type: 'application/vnd.android.package-archive',
-          );
-          if (openResult.type != ResultType.done) {
-            return '下载完成，但未能自动打开安装器：${openResult.message}';
-          }
-          handedToInstaller = true;
-          return null;
+          if (downloaded) break;
+          invalidFile = true;
+          if (await apkFile.exists()) await apkFile.delete();
         } on DioException catch (e) {
-          if (cancelToken.isCancelled) return '已取消下载';
-          if (e.response?.statusCode == 404) {
-            sawNotFound = true;
-          }
-          lastError = e;
-        } catch (e) {
-          if (cancelToken.isCancelled) return '已取消下载';
-          lastError = e;
+          if (e.response?.statusCode != 404) allMissing = false;
+        } on FileSystemException {
+          return '无法读写安装包，请检查剩余空间';
+        } on Exception {
+          allMissing = false;
         }
       }
-      if (sawNotFound) {
-        return '新版本安装包正在构建中，请稍后再试或点击「浏览器下载」';
+      if (cancelToken.isCancelled) return '已取消下载';
+      if (!downloaded) {
+        if (invalidFile) return '安装包校验未通过，请尝试「浏览器下载」';
+        if (allMissing) return '新版本安装包正在构建中，请稍后再试或点击「浏览器下载」';
+        return '下载失败，请尝试「浏览器下载」';
       }
-      return '下载失败，请尝试「浏览器下载」（$lastError）';
+
+      // 镜像重试只处理下载和文件完整性。调用系统安装器后不重复下载、安装。
+      final bool? matches;
+      try {
+        matches = await const MethodChannel('sgu_box/app_launcher')
+            .invokeMethod<bool>('verifyUpdatePackage', {
+          'path': filePath,
+          'version': release.version,
+        }).timeout(const Duration(seconds: 30));
+      } on Exception {
+        return '无法核对安装包，请前往官方发布页查看';
+      }
+      if (cancelToken.isCancelled) return '已取消下载';
+      if (matches != true) {
+        return '安装包的应用、版本或签名与本机不匹配，已停止安装';
+      }
+      try {
+        final openResult = await openInstaller(filePath);
+        if (openResult.type != ResultType.done) {
+          return '下载完成，但未能自动打开安装器：${openResult.message}';
+        }
+      } on Exception {
+        return '下载完成，但未能自动打开安装器，请尝试「浏览器下载」';
+      }
+      handedToInstaller = true;
+      return null;
     } finally {
       if (!handedToInstaller) {
         try {
